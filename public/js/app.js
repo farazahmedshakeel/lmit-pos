@@ -47,7 +47,7 @@ const T = {
     onboard_vat_rate: 'نسبة الضريبة', onboard_keep_one: 'لا يمكن إزالة كل الموظفين.',
     onboard_done: 'تم حفظ بيانات المنشأة',
     about_tagline: 'كل عملية بيع، واضحة ومُدارة.',
-    import_hint: 'ملف CSV غير صالح — تأكد أنه يحتوي على عمود اسم المنتج على الأقل.',
+    import_hint: 'ملف CSV غير صالح: تأكد أنه يحتوي على عمود اسم المنتج على الأقل.',
     unit: 'الوحدة', cost: 'سعر التكلفة', expiry: 'تاريخ الانتهاء', stop_sale: 'إيقاف البيع',
     notes: 'ملاحظة', discount_pct: 'خصم %', tax_pct: 'ضريبة %', product_card: 'بطاقة الصنف',
     price_list: 'قائمة الأسعار', print_inventory: 'طباعة A4', search_by: 'البحث في',
@@ -115,13 +115,13 @@ const T = {
     quick_actions_empty: 'لا توجد نتائج', pos_f2_charge: 'تحصيل الطلب', pos_f2_print: 'طباعة آخر إيصال',
     pos_f2_hint: 'تحصيل الطلب، ثم طباعة الإيصال', sale_completed: 'تم إتمام البيع. اضغط F2 لطباعة الإيصال.',
     receipt_language: 'لغة الإيصال', lang_auto: 'تلقائي حسب العميل',
-    zatca_title: 'الفاتورة الإلكترونية — هيئة الزكاة والضريبة والجمارك',
+    zatca_title: 'الفاتورة الإلكترونية: هيئة الزكاة والضريبة والجمارك',
     zatca_env: 'البيئة', zatca_env_sandbox: 'تجريبية (بوابة المطورين)', zatca_env_simulation: 'محاكاة (فاتورة)', zatca_env_production: 'الإنتاج (فاتورة)',
     zatca_serial: 'الرقم التسلسلي للجهاز', zatca_unit: 'اسم الجهاز', zatca_branch: 'الفرع', zatca_location: 'العنوان المسجل', zatca_industry: 'النشاط',
     zatca_prepare: 'تجهيز الجهاز للربط', zatca_prepared: 'تم تجهيز الجهاز',
     zatca_otp: 'رمز الربط (OTP)', zatca_onboard: 'ربط الجهاز',
     zatca_checks: 'فحص الفواتير التجريبية', zatca_prod: 'تشغيل الفواتير الفعلية',
-    zatca_active: 'مفعّل — كل فاتورة تُوقّع وتُبلَّغ تلقائياً', zatca_pending: 'فواتير بانتظار الإبلاغ', zatca_retry: 'إعادة إرسال الفواتير المعلقة',
+    zatca_active: 'مفعّل: كل فاتورة تُوقّع وتُبلَّغ تلقائياً', zatca_pending: 'فواتير بانتظار الإبلاغ', zatca_retry: 'إعادة إرسال الفواتير المعلقة',
     zatca_icv: 'عدد الفواتير الموقعة', zatca_cert_exp: 'انتهاء الشهادة', zatca_download_xml: 'ملف الفاتورة (XML)',
     zatca_sandbox_vat: 'البيئة التجريبية تتطلب الرقم الضريبي 399999999900003 (غيّره في بطاقة المتجر بالأعلى ثم أعد التجهيز).',
     zatca_otp_hint: 'الرمز يُولَّد من بوابة فاتورة (صالح ساعة واحدة).',
@@ -225,13 +225,13 @@ const T = {
     quick_actions_empty: 'No results', pos_f2_charge: 'Charge order', pos_f2_print: 'Print last receipt',
     pos_f2_hint: 'Charge the order, then print the receipt', sale_completed: 'Sale completed. Press F2 to print the receipt.',
     receipt_language: 'Receipt language', lang_auto: 'Automatic (follow customer)',
-    zatca_title: 'E-invoicing — ZATCA Phase 2',
+    zatca_title: 'E-invoicing: ZATCA Phase 2',
     zatca_env: 'Environment', zatca_env_sandbox: 'Sandbox (developer portal)', zatca_env_simulation: 'Simulation (Fatoora)', zatca_env_production: 'Production (Fatoora)',
     zatca_serial: 'Device serial', zatca_unit: 'Device name', zatca_branch: 'Branch', zatca_location: 'Registered address', zatca_industry: 'Industry',
     zatca_prepare: 'Prepare device', zatca_prepared: 'Device prepared',
     zatca_otp: 'Pairing code (OTP)', zatca_onboard: 'Pair device',
     zatca_checks: 'Check sample invoices', zatca_prod: 'Go live',
-    zatca_active: 'Active — every invoice is signed and reported automatically', zatca_pending: 'Invoices pending reporting', zatca_retry: 'Resend pending invoices',
+    zatca_active: 'Active: every invoice is signed and reported automatically', zatca_pending: 'Invoices pending reporting', zatca_retry: 'Resend pending invoices',
     zatca_icv: 'Signed invoices', zatca_cert_exp: 'Certificate expires', zatca_download_xml: 'Invoice file (XML)',
     zatca_sandbox_vat: 'The sandbox requires VAT 399999999900003 (set it in the store card above, then prepare again).',
     zatca_otp_hint: 'The code is generated on the Fatoora portal (valid 1 hour).',
@@ -966,7 +966,7 @@ function viewPos() {
       <td class="inv-check"><input type="checkbox" data-sel="${l.id}" ${selected ? 'checked' : ''} aria-label="${esc(name)}"></td>
       <td class="inv-prod-cell">
         <div class="inv-prod">
-          <div><b title="${esc(name)}">${esc(name)}</b><div class="inv-prod-sub"><small dir="ltr">${esc(barcode || '—')}</small><span>${esc(unit || '')}</span></div></div>
+          <div><b title="${esc(name)}">${esc(name)}</b><div class="inv-prod-sub"><small dir="ltr">${esc(barcode || '-')}</small><span>${esc(unit || '')}</span></div></div>
         </div>
         <button class="inv-note ${l.note ? 'has-note' : ''}" data-note="${i}" title="${esc(l.note || t('pos_add_note'))}" aria-label="${esc(l.note || t('pos_add_note'))}">${l.note ? esc(l.note) : '+'}</button>
       </td>
@@ -1469,9 +1469,9 @@ function multiEditForm() {
   openModal(`<h2>${t('pos_multi_edit')}</h2>
     <p class="muted">${state.posSel.length} ${t('pos_selected')}</p>
     <div class="err" id="me-err" hidden></div>
-    <label class="field"><span>${t('price')}</span><input id="me-price" type="number" min="0" step="0.01" placeholder="—" ${can('sales.discount') ? '' : 'disabled'}></label>
-    <label class="field"><span>${t('pos_col_disc')} %</span><input id="me-disc" type="number" min="0" max="100" step="1" placeholder="—" ${can('sales.discount') ? '' : 'disabled'}></label>
-    <label class="field"><span>${t('qty')}</span><input id="me-qty" type="number" min="1" max="999" placeholder="—"></label>
+    <label class="field"><span>${t('price')}</span><input id="me-price" type="number" min="0" step="0.01" placeholder="-" ${can('sales.discount') ? '' : 'disabled'}></label>
+    <label class="field"><span>${t('pos_col_disc')} %</span><input id="me-disc" type="number" min="0" max="100" step="1" placeholder="-" ${can('sales.discount') ? '' : 'disabled'}></label>
+    <label class="field"><span>${t('qty')}</span><input id="me-qty" type="number" min="1" max="999" placeholder="-"></label>
     <label class="field"><span>${t('pos_note')}</span><input id="me-note" maxlength="200" placeholder="${t('pos_add_note')}"></label>
     <div class="row" style="margin-top:14px"><button class="btn grow" id="me-save">${t('save')}</button><button class="btn line" id="me-cancel">${t('cancel')}</button></div>`);
   document.getElementById('me-cancel').addEventListener('click', closeModal);
@@ -1560,8 +1560,8 @@ async function pendingInvoicesModal() {
       const canDelete = can('sales.void') || h.employee === (state.user?.name || 'owner');
       return `<div class="held-row" data-held-text="${esc(`${h.id} ${h.employee || ''} ${contents} ${payload.note || ''}`.toLowerCase())}">
         <div class="held-main"><b>#${h.id} · ${money(summary.total)}</b>
-          <small>${t('pos_held_by')}: ${esc(h.employee || '—')} · ${fmtTime(h.ts)}</small>
-          <small>${t('pos_held_contents')}: ${esc(contents || '—')}${cart.length > 6 ? '…' : ''}</small></div>
+          <small>${t('pos_held_by')}: ${esc(h.employee || '-')} · ${fmtTime(h.ts)}</small>
+          <small>${t('pos_held_contents')}: ${esc(contents || '-')}${cart.length > 6 ? '…' : ''}</small></div>
         <div class="held-meta"><span>${items} ${t('pos_items')}</span><span>${payName(payload.payment || 'cash')}</span></div>
         <div class="held-actions"><button class="btn sm" data-held="${h.id}">${t('resume')}</button>
           ${canDelete ? `<button class="btn line sm danger-text" data-held-del="${h.id}">${t('del')}</button>` : ''}</div>
@@ -1703,7 +1703,7 @@ function openQuickPalette() {
     render();
   };
   const actions = [];
-  if (allowed('pos')) actions.push({ label: t('pos'), hint: 'F1–F11', run: go('pos') });
+  if (allowed('pos')) actions.push({ label: t('pos'), hint: 'F1 to F11', run: go('pos') });
   if (allowed('dashboard')) actions.push({ label: t('dashboard'), hint: t('reports'), run: go('dashboard') });
   if (allowed('sales')) actions.push({ label: t('sales'), hint: t('pos_prev_invoices'), run: go('sales') });
   if (allowed('inventory')) actions.push({ label: t('inventory'), hint: t('products'), run: go('inventory') });
@@ -2257,7 +2257,7 @@ function viewInventory() {
         <div class="grow">
           <b>${esc(p.name_ar || p.name_en)}</b>
           ${p.name_ar && p.name_en ? `<div class="muted stock-card-en">${esc(p.name_en)}</div>` : ''}
-          <div class="muted stock-card-code" dir="ltr">${esc(p.barcode || '—')}</div>
+          <div class="muted stock-card-code" dir="ltr">${esc(p.barcode || '-')}</div>
         </div>
         <span class="badge${p.stock <= 0 ? ' out' : p.stock <= p.low_stock ? ' low' : ''}">${p.stock}</span>
       </div>
@@ -2288,7 +2288,7 @@ function viewInventory() {
     ].filter(Boolean).join('');
     return `
     <tr>
-      <td><span dir="ltr">${esc(p.barcode || '—')}</span></td>
+      <td><span dir="ltr">${esc(p.barcode || '-')}</span></td>
       <td class="inv-name"><b>${esc(p.name_ar || p.name_en)}</b>${p.name_ar && p.name_en ? `<br><small class="muted">${esc(p.name_en)}</small>` : ''}${meta ? `<div class="inv-meta">${meta}</div>` : ''}</td>
       <td>${money(p.cost || 0)}</td>
       <td>${money(p.price || 0)}</td>
@@ -2405,15 +2405,15 @@ function productCard(product) {
         <div class="stat"><div class="v">${p.stock}</div><div class="k">${t('stock')}</div></div>
       </div>
       <table class="list"><tbody>
-        <tr><th>${t('barcode')}</th><td dir="ltr">${esc(p.barcode || '—')}</td></tr>
-        <tr><th>${t('category')}</th><td>${esc(p.category || '—')}</td></tr>
-        <tr><th>${t('unit')}</th><td>${esc(p.unit || '—')}</td></tr>
+        <tr><th>${t('barcode')}</th><td dir="ltr">${esc(p.barcode || '-')}</td></tr>
+        <tr><th>${t('category')}</th><td>${esc(p.category || '-')}</td></tr>
+        <tr><th>${t('unit')}</th><td>${esc(p.unit || '-')}</td></tr>
         <tr><th>${t('low_stock')}</th><td>${p.low_stock}</td></tr>
         <tr><th>${t('expiry')}</th><td>${esc(p.expiry || t('no_expiry'))}</td></tr>
-        <tr><th>${t('stop_sale')}</th><td>${p.stop_sale ? t('stop_sale_on') : '—'}</td></tr>
+        <tr><th>${t('stop_sale')}</th><td>${p.stop_sale ? t('stop_sale_on') : '-'}</td></tr>
         <tr><th>${t('discount_pct')}</th><td>${Number(p.discount) || 0}%</td></tr>
         <tr><th>${t('tax_pct')}</th><td>${Number(p.tax) || 0}%</td></tr>
-        <tr><th>${t('notes')}</th><td>${esc(p.note || '—')}</td></tr>
+        <tr><th>${t('notes')}</th><td>${esc(p.note || '-')}</td></tr>
         <tr><th>${t('status')}</th><td>${p.active ? t('active') : t('archived')}</td></tr>
       </tbody></table>
     </div>
@@ -2464,7 +2464,7 @@ function showPrintTable(title, headers, rows) {
       <button class="btn brass" id="pt-print">${t('print')}</button>
       <button class="btn line" id="pt-close">${t('close')}</button></div>
     <div class="card" style="margin:0"><h2 class="no-print">${esc(title)}</h2>
-      <div style="overflow:auto"><table class="list"><thead><tr>${head}</tr></thead><tbody>${body || `<tr><td colspan="${headers.length}" class="muted">—</td></tr>`}</tbody></table></div>
+      <div style="overflow:auto"><table class="list"><thead><tr>${head}</tr></thead><tbody>${body || `<tr><td colspan="${headers.length}" class="muted">-</td></tr>`}</tbody></table></div>
     </div>
   </div></div>`;
   applyPrintPage('a4');
@@ -2475,13 +2475,13 @@ function showPrintTable(title, headers, rows) {
 function showPriceList() {
   const products = state.products.filter((p) => p.active);
   showPrintTable(t('price_list'), [t('barcode'), t('name_ar'), t('unit'), t('price')],
-    products.map((p) => [esc(p.barcode || '—'), esc(state.lang === 'ar' ? p.name_ar : p.name_en || p.name_ar), esc(p.unit || '—'), money(p.price || 0)]));
+    products.map((p) => [esc(p.barcode || '-'), esc(state.lang === 'ar' ? p.name_ar : p.name_en || p.name_ar), esc(p.unit || '-'), money(p.price || 0)]));
 }
 
 function showInventoryPrint() {
   const products = state.products.filter((p) => p.active);
   showPrintTable(t('inventory'), [t('barcode'), t('name_ar'), t('category'), t('unit'), t('cost'), t('price'), t('stock'), t('expiry')],
-    products.map((p) => [esc(p.barcode || '—'), esc(state.lang === 'ar' ? p.name_ar : p.name_en || p.name_ar), esc(p.category || '—'), esc(p.unit || '—'), money(p.cost || 0), money(p.price || 0), String(p.stock), esc(p.expiry || '—')]));
+    products.map((p) => [esc(p.barcode || '-'), esc(state.lang === 'ar' ? p.name_ar : p.name_en || p.name_ar), esc(p.category || '-'), esc(p.unit || '-'), money(p.cost || 0), money(p.price || 0), String(p.stock), esc(p.expiry || '-')]));
 }
 
 async function loadSampleProducts() {
@@ -2650,7 +2650,7 @@ function productForm(product) {
         <label class="field grow"><span>${t('expiry')}</span><input id="pf-expiry" type="date" value="${esc(p.expiry || '')}"></label>
         <label class="field grow"><span>${t('discount_pct')}</span><input id="pf-discount" type="number" min="0" max="100" value="${Number(p.discount) || 0}"></label>
       </div>
-      <label class="field"><span>${t('supplier')}</span><select id="pf-supplier"><option value="">—</option>${(state.suppliers || []).map((sp) =>
+      <label class="field"><span>${t('supplier')}</span><select id="pf-supplier"><option value="">-</option>${(state.suppliers || []).map((sp) =>
         `<option value="${sp.id}"${sp.id === p.supplier_id ? ' selected' : ''}>${esc(sp.name)}</option>`).join('')}</select></label>
       <label class="field"><span>${t('notes')}</span><input id="pf-note" value="${esc(p.note || '')}"></label>
       <label class="field"><span>${t('description')}</span><input id="pf-desc" value="${esc(p.description || '')}"></label>
@@ -2782,8 +2782,8 @@ function viewSales() {
     </div>
     <div class="sale-table-wrap" style="overflow:auto"><table class="list">
       <thead><tr><th>${t('number')}</th><th>${t('time')}</th><th>${t('total')}</th><th>${t('payment')}</th><th>${t('status')}</th><th></th></tr></thead>
-      <tbody>${rows.join('') || `<tr><td colspan="6" class="muted">—</td></tr>`}</tbody></table></div>
-    <div class="sale-cards">${cards.join('') || `<p class="muted">—</p>`}</div>
+      <tbody>${rows.join('') || `<tr><td colspan="6" class="muted">-</td></tr>`}</tbody></table></div>
+    <div class="sale-cards">${cards.join('') || `<p class="muted">-</p>`}</div>
   </div>`;
 }
 async function wireSales() {
@@ -2916,9 +2916,9 @@ function viewReports() {
     <div class="stats">${stats}</div>
     <div class="dash-cols">
       <div class="card"><h3>${t('by_payment')}</h3>
-        <table class="list"><tbody>${payments || '<tr><td class="muted">—</td></tr>'}</tbody></table></div>
+        <table class="list"><tbody>${payments || '<tr><td class="muted">-</td></tr>'}</tbody></table></div>
       <div class="card"><h3>${t('top_products')}</h3>
-        <table class="list"><tbody>${top || '<tr><td class="muted">—</td></tr>'}</tbody></table></div>
+        <table class="list"><tbody>${top || '<tr><td class="muted">-</td></tr>'}</tbody></table></div>
     </div>
     <div class="card"><h3>${t('low_stock_alerts')}</h3>
       <table class="list"><thead><tr><th>${t('inventory')}</th><th>${t('stock')}</th><th>${t('low_stock')}</th></tr></thead>
@@ -2942,7 +2942,7 @@ function wireReports() {
 
 // ---------- settings ----------
 function subDateTime(ts) {
-  if (!ts) return '—';
+  if (!ts) return '-';
   const d = new Date(ts);
   const fmt = new Intl.DateTimeFormat(state.lang === 'ar' ? 'ar-SA' : 'en-GB', {
     day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true,
@@ -2960,7 +2960,7 @@ function subscriptionCard() {
   return `<div class="card sub-card">
     <div class="sub-main">
       <span class="sub-label">${t('sub_number')}</span>
-      <strong class="sub-number" dir="ltr">${esc(sub.number || '—')}</strong>
+      <strong class="sub-number" dir="ltr">${esc(sub.number || '-')}</strong>
     </div>
     <div class="sub-main">
       <span class="sub-label">${t('sub_expires')}</span>
@@ -3103,7 +3103,7 @@ function previewReceipt() {
   const r = state.settings.receipt || {};
   const sample = {
     number: 'SNS-000001', iso: '2026-11-08T14:03:21+03:00', hijri: '٢٤ جمادى الآخرة ١٤٤٨',
-    cashier: '—', payment: 'cash', gross: 2100, discount: 0, net: 1826, vat: 274, total: 2100,
+    cashier: '-', payment: 'cash', gross: 2100, discount: 0, net: 1826, vat: 274, total: 2100,
     qr: 'DQpMTUlUIENBRkUH', hash: 'a1b2c3d4e5f6',
   };
   const items = [
@@ -3329,7 +3329,7 @@ function renderZatcaCard() {
         <label class="field"><span>${t('zatca_env')}</span><select id="zt-env">${envOpts}</select></label>
         <label class="field"><span>${t('zatca_serial')}</span><input id="zt-serial" dir="ltr" value="${esc(egs.serial || `1-SNSPOS|2-1.0|3-${(crypto.randomUUID().slice(0, 8))}`)}" placeholder="1-SNSPOS|2-1.0|3-xxxxxxxx"></label>
       </details>
-      <button class="btn" id="zt-prepare" ${busy ? 'disabled' : ''}>${z.step === 'prepared' ? t('zatca_prepared') + ' ✓ — ' + t('zatca_prepare') : t('zatca_prepare')}</button>`;
+      <button class="btn" id="zt-prepare" ${busy ? 'disabled' : ''}>${z.step === 'prepared' ? t('zatca_prepared') + ' ✓: ' + t('zatca_prepare') : t('zatca_prepare')}</button>`;
   }
   if (z.step === 'prepared')
     html += `
@@ -3349,12 +3349,12 @@ function renderZatcaCard() {
   if (z.step === 'active')
     html += `
       <p class="ok">✓ ${t('zatca_active')}</p>
-      <p class="muted">${t('zatca_icv')}: ${z.icv || 0}${z.pcsid?.notAfter ? ' — ' + t('zatca_cert_exp') + ': ' + esc(z.pcsid.notAfter.slice(0, 10)) : ''}</p>
+      <p class="muted">${t('zatca_icv')}: ${z.icv || 0}${z.pcsid?.notAfter ? ': ' + t('zatca_cert_exp') + ': ' + esc(z.pcsid.notAfter.slice(0, 10)) : ''}</p>
       <p class="muted">${t('zatca_pending')}: ${z.pending || 0}</p>
       ${(z.pending || 0) > 0 ? `<button class="btn" id="zt-retry" ${busy ? 'disabled' : ''}>${t('zatca_retry')}</button>` : ''}`;
   if (Array.isArray(z.compliance) && z.compliance.length)
     html += `<details style="margin-top:8px"><summary>${t('zatca_checks')}</summary>${
-      z.compliance.map((c) => `<p class="${c.ok ? 'ok' : 'err'}" style="font-size:12px">${c.ok ? '✓' : '✗'} ${esc(c.label)} — ${esc(c.status)}${(c.messages || []).length ? '<br>' + esc(c.messages.join(' · ')).slice(0, 400) : ''}</p>`).join('')
+      z.compliance.map((c) => `<p class="${c.ok ? 'ok' : 'err'}" style="font-size:12px">${c.ok ? '✓' : '✗'} ${esc(c.label)}: ${esc(c.status)}${(c.messages || []).length ? '<br>' + esc(c.messages.join(' · ')).slice(0, 400) : ''}</p>`).join('')
     }</details>`;
   body.innerHTML = html;
   wireZatca();
@@ -3633,7 +3633,7 @@ async function partyStatement(kind, row) {
       <h2>${esc(row.name)} · ${t('statement')}</h2>
       <div class="stats">
         <div class="stat"><div class="k">${t('balance')}</div><div class="v">${sar(row.balance || 0)}</div></div>
-        <div class="stat"><div class="k">${t('phone')}</div><div class="v" style="font-size:15px">${esc(row.phone || '—')}</div></div>
+        <div class="stat"><div class="k">${t('phone')}</div><div class="v" style="font-size:15px">${esc(row.phone || '-')}</div></div>
       </div>
       <table class="list"><thead><tr><th>${t('number')}</th><th>${t('date')}</th><th>${t('total')}</th><th>${t('status')}</th></tr></thead><tbody>
       ${docs.length ? docs.map((s) => `<tr><td>${esc(s.number || s.id)}</td><td>${when(s.ts)}</td><td>${sar(s.total)}</td><td>${esc(s.status || '')}</td></tr>`).join('') : emptyRow(4)}
@@ -3739,7 +3739,7 @@ async function loadPurchases() {
   state.loaded.purchases = true;
   state.loaded.suppliers = true;
 }
-const supplierName = (id) => state.suppliers.find((s) => s.id === id)?.name || '—';
+const supplierName = (id) => state.suppliers.find((s) => s.id === id)?.name || '-';
 
 function viewPurchases() {
   const rows = state.purchases || [];
@@ -3774,7 +3774,7 @@ function purchaseForm() {
     <div class="err" id="pur-err" hidden></div>
     <div class="row">
       <label class="field grow"><span class="req">${t('supplier')}</span><select id="pur-supplier">
-        <option value="">—</option>${state.suppliers.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}
+        <option value="">-</option>${state.suppliers.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}
       </select></label>
       <label class="field grow"><span>${t('payment')}</span><select id="pur-method">${methodOptions('cash')}</select></label>
     </div>
@@ -4061,7 +4061,7 @@ function printClosing(session) {
       td, th { padding: 7px; border-bottom: 1px solid #ddd; text-align: start; }
       .tot { font-weight: 700; }
     </style></head><body>
-    <h1>${esc(settings.name_ar || settings.name || '')} — ${t('closing_report')}</h1>
+    <h1>${esc(settings.name_ar || settings.name || '')}: ${t('closing_report')}</h1>
     <div class="muted">${esc(session.register || '')} · ${when(session.opened_at)} → ${when(session.closed_at)}</div>
     <table>
       <tr><td>${t('opening')}</td><td>${money(session.opening)}</td></tr>
@@ -4343,7 +4343,7 @@ function viewReportsPro() {
       <div class="stats">
         <div class="stat"><div class="k">${t('report_kind')}</div><div class="v" style="font-size:15px">${reportLabel(state.reportKind)}</div></div>
         <div class="stat"><div class="k">${t('transactions')}</div><div class="v">${rows.length}</div></div>
-        <div class="stat"><div class="k">${t('total')}</div><div class="v">${data ? sar(data.total || 0) : '—'}</div></div>
+        <div class="stat"><div class="k">${t('total')}</div><div class="v">${data ? sar(data.total || 0) : '-'}</div></div>
       </div>
       <div style="overflow:auto"><table class="list">
         <thead><tr>${cols.map((c) => `<th>${esc(colLabel(c))}</th>`).join('')}</tr></thead>
@@ -4393,7 +4393,7 @@ function printReport() {
     h1{font-size:17px;margin:0 0 2px}.muted{color:#666;font-size:11px}
     table{width:100%;border-collapse:collapse;margin-top:10px}th,td{border-bottom:1px solid #ddd;padding:6px;text-align:start}
     th{background:#f4f1ea}tfoot td{border-top:2px solid #111;background:#f4f1ea;padding:7px 6px}</style></head><body>
-    <h1>${esc(seller.name || seller.name_ar || '')} — ${reportLabel(state.reportKind)}</h1>
+    <h1>${esc(seller.name || seller.name_ar || '')}: ${reportLabel(state.reportKind)}</h1>
     <div class="muted">${state.reportRange.from} → ${state.reportRange.to}</div>
     <table><thead><tr>${cols.map((c) => `<th>${esc(colLabel(c))}</th>`).join('')}</tr></thead><tbody>
     ${rows.map((r) => `<tr>${cols.map((c) => `<td>${reportCell(c, r[c])}</td>`).join('')}</tr>`).join('')}</tbody>

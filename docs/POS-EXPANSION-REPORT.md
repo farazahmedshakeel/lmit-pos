@@ -1,4 +1,4 @@
-# SnS POS expansion — implementation record
+# SnS POS expansion: implementation record
 
 Last updated: 18 December 2026
 
