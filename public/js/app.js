@@ -1369,7 +1369,7 @@ function wirePos() {
   document.getElementById('cust-quick')?.addEventListener('click', () => customerForm((created) => {
     state.cartCustomer = created.id; refreshPos();
   }));
-  document.getElementById('cart-hold')?.addEventListener('click', () => holdCart());
+  document.getElementById('cart-hold')?.addEventListener('click', holdAndNew);
   document.getElementById('cart-hold-new')?.addEventListener('click', holdAndNew);
   document.getElementById('cart-resume')?.addEventListener('click', pendingInvoicesModal);
   document.getElementById('pos-print')?.addEventListener('click', f2Action);
