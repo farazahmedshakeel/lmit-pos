@@ -34,6 +34,7 @@ const T = {
     backup: 'تنزيل نسخة احتياطية', backup_hint: 'ملف JSON يحوي المنتجات والمبيعات وإعدادات المتجر.',
     restore: 'استعادة من ملف', restore_hint: 'اختر ملف نسخة احتياطية أنشأه هذا التطبيق.',
     restore_title: 'استعادة نسخة احتياطية', restore_warn: 'تستبدل الاستعادة المنتجات والمبيعات والإعدادات الحالية بمحتوى الملف. لا يمكن التراجع بعد التأكيد.',
+    req_title: 'هل أنت متأكد؟', req_body: 'لا يمكن الحذف أو إعادة تعيين البيانات مباشرة. سيتم إرسال طلب إلى المسؤول، وعند الموافقة عليه ينفذ الحذف.', req_submit: 'إرسال الطلب', req_sent: 'تم إرسال الطلب إلى المسؤول', req_reset: 'طلب إعادة تعيين حسابي', req_reset_hint: 'لا يمكن مسح بيانات الحساب بنفسك. أرسل طلباً وسيراجعه المسؤول.', req_reset_label: 'إعادة تعيين بيانات الحساب بالكامل', req_delete_label: 'حذف',
     restore_do: 'استعادة', restore_done: 'تمت الاستعادة', restore_bad: 'الملف ليس نسخة احتياطية صالحة.',
     onboard_title: 'بيانات المنشأة',
     onboard_sub: 'نستخدم هذه البيانات في الفواتير والإيصالات، ويمكنك تعديلها في أي وقت من الإعدادات.',
@@ -143,6 +144,7 @@ const T = {
     backup: 'Download backup', backup_hint: 'A JSON file with products, sales, and store settings.',
     restore: 'Restore from file', restore_hint: 'Choose a backup file this app created.',
     restore_title: 'Restore a backup', restore_warn: 'Restoring replaces the current products, sales and settings with the contents of the file. This cannot be undone.',
+    req_title: 'Are you sure?', req_body: 'Data cannot be deleted or reset directly. A request will be sent to the administrator and the deletion happens only if they approve it.', req_submit: 'Submit request', req_sent: 'Request sent to the administrator', req_reset: 'Request account reset', req_reset_hint: 'You cannot erase your account data yourself. Submit a request and the administrator will review it.', req_reset_label: 'Reset all account data', req_delete_label: 'Delete',
     restore_do: 'Restore', restore_done: 'Backup restored', restore_bad: 'That file is not a valid backup.',
     onboard_title: 'Business details',
     onboard_sub: 'These details appear on your invoices and receipts. You can change them anytime in settings.',
@@ -2322,9 +2324,8 @@ function wireInventory() {
   $app.querySelectorAll('[data-edit]').forEach((b) => b.addEventListener('click', () =>
     productForm(state.products.find((p) => p.id === Number(b.dataset.edit)))));
   $app.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
-    if (!confirm(`${t('del')}?`)) return;
-    try { await api('DELETE', `/api/products/${b.dataset.del}`); await loadData(); render(); }
-    catch (e) { alert(e.message); }
+    const prod = state.products.find((p) => p.id === Number(b.dataset.del));
+    requestApproval('delete_product', Number(b.dataset.del), `${t('req_delete_label')}: ${prod ? (state.lang === 'ar' ? prod.name_ar || prod.name_en : prod.name_en || prod.name_ar) : ''}`);
   }));
   $app.querySelectorAll('[data-stock]').forEach((b) => b.addEventListener('click', async () => {
     const [id, delta] = b.dataset.stock.split(':').map(Number);
@@ -3028,9 +3029,8 @@ function viewSettings() {
           <h2>${t('data_tools')}</h2>
           <p class="muted" style="font-size:12px">${t('backup_hint')}</p>
           <button class="btn" id="backup-btn">${t('backup')}</button>
-          <button class="btn line" id="restore-btn" style="margin-inline-start:8px">${t('restore')}</button>
-          <input type="file" id="restore-file" accept="application/json,.json" hidden>
-          <p class="muted" style="font-size:12px;margin-top:8px">${t('restore_hint')}</p>
+          <button class="btn line danger-text" id="reset-request-btn" style="margin-inline-start:8px">${t('req_reset')}</button>
+          <p class="muted" style="font-size:12px;margin-top:8px">${t('req_reset_hint')}</p>
         </div>
         <div class="card">
           <h2>${t('signin_card')}</h2>
@@ -3155,7 +3155,7 @@ function wireSettings() {
       state.settings = applyLocalLogo(res.settings); render();
     } catch (e) { settingsError(e); }
   });
-  document.getElementById('restore-btn')?.addEventListener('click', () => document.getElementById('restore-file')?.click());
+  document.getElementById('reset-request-btn')?.addEventListener('click', () => requestApproval('reset_account', null, t('req_reset_label')));
   document.getElementById('restore-file')?.addEventListener('change', async (event) => {
     const file = event.target.files?.[0];
     event.target.value = '';
@@ -3381,6 +3381,23 @@ function toast(message, bad) {
 }
 
 function closeModal() { $modal.innerHTML = ''; }
+// Deleting or resetting never happens directly: the user files a request and the administrator decides.
+function requestApproval(kind, targetId, label) {
+  openModal(`<h2>${t('req_title')}</h2>
+    <p>${esc(label)}</p>
+    <p class="muted" style="font-size:13px">${t('req_body')}</p>
+    <div class="row" style="margin-top:14px">
+      <button class="btn grow" id="rq-submit">${t('req_submit')}</button>
+      <button class="btn line" id="rq-cancel">${t('cancel')}</button>
+    </div>`);
+  document.getElementById('rq-cancel').addEventListener('click', closeModal);
+  document.getElementById('rq-submit').addEventListener('click', async () => {
+    try {
+      await api('POST', '/api/requests', { kind, target_id: targetId, label });
+      closeModal(); toast(t('req_sent'));
+    } catch (e) { toast(e.message, true); }
+  });
+}
 function openModal(html, extraClass = '') {
   $modal.innerHTML = `<div class="modal-back"><div class="modal ${extraClass}">${html}</div></div>`;
   const back = $modal.querySelector('.modal-back');
@@ -3810,9 +3827,7 @@ function wireExpenses() {
   if (!state.loaded.expenses) { loadExpenses().then(() => render()).catch((e) => toast(e.message, true)); return; }
   document.getElementById('exp-add')?.addEventListener('click', expenseForm);
   $app.querySelectorAll('[data-exp-del]').forEach((b) => b.addEventListener('click', async () => {
-    if (!confirm(t('confirm_delete'))) return;
-    try { await api('DELETE', `/api/expenses/${b.dataset.expDel}`); state.loaded.expenses = false; render(); }
-    catch (e) { toast(e.message, true); }
+    requestApproval('delete_expense', Number(b.dataset.expDel), `${t('req_delete_label')}: ${t('expenses')} #${b.dataset.expDel}`);
   }));
 }
 
