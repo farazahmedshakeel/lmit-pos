@@ -4172,7 +4172,31 @@ const REPORT_LABELS = {
   cash: ['جلسات الصندوق', 'Cash sessions'], closing: ['الإغلاق اليومي', 'Daily closing'],
 };
 const MONEY_COLS = new Set(['total', 'net', 'vat', 'discount', 'profit', 'cost', 'cost_value', 'retail_value', 'amount',
-  'opening', 'counted', 'expected', 'difference', 'sales_total', 'balance', 'price', 'line_net', 'gross']);
+  'opening', 'counted', 'expected', 'difference', 'sales_total', 'balance', 'price', 'line_net', 'gross', 'sales', 'refunds']);
+const SUM_COLS = new Set(['count', 'qty', 'sales', 'refunds', 'total', 'net', 'vat', 'discount', 'profit', 'cost', 'cost_value',
+  'retail_value', 'amount', 'opening', 'counted', 'expected', 'difference', 'sales_total', 'sales_count', 'balance', 'stock', 'gross']);
+// Column sums for the footer row. Unit figures (price, unit cost) and running balances are never summed.
+function reportTotals(kind, rows, cols) {
+  const skip = kind === 'inventory' ? new Set(['cost', 'price', 'low_stock'])
+    : kind === 'stock' ? new Set(['balance', 'stock']) : new Set();
+  const sums = {};
+  for (const c of cols) {
+    if (!SUM_COLS.has(c) || skip.has(c)) continue;
+    sums[c] = rows.reduce((acc, r) => acc + (Number(r[c]) || 0), 0);
+  }
+  return sums;
+}
+function reportFootRow(kind, rows, cols) {
+  if (!rows.length) return '';
+  const sums = reportTotals(kind, rows, cols);
+  let labelDone = false;
+  const cells = cols.map((c) => {
+    if (c in sums) return `<td><b>${MONEY_COLS.has(c) ? money(sums[c]) : esc(String(Math.round(sums[c] * 100) / 100))}</b></td>`;
+    if (!labelDone) { labelDone = true; return `<td><b>${esc(t('total'))}</b></td>`; }
+    return '<td></td>';
+  });
+  return `<tfoot><tr class="rep-total">${cells.join('')}</tr></tfoot>`;
+}
 const DATE_COLS = new Set(['ts', 'opened_at', 'closed_at', 'created_at']);
 const COL_LABELS = {
   day: ['اليوم', 'Day'], count: ['العدد', 'Count'], name: ['الاسم', 'Name'], qty: ['الكمية', 'Qty'],
@@ -4189,7 +4213,7 @@ const COL_LABELS = {
   role: ['الدور', 'Role'], email: ['البريد', 'Email'], address: ['العنوان', 'Address'],
   website: ['الموقع', 'Website'], amount: ['المبلغ', 'Amount'], opening: ['الافتتاحي', 'Opening'],
   counted: ['المعدود', 'Counted'], difference: ['الفرق', 'Difference'], expected: ['المتوقع', 'Expected'],
-  gross: ['الإجمالي', 'Gross'], discount: ['الخصم', 'Discount'], vat: ['الضريبة', 'VAT'],
+  sales: ['المبيعات', 'Sales'], refunds: ['المرتجعات', 'Refunds'], gross: ['الإجمالي', 'Gross'], discount: ['الخصم', 'Discount'], vat: ['الضريبة', 'VAT'],
   net: ['الصافي', 'Net'], paid: ['المدفوع', 'Paid'], value: ['القيمة', 'Value'],
 };
 function reportLabel(kind) {
@@ -4237,6 +4261,7 @@ function viewReportsPro() {
       <div style="overflow:auto"><table class="list">
         <thead><tr>${cols.map((c) => `<th>${esc(colLabel(c))}</th>`).join('')}</tr></thead>
         <tbody>${rows.length ? rows.map((r) => `<tr>${cols.map((c) => `<td>${reportCell(c, r[c])}</td>`).join('')}</tr>`).join('') : emptyRow(Math.max(1, cols.length))}</tbody>
+        ${reportFootRow(state.reportKind, rows, cols)}
       </table></div>
     </div>`;
 }
@@ -4262,7 +4287,14 @@ function exportReportCsv() {
     if (MONEY_COLS.has(c) && v !== null && v !== '') return money(Number(v));
     return String(v ?? '');
   }));
-  const csv = [head, ...body].map((line) => line.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(',')).join('\r\n');
+  const sums = reportTotals(state.reportKind, rows, cols);
+  let labeled = false;
+  const foot = cols.map((c) => {
+    if (c in sums) return MONEY_COLS.has(c) ? money(sums[c]) : String(Math.round(sums[c] * 100) / 100);
+    if (!labeled) { labeled = true; return t('total'); }
+    return '';
+  });
+  const csv = [head, ...body, foot].map((line) => line.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(',')).join('\r\n');
   downloadBlob(new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' }), `${state.reportKind}.csv`);
 }
 function printReport() {
@@ -4273,11 +4305,13 @@ function printReport() {
     <style>@page{size:A4;margin:12mm}body{font-family:'IBM Plex Sans Arabic',system-ui,sans-serif;color:#111;font-size:12px}
     h1{font-size:17px;margin:0 0 2px}.muted{color:#666;font-size:11px}
     table{width:100%;border-collapse:collapse;margin-top:10px}th,td{border-bottom:1px solid #ddd;padding:6px;text-align:start}
-    th{background:#f4f1ea}</style></head><body>
+    th{background:#f4f1ea}tfoot td{border-top:2px solid #111;background:#f4f1ea;padding:7px 6px}</style></head><body>
     <h1>${esc(seller.name || seller.name_ar || '')} — ${reportLabel(state.reportKind)}</h1>
     <div class="muted">${state.reportRange.from} → ${state.reportRange.to}</div>
     <table><thead><tr>${cols.map((c) => `<th>${esc(colLabel(c))}</th>`).join('')}</tr></thead><tbody>
-    ${rows.map((r) => `<tr>${cols.map((c) => `<td>${reportCell(c, r[c])}</td>`).join('')}</tr>`).join('')}</tbody></table>
+    ${rows.map((r) => `<tr>${cols.map((c) => `<td>${reportCell(c, r[c])}</td>`).join('')}</tr>`).join('')}</tbody>
+    ${reportFootRow(state.reportKind, rows, cols)}</table>
+    <div class="muted" style="margin-top:8px">${esc(t('transactions'))}: ${rows.length}</div>
     <script>window.onload=()=>window.print();</script></body></html>`;
   const w = window.open('', '_blank');
   if (w) { w.document.write(html); w.document.close(); }
