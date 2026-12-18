@@ -7,6 +7,7 @@ const fmtDate = (ts) => ts ? new Date(ts).toLocaleDateString('en-GB') : 'No expi
 const fmtDateTime = (ts) => ts ? new Date(ts).toLocaleString('en-GB', {
   day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true,
 }) : 'No expiry';
+const sar = (h) => `${(Math.abs(Number(h) || 0) / 100).toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} SAR`;
 const defaultEnd = () => new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
 
 async function api(method, path, body) {
@@ -49,13 +50,17 @@ function render() {
   if (!state.authed) { renderAuth(); return; }
   const live = state.tenants.filter((x) => x.active && !x.expired).length;
   const expired = state.tenants.filter((x) => x.expired).length;
+  const activeTenants = state.tenants.filter((x) => x.active && !x.expired);
+  const subscriptionValue = activeTenants.reduce((sum, x) => sum + (Number(x.amount) || 0), 0);
+  const endingSoon = activeTenants.filter((x) => x.subscription_ends_at
+    && x.subscription_ends_at > Date.now() && x.subscription_ends_at - Date.now() < 30 * 86400000).length;
   const rows = state.tenants.map((tenant) => {
     const url = `${location.origin}/s/${tenant.slug}/`;
     const plan = tenant.plan || 'Standard';
     return `<tr>
-      <td><b>${esc(tenant.name)}</b><div class="store-link">${esc(tenant.owner || 'No owner set')}</div><div class="store-link">${esc(tenant.email || 'No owner email')}</div><div class="store-link">${tenant.features.length} of ${state.featureDefs.length} modules</div></td>
+      <td><b>${esc(tenant.name)}</b><div class="store-link">${esc(tenant.owner || 'No owner set')}</div><div class="store-link">${esc(tenant.email || 'No owner email')}</div>${tenant.phone ? `<div class="store-link" dir="ltr">${esc(tenant.phone)}</div>` : ''}<div class="store-link">${tenant.features.length} of ${state.featureDefs.length} modules</div></td>
       <td><a class="store-link" href="${esc(url)}" target="_blank" rel="noopener">s/${esc(tenant.slug)}</a><div class="store-link">${esc(location.host)}</div></td>
-      <td><b>${esc(plan)}</b><div class="store-link">${esc(tenant.sub_number || 'No number')}</div><div class="store-link">${tenant.subscription_ends_at ? `Until ${esc(fmtDateTime(tenant.subscription_ends_at))}` : 'No expiry date'}</div>${Number.isFinite(tenant.days_left) ? `<div class="store-link">${tenant.days_left > 0 ? `${tenant.days_left} day${tenant.days_left === 1 ? '' : 's'} left` : 'Elapsed'}</div>` : ''}</td>
+      <td><b>${esc(plan)}</b><div class="store-link">${esc(tenant.sub_number || 'No number')}</div><div class="store-link">${tenant.amount ? sar(tenant.amount) : 'No amount set'}</div><div class="store-link">${tenant.subscription_ends_at ? `Until ${esc(fmtDateTime(tenant.subscription_ends_at))}` : 'No expiry date'}</div>${Number.isFinite(tenant.days_left) ? `<div class="store-link">${tenant.days_left > 0 ? `${tenant.days_left} day${tenant.days_left === 1 ? '' : 's'} left` : 'Elapsed'}</div>` : ''}</td>
       <td>${tenantBadge(tenant)}</td>
       <td><div class="actions">
         <a class="btn line sm" href="${esc(url)}" target="_blank" rel="noopener">Open</a>
@@ -88,6 +93,8 @@ function render() {
         <div class="stat"><div class="v">${live}</div><div class="k">Active subscriptions</div></div>
         <div class="stat"><div class="v">${expired}</div><div class="k">Expired</div></div>
         <div class="stat"><div class="v">${state.tenants.length - live - expired}</div><div class="k">Suspended</div></div>
+        <div class="stat"><div class="v">${sar(subscriptionValue)}</div><div class="k">Active subscription value</div></div>
+        <div class="stat"><div class="v">${endingSoon}</div><div class="k">Ending in 30 days</div></div>
       </div>
       <div class="admin-grid">
         <div class="card">
@@ -104,7 +111,9 @@ function render() {
             <label class="field"><span>Store link</span><input name="slug" required maxlength="41" pattern="[a-z0-9][a-z0-9-]{1,40}" placeholder="my-cafe"></label>
             <label class="field"><span>Owner</span><input name="owner" maxlength="120" placeholder="Owner name"></label>
             <label class="field"><span>Owner email</span><input name="email" type="email" required maxlength="120" placeholder="owner@example.com"></label>
+            <label class="field"><span>Owner phone</span><input name="phone" type="tel" maxlength="30" dir="ltr" placeholder="+966 5X XXX XXXX"></label>
             <label class="field"><span>Plan</span><input name="plan" required maxlength="60" value="Standard" placeholder="Monthly"></label>
+            <label class="field"><span>Subscription amount (SAR)</span><input name="amount" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0.00"></label>
             <label class="field"><span>Subscription ends</span><input name="subscription_ends_at" type="date" required value="${defaultEnd()}"></label>
             <div class="field"><span>Modules this store can use</span><div class="modules">
               ${state.featureDefs.map((f) => `<label><input type="checkbox" name="features" value="${esc(f.key)}" ${f.defaultOff ? '' : 'checked'}> ${esc(f.label)}</label>`).join('')}
@@ -113,7 +122,7 @@ function render() {
             <div class="err" id="create-err" hidden></div>
             <button class="btn" style="width:100%">Create subscription</button>
           </form>
-          <p class="admin-note">The customer signs in at the store link with this password. Access stops when the subscription end date passes.</p>
+          <p class="admin-note">The customer signs in at the store link with this email and password. Access stops when the subscription end date passes.</p>
         </div>
       </div>
     </div>`;
@@ -177,6 +186,8 @@ async function createStore(event) {
     slug: values.get('slug'),
     owner: values.get('owner'),
     email: values.get('email'),
+    phone: values.get('phone'),
+    amount: Math.round(Number(values.get('amount') || 0) * 100),
     plan: values.get('plan'),
     subscription_ends_at: values.get('subscription_ends_at'),
     features: [...form.querySelectorAll('input[name="features"]:checked')].map((input) => input.value),
@@ -232,6 +243,8 @@ function editSubscription(id) {
     <p class="muted">${esc(tenant.name)} · ${esc(tenant.email || 'No owner email')}</p>
     <form id="subscription-form">
       <label class="field"><span>Plan</span><input name="plan" required maxlength="60" value="${esc(tenant.plan || 'Standard')}"></label>
+      <label class="field"><span>Owner phone</span><input name="phone" type="tel" maxlength="30" dir="ltr" value="${esc(tenant.phone || '')}" placeholder="+966 5X XXX XXXX"></label>
+      <label class="field"><span>Subscription amount (SAR)</span><input name="amount" type="number" min="0" step="0.01" inputmode="decimal" value="${tenant.amount ? (tenant.amount / 100).toFixed(2) : ''}"></label>
       <label class="field"><span>Subscription ends</span><input name="subscription_ends_at" type="date" required value="${esc(end)}"></label>
       <p class="admin-note">Access stops automatically after this date. Set a future date to renew.</p>
       <div class="err" id="subscription-err" hidden></div>
@@ -248,6 +261,8 @@ function editSubscription(id) {
     try {
       await api('POST', `/api/admin/tenants/${id}/subscription`, {
         plan: values.get('plan'),
+        phone: values.get('phone'),
+        amount: Math.round(Number(values.get('amount') || 0) * 100),
         subscription_ends_at: values.get('subscription_ends_at'),
       });
       $modal.innerHTML = '';

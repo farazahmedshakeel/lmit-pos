@@ -89,6 +89,8 @@ const T = {
     login_hint: 'الموظفون: الاسم ورمز الدخول. المسؤول: البريد وكلمة المرور، أو كلمة المرور فقط إن لم يُضف بريد.',
     email_optional: 'البريد الإلكتروني (اختياري)', signin_email: 'البريد الإلكتروني للدخول', signin_card: 'الدخول وكلمة المرور',
     email_hint: 'يُستخدم مع كلمة المرور للدخول. اتركه فارغاً للدخول بكلمة المرور فقط.',
+    email_required_hint: 'ستدخل بهذا البريد الإلكتروني وكلمة المرور أدناه.',
+    email_hint_req: 'مطلوب. تدخل بهذا البريد الإلكتروني مع كلمة المرور.',
     sub_number: 'رقم الاشتراك', sub_expires: 'ساري حتى', sub_plan: 'الخطة',
     sub_active: 'ساري', sub_ended: 'منتهي', sub_days_left: 'باقٍ {n} يوماً', sub_day_left: 'باقٍ يوم واحد',
     sub_none: 'بدون تاريخ انتهاء',
@@ -196,6 +198,8 @@ const T = {
     login_hint: 'Employees: your name and PIN. Manager: your email and password, or just the password if no email is set.',
     email_optional: 'Email (optional)', signin_email: 'Email for sign-in', signin_card: 'Sign-in & password',
     email_hint: 'Used with your password to sign in. Leave empty to sign in with the password only.',
+    email_required_hint: 'You will sign in with this email and the password below.',
+    email_hint_req: 'Required. You sign in with this email and your password.',
     sub_number: 'Subscription number', sub_expires: 'Active until', sub_plan: 'Plan',
     sub_active: 'Active', sub_ended: 'Expired', sub_days_left: '{n} days left', sub_day_left: '1 day left',
     sub_none: 'No expiry date',
@@ -249,6 +253,7 @@ Object.assign(T.ar, {
   customers: 'العملاء', suppliers: 'الموردون', purchases: 'المشتريات', expenses: 'المصروفات',
   cash_register: 'الصندوق', employees: 'الموظفون', branches: 'الفروع', more: 'المزيد', reports: 'التقارير',
   today_sales: 'مبيعات اليوم', transactions: 'عدد الفواتير', returns_t: 'المرتجعات', net_sales: 'صافي المبيعات', gross_sales: 'المبيعات قبل الاسترجاع', net_after_returns: 'الصافي بعد الاسترجاع',
+  net_profit: 'صافي الربح', refunded_t: 'مسترد', refund_account: 'على الحساب',
   expenses_t: 'المصروفات', gross_profit: 'الربح الإجمالي', cash_t: 'النقد', card_t: 'البطاقات',
   outstanding: 'أرصدة العملاء', low_stock_items: 'أصناف قليلة', expiring: 'قريبة الانتهاء', recent: 'أحدث الفواتير',
   register_status: 'حالة الصندوق', open_register: 'فتح الصندوق', close_register: 'إغلاق الصندوق',
@@ -841,13 +846,14 @@ function renderAuth() {
       <p class="muted">${setup ? t('setup_sub') : t('login_sub')}</p>
       <div class="err" id="auth-err" hidden></div>
       <form id="auth-form">
-        <input type="text" id="auth-ident" autocomplete="username" dir="ltr"
-          placeholder="${setup ? t('email_optional') : t('login_ident')}">
+        ${setup
+          ? `<input type="email" id="auth-ident" autocomplete="email" dir="ltr" placeholder="${t('email')}" required>`
+          : `<input type="text" id="auth-ident" autocomplete="username" dir="ltr" placeholder="${t('login_ident')}">`}
         <input type="password" id="auth-pass" autocomplete="${setup ? 'new-password' : 'current-password'}"
           placeholder="${setup ? t('password') : t('password_or_pin')}" required>
         <button class="btn brass" style="width:100%">${setup ? t('setup_title') : t('login_title')}</button>
       </form>
-      <p class="muted auth-hint">${setup ? t('email_hint') : t('login_hint')}</p>
+      <p class="muted auth-hint">${setup ? t('email_required_hint') : t('login_hint')}</p>
       ${contactCard()}
     </div></div>`;
   document.getElementById('auth-form').addEventListener('submit', async (event) => {
@@ -2074,7 +2080,7 @@ function receiptHtml(sale, items, settings) {
       <tbody>${rows}</tbody>
     </table>
     <table class="r-tot"><tbody>
-      <tr><td>${esc(rt('receipt_items_total'))}</td><td class="r-amount">${money(sale.gross)}</td></tr>
+      <tr><td>${esc(rt('receipt_items_total'))}</td><td class="r-amount">${money(sale.gross ?? sale.total ?? 0)}</td></tr>
       ${sale.discount ? `<tr><td>${esc(rt('discount_l'))}</td><td class="r-amount">-${money(sale.discount)}</td></tr>` : ''}
       ${showVat ? `<tr><td>${esc(rt('receipt_subtotal'))}</td><td class="r-amount">${money(net)}</td></tr>` : ''}
       ${showVat ? `<tr><td>${esc(rt('receipt_vat'))}</td><td class="r-amount">${money(sale.vat)}</td></tr>` : ''}
@@ -3017,8 +3023,8 @@ function viewSettings() {
         <div class="card">
           <h2>${t('signin_card')}</h2>
           <div class="err" id="pw-err" hidden></div>
-          <label class="field"><span>${t('signin_email')}</span><input type="email" id="pw-email" dir="ltr" autocomplete="email" value="${esc((state.account && state.account.email) || '')}"></label>
-          <p class="muted" style="font-size:12px;margin:-4px 0 8px">${t('email_hint')}</p>
+          <label class="field"><span class="req">${t('signin_email')}</span><input type="email" id="pw-email" dir="ltr" autocomplete="email" required value="${esc((state.account && state.account.email) || '')}"></label>
+          <p class="muted" style="font-size:12px;margin:-4px 0 8px">${t('email_hint_req')}</p>
           <label class="field"><span>${t('current_pass')}</span><input type="password" id="pw-cur" autocomplete="current-password"></label>
           <label class="field"><span>${t('new_pass')}</span><input type="password" id="pw-new" autocomplete="new-password"></label>
           <button class="btn" id="pw-save">${t('change_pass')}</button>
@@ -3398,6 +3404,13 @@ async function loadDashboard() {
   state.dashboard = await api('GET', `/api/dashboard${q}`);
 }
 
+function refundBreakdown(totals) {
+  const parts = [];
+  if (totals.refundsCash) parts.push(`${t('cash_t')} ${money(totals.refundsCash)}`);
+  if (totals.refundsCard) parts.push(`${t('card_t')} ${money(totals.refundsCard)}`);
+  if (totals.refundsAccount) parts.push(`${t('refund_account')} ${money(totals.refundsAccount)}`);
+  return parts.join(', ');
+}
 function viewDashboard() {
   const d = state.dashboard;
   if (!d) return `<div class="card muted">${t('loading') || '...'}</div>`;
@@ -3420,11 +3433,11 @@ function viewDashboard() {
     <div class="stats">
       ${kpi(t('today_sales'), sar(T2.netSales ?? T2.total), `${T2.count} ${t('transactions')}`)}
       ${kpi(t('gross_sales'), sar(T2.total))}
-      ${kpi(t('gross_profit'), sar(T2.profit))}
-      ${kpi(t('returns_t'), sar(T2.returns), `${T2.returnCount || 0}`)}
+      ${kpi(t('net_profit'), sar(T2.profit), T2.returns ? `${t('refunded_t')} ${sar(T2.returns)}` : '')}
+      ${kpi(t('returns_t'), sar(T2.returns), [T2.returnCount || 0, refundBreakdown(T2)].filter(Boolean).join(' · '))}
       ${kpi(t('expenses_t'), sar(T2.expenses))}
-      ${kpi(t('cash_t'), sar(T2.cash))}
-      ${kpi(t('card_t'), sar(T2.card))}
+      ${kpi(t('cash_t'), sar(T2.cash), T2.refundsCash ? `${t('refunded_t')} ${sar(T2.refundsCash)}` : '')}
+      ${kpi(t('card_t'), sar(T2.card), T2.refundsCard ? `${t('refunded_t')} ${sar(T2.refundsCard)}` : '')}
       ${kpi(t('outstanding'), sar(d.customerBalance))}
       ${sessionCard}
     </div>

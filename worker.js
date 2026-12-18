@@ -461,9 +461,12 @@ export class Pos extends DurableObject {
 
   // Platform-owned administration calls. These are Durable Object RPC methods,
   // reachable only from inside this Worker, never from a public route.
-  async adminInit({ password, name }) {
+  async adminInit({ password, name, email }) {
     if (typeof password !== 'string' || password.length < 8) throw new Error('Password too short.');
-    this.setSetting('account', { pass: await this.hashPassword(password) });
+    const ownerEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    this.setSetting('account', ownerEmail
+      ? { pass: await this.hashPassword(password), email: ownerEmail }
+      : { pass: await this.hashPassword(password) });
     if (name) {
       const seller = { ...DEFAULT_SETTINGS.seller, ...this.getSetting('seller') };
       this.setSetting('seller', { ...seller, name: String(name).slice(0, 120) });
@@ -473,7 +476,10 @@ export class Pos extends DurableObject {
   }
   async adminSetPassword(password) {
     if (typeof password !== 'string' || password.length < 8) throw new Error('Password too short.');
-    this.setSetting('account', { pass: await this.hashPassword(password) });
+    const email = this.getSetting('account')?.email || '';
+    this.setSetting('account', email
+      ? { pass: await this.hashPassword(password), email }
+      : { pass: await this.hashPassword(password) });
     this.sql.exec('DELETE FROM sessions');
     return { ok: true };
   }
@@ -600,8 +606,8 @@ export class Pos extends DurableObject {
       const body = await this.readBody(request);
       const password = this.vStr(body.password, 'password', { max: 200, req: true });
       if (password.length < 6) throw { status: 400, code: 'weak_password', message: 'Use at least 6 characters.' };
-      const email = this.cleanEmail(body.email);
-      this.setSetting('account', email ? { pass: await this.hashPassword(password), email } : { pass: await this.hashPassword(password) });
+      const email = this.cleanEmail(this.vStr(body.email, 'email', { max: 160, req: true }));
+      this.setSetting('account', { pass: await this.hashPassword(password), email });
       return json({ ok: true });
     }
     // Break-glass password reset. Only exists while a RESET_KEY secret is set on the Worker.
@@ -1012,8 +1018,8 @@ export class Pos extends DurableObject {
         throw { status: 400, code: 'bad_credentials', message: 'Current password is not correct.' };
       const next = String(body.next ?? '');
       if (next.length < 6) throw { status: 400, code: 'weak_password', message: 'Use at least 6 characters.' };
-      const email = body.email === undefined ? (account.email || '') : this.cleanEmail(body.email);
-      this.setSetting('account', email ? { pass: await this.hashPassword(next), email } : { pass: await this.hashPassword(next) });
+      const email = this.cleanEmail(this.vStr(body.email, 'email', { max: 160, req: true }));
+      this.setSetting('account', { pass: await this.hashPassword(next), email });
       this.sql.exec('DELETE FROM sessions');
       return json({ ok: true });
     }
@@ -1082,6 +1088,13 @@ export class Pos extends DurableObject {
       const returnsTotal = returns.reduce((sum, r) => sum + r.total, 0);
       const byPayment = {};
       for (const s of sales) byPayment[s.payment] = (byPayment[s.payment] || 0) + s.total;
+      // Refunded money leaves the method it was paid back through.
+      for (const r of returns) {
+        const method = ['card', 'mada'].includes(r.refund_method) ? r.refund_method
+          : (['cash', 'account'].includes(r.refund_method) ? r.refund_method : null);
+        if (!method) continue;
+        byPayment[method] = (byPayment[method] || 0) - r.total;
+      }
       const byProduct = {};
       for (const item of items) {
         const key = item.name_en || item.name_ar;
@@ -1992,7 +2005,24 @@ export class Pos extends DurableObject {
     totals.returnCount = returns.length;
     totals.expenses = expenses.reduce((sum, e) => sum + e.amount, 0);
     totals.netSales = totals.total - totals.returns;
-    totals.profit = items.reduce((sum, i) => sum + (i.line_net - (i.cost || 0) * i.qty), 0) - totals.returns;
+    // Refunds go back out of the money that was actually collected, per method,
+    // and out of profit at cost rather than at full selling price.
+    const refundsCash = returns.filter((r) => r.refund_method === 'cash').reduce((sum, r) => sum + r.total, 0);
+    const refundsCard = returns.filter((r) => ['card', 'mada'].includes(r.refund_method)).reduce((sum, r) => sum + r.total, 0);
+    const refundsAccount = returns.filter((r) => r.refund_method === 'account').reduce((sum, r) => sum + r.total, 0);
+    const returned = this.one(`SELECT COALESCE(SUM(r.net),0) AS net,
+        COALESCE(SUM(COALESCE(si.cost, p.cost, 0) * ri.qty),0) AS cost
+      FROM returns r
+      LEFT JOIN return_items ri ON ri.return_id=r.id
+      LEFT JOIN sale_items si ON si.sale_id=r.sale_id AND si.product_id=ri.product_id
+      LEFT JOIN products p ON p.id=ri.product_id
+      WHERE r.ts BETWEEN ? AND ? AND r.branch_id=?`, from, to, branch.id);
+    totals.profit = items.reduce((sum, i) => sum + (i.line_net - (i.cost || 0) * i.qty), 0)
+      - Number(returned.net || 0) + Number(returned.cost || 0);
+    totals.refundsCash = refundsCash;
+    totals.refundsCard = refundsCard;
+    totals.refundsAccount = refundsAccount;
+    totals.returnedCost = Number(returned.cost || 0);
     for (const s of sales) {
       if (s.payment !== 'split') continue;
       const rows = this.all('SELECT method, SUM(amount) AS amount FROM payments WHERE sale_id=? GROUP BY method', s.id);
@@ -2001,6 +2031,8 @@ export class Pos extends DurableObject {
         else if (['card', 'mada'].includes(p.method)) totals.card += p.amount;
       }
     }
+    totals.cash -= refundsCash;
+    totals.card -= refundsCard;
     const days = [];
     for (let i = 6; i >= 0; i--) {
       const start = new Date(); start.setHours(0, 0, 0, 0); start.setDate(start.getDate() - i);
@@ -2391,6 +2423,8 @@ export class Platform extends DurableObject {
       if (!cols.includes('plan')) this.sql.exec("ALTER TABLE tenants ADD COLUMN plan TEXT NOT NULL DEFAULT ''");
       if (!cols.includes('subscription_ends_at')) this.sql.exec('ALTER TABLE tenants ADD COLUMN subscription_ends_at INTEGER');
       if (!cols.includes('sub_number')) this.sql.exec("ALTER TABLE tenants ADD COLUMN sub_number TEXT NOT NULL DEFAULT ''");
+      if (!cols.includes('phone')) this.sql.exec("ALTER TABLE tenants ADD COLUMN phone TEXT NOT NULL DEFAULT ''");
+      if (!cols.includes('amount')) this.sql.exec('ALTER TABLE tenants ADD COLUMN amount INTEGER NOT NULL DEFAULT 0');
       this.sql.exec("UPDATE tenants SET sub_number = 'SUB-' || printf('%06d', id) WHERE sub_number IS NULL OR sub_number = ''");
       this.sql.exec(
         `INSERT OR IGNORE INTO tenants(slug,name,owner,do_name,active,created_at)
@@ -2553,7 +2587,7 @@ export class Platform extends DurableObject {
     }
 
     if (method === 'GET' && path === '/api/admin/tenants') {
-      const tenants = this.all('SELECT id,slug,name,owner,email,plan,subscription_ends_at,active,features,sub_number,created_at FROM tenants ORDER BY id')
+      const tenants = this.all('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,sub_number,created_at FROM tenants ORDER BY id')
         .map(tenantSummary);
       return json({ tenants, featureDefs: FEATURE_DEFS });
     }
@@ -2568,6 +2602,9 @@ export class Platform extends DurableObject {
       if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))
         throw { status: 400, code: 'invalid_email', message: 'Enter a valid owner email.' };
       const plan = this.vStr(body.plan ?? 'Standard', 'Plan', { max: 60, req: true });
+      const phone = this.vStr(body.phone ?? '', 'Phone', { max: 30 });
+      const amount = body.amount === undefined || body.amount === '' ? 0
+        : this.vInt(body.amount, 'Subscription amount', { max: 100_000_000 });
       const endsAt = subscriptionEnd(body.subscription_ends_at);
       if (!endsAt) throw { status: 400, code: 'invalid_subscription', message: 'Choose a valid subscription end date.' };
       const features = cleanFeatureList(body.features);
@@ -2575,11 +2612,11 @@ export class Platform extends DurableObject {
       if (password.length < 8) throw { status: 400, code: 'weak_password', message: 'Use at least 8 characters.' };
       const doName = `tenant-${crypto.randomUUID()}`;
       const stub = this.env.POS.get(this.env.POS.idFromName(doName));
-      await stub.adminInit({ password, name });
-      const id = this.run('INSERT INTO tenants(slug,name,owner,email,plan,subscription_ends_at,do_name,active,features,sub_number,created_at) VALUES(?,?,?,?,?,?,?,1,?,?,?)',
-        slug, name, owner, email, plan, endsAt, doName, JSON.stringify(features), subscriptionNumber(0), Date.now());
+      await stub.adminInit({ password, name, email });
+      const id = this.run('INSERT INTO tenants(slug,name,owner,email,phone,plan,amount,subscription_ends_at,do_name,active,features,sub_number,created_at) VALUES(?,?,?,?,?,?,?,?,?,1,?,?,?)',
+        slug, name, owner, email, phone, plan, amount, endsAt, doName, JSON.stringify(features), subscriptionNumber(0), Date.now());
       this.sql.exec('UPDATE tenants SET sub_number=? WHERE id=?', subscriptionNumber(id), id);
-      const tenant = this.one('SELECT id,slug,name,owner,email,plan,subscription_ends_at,active,features,sub_number,created_at FROM tenants WHERE id=?', id);
+      const tenant = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,sub_number,created_at FROM tenants WHERE id=?', id);
       return json({ tenant: tenantSummary({ ...tenant, features }), password }, 201);
     }
 
@@ -2600,15 +2637,20 @@ export class Platform extends DurableObject {
         const plan = this.vStr(body.plan ?? tenant.plan ?? 'Standard', 'Plan', { max: 60, req: true });
         const endsAt = subscriptionEnd(body.subscription_ends_at);
         if (!endsAt) throw { status: 400, code: 'invalid_subscription', message: 'Choose a valid subscription end date.' };
-        this.sql.exec('UPDATE tenants SET plan=?, subscription_ends_at=? WHERE id=?', plan, endsAt, tenant.id);
-        const updated = this.one('SELECT id,slug,name,owner,email,plan,subscription_ends_at,active,features,created_at FROM tenants WHERE id=?', tenant.id);
+        const phone = body.phone === undefined ? (tenant.phone || '') : this.vStr(body.phone, 'Phone', { max: 30 });
+        const amount = body.amount === undefined || body.amount === ''
+          ? (tenant.amount || 0)
+          : this.vInt(body.amount, 'Subscription amount', { max: 100_000_000 });
+        this.sql.exec('UPDATE tenants SET plan=?, subscription_ends_at=?, phone=?, amount=? WHERE id=?',
+          plan, endsAt, phone, amount, tenant.id);
+        const updated = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,created_at FROM tenants WHERE id=?', tenant.id);
         return json({ tenant: tenantSummary(updated) });
       }
       if (tenantAction[2] === 'active' && method === 'POST') {
         const body = await this.readBody(request);
         const active = body.active ? 1 : 0;
         this.sql.exec('UPDATE tenants SET active=? WHERE id=?', active, tenant.id);
-        const updated = this.one('SELECT id,slug,name,owner,email,plan,subscription_ends_at,active,features,created_at FROM tenants WHERE id=?', tenant.id);
+        const updated = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,created_at FROM tenants WHERE id=?', tenant.id);
         return json({ tenant: tenantSummary(updated) });
       }
       if (tenantAction[2] === 'features' && method === 'POST') {
@@ -2616,7 +2658,7 @@ export class Platform extends DurableObject {
         if (!Array.isArray(body.features)) throw { status: 400, code: 'invalid', message: 'Send a feature list.' };
         const features = cleanFeatureList(body.features);
         this.sql.exec('UPDATE tenants SET features=? WHERE id=?', JSON.stringify(features), tenant.id);
-        const updated = this.one('SELECT id,slug,name,owner,email,plan,subscription_ends_at,active,created_at FROM tenants WHERE id=?', tenant.id);
+        const updated = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,created_at FROM tenants WHERE id=?', tenant.id);
         return json({ tenant: tenantSummary({ ...updated, features }) });
       }
       if (tenantAction[2] === 'backup' && method === 'GET') {
