@@ -3645,7 +3645,7 @@ function partyView(kind) {
       ? `<button class="btn sm" id="party-add">${t(credit ? 'add_customer' : 'add_supplier')}</button>` : '')}
     <div class="card">
       <div class="row" style="margin-bottom:12px">
-        <input class="grow" id="party-search" placeholder="${t('search')}" value="${esc(q)}">
+        <input class="grow" id="party-search" placeholder="${credit ? t('search_customer') : (state.lang === 'ar' ? 'ابحث عن مورد...' : 'Search suppliers...')}" value="${esc(q)}">
       </div>
       <table class="list">
         <thead><tr><th>${t('name')}</th><th>${t('phone')}</th><th>${t('balance')}</th>

@@ -992,3 +992,9 @@ kbd { font-family: inherit; }
   .pos-mobile-bar .btn:disabled { opacity: .5; }
   .toast { bottom: 90px; }
 }
+@media (max-width: 720px) {
+  #rep-kind { width: 100%; }
+  .card .row:has(#rep-kind) > .field { flex: 1 1 100%; }
+  .card .row:has(#rep-kind) > .field input[type="date"] { width: 100%; }
+  #rep-apply { margin-top: 0 !important; width: 100%; }
+}
