@@ -335,6 +335,7 @@ Object.assign(T.en, {
   customers: 'Customers', suppliers: 'Suppliers', purchases: 'Purchases', expenses: 'Expenses',
   cash_register: 'Cash register', employees: 'Employees', branches: 'Branches', more: 'More', reports: 'Reports',
   today_sales: "Today's sales", transactions: 'Transactions', returns_t: 'Returns', net_sales: 'Net sales', gross_sales: 'Gross sales', net_after_returns: 'Net after returns',
+  net_profit: 'Net profit', refunded_t: 'refunded', refund_account: 'on account',
   expenses_t: 'Expenses', gross_profit: 'Gross profit', cash_t: 'Cash', card_t: 'Cards',
   outstanding: 'Customer balances', low_stock_items: 'Low stock', expiring: 'Expiring soon', recent: 'Recent sales',
   register_status: 'Register status', open_register: 'Open register', close_register: 'Close register',
@@ -453,6 +454,9 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const money = (h) => `${Math.floor(Math.abs(h) / 100)}.${String(Math.abs(h) % 100).padStart(2, '0')}`;
 const riyal = () => '<svg class="riyal-icon" viewBox="0 0 1124.14 1256.39" fill="currentColor" role="img" aria-label="SAR"><use href="#riyal-symbol"></use></svg>';
 const sar = (h) => `${money(h)} ${riyal()}`;
+// Figures that can go negative (net of refunds) need their sign kept.
+const signedMoney = (h) => `${Number(h) < 0 ? '\u2212' : ''}${money(h)}`;
+const signedSar = (h) => `${signedMoney(h)} ${riyal()}`;
 const toHalalas = (s) => Math.round(Number(String(s).replace(',', '.')) * 100) || 0;
 function downloadBlob(blob, filename) {
   const url = URL.createObjectURL(blob);
@@ -503,6 +507,7 @@ async function boot() {
   try {
     const s = await api('GET', '/api/state');
     state.needsSetup = s.needsSetup;
+    state.invitedEmail = s.invitedEmail || '';
     state.needsOnboarding = !!s.needsOnboarding;
     state.authed = s.authed;
     state.features = Array.isArray(s.features) ? s.features : null;
@@ -847,7 +852,7 @@ function renderAuth() {
       <div class="err" id="auth-err" hidden></div>
       <form id="auth-form">
         ${setup
-          ? `<input type="email" id="auth-ident" autocomplete="email" dir="ltr" placeholder="${t('email')}" required>`
+          ? `<input type="email" id="auth-ident" autocomplete="email" dir="ltr" placeholder="${t('email')}" required value="${esc(state.invitedEmail || '')}">`
           : `<input type="text" id="auth-ident" autocomplete="username" dir="ltr" placeholder="${t('login_ident')}">`}
         <input type="password" id="auth-pass" autocomplete="${setup ? 'new-password' : 'current-password'}"
           placeholder="${setup ? t('password') : t('password_or_pin')}" required>
@@ -3431,13 +3436,13 @@ function viewDashboard() {
       <input type="date" id="dash-to" value="${esc(state.range.to)}">
       <button class="btn line sm" id="dash-apply">${t('apply') || t('show')}</button>`) }
     <div class="stats">
-      ${kpi(t('today_sales'), sar(T2.netSales ?? T2.total), `${T2.count} ${t('transactions')}`)}
+      ${kpi(t('today_sales'), signedSar(T2.netSales ?? T2.total), `${T2.count} ${t('transactions')}`)}
       ${kpi(t('gross_sales'), sar(T2.total))}
-      ${kpi(t('net_profit'), sar(T2.profit), T2.returns ? `${t('refunded_t')} ${sar(T2.returns)}` : '')}
+      ${kpi(t('net_profit'), signedSar(T2.profit), T2.returns ? `${t('refunded_t')} ${sar(T2.returns)}` : '')}
       ${kpi(t('returns_t'), sar(T2.returns), [T2.returnCount || 0, refundBreakdown(T2)].filter(Boolean).join(' · '))}
       ${kpi(t('expenses_t'), sar(T2.expenses))}
-      ${kpi(t('cash_t'), sar(T2.cash), T2.refundsCash ? `${t('refunded_t')} ${sar(T2.refundsCash)}` : '')}
-      ${kpi(t('card_t'), sar(T2.card), T2.refundsCard ? `${t('refunded_t')} ${sar(T2.refundsCard)}` : '')}
+      ${kpi(t('cash_t'), signedSar(T2.cash), T2.refundsCash ? `${t('refunded_t')} ${sar(T2.refundsCash)}` : '')}
+      ${kpi(t('card_t'), signedSar(T2.card), T2.refundsCard ? `${t('refunded_t')} ${sar(T2.refundsCard)}` : '')}
       ${kpi(t('outstanding'), sar(d.customerBalance))}
       ${sessionCard}
     </div>

@@ -462,11 +462,18 @@ export class Pos extends DurableObject {
   // Platform-owned administration calls. These are Durable Object RPC methods,
   // reachable only from inside this Worker, never from a public route.
   async adminInit({ password, name, email }) {
-    if (typeof password !== 'string' || password.length < 8) throw new Error('Password too short.');
     const ownerEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
-    this.setSetting('account', ownerEmail
-      ? { pass: await this.hashPassword(password), email: ownerEmail }
-      : { pass: await this.hashPassword(password) });
+    if (password === undefined || password === null || password === '') {
+      // No password yet: remember the owner email and let them create their own
+      // password on first sign in.
+      if (!ownerEmail) throw new Error('Email is required.');
+      this.setSetting('invited_email', ownerEmail);
+    } else {
+      if (typeof password !== 'string' || password.length < 8) throw new Error('Password too short.');
+      this.setSetting('account', ownerEmail
+        ? { pass: await this.hashPassword(password), email: ownerEmail }
+        : { pass: await this.hashPassword(password) });
+    }
     if (name) {
       const seller = { ...DEFAULT_SETTINGS.seller, ...this.getSetting('seller') };
       this.setSetting('seller', { ...seller, name: String(name).slice(0, 120) });
@@ -476,7 +483,7 @@ export class Pos extends DurableObject {
   }
   async adminSetPassword(password) {
     if (typeof password !== 'string' || password.length < 8) throw new Error('Password too short.');
-    const email = this.getSetting('account')?.email || '';
+    const email = this.getSetting('account')?.email || this.getSetting('invited_email') || '';
     this.setSetting('account', email
       ? { pass: await this.hashPassword(password), email }
       : { pass: await this.hashPassword(password) });
@@ -607,7 +614,11 @@ export class Pos extends DurableObject {
       const password = this.vStr(body.password, 'password', { max: 200, req: true });
       if (password.length < 6) throw { status: 400, code: 'weak_password', message: 'Use at least 6 characters.' };
       const email = this.cleanEmail(this.vStr(body.email, 'email', { max: 160, req: true }));
+      const invited = String(this.getSetting('invited_email') || '').toLowerCase();
+      if (invited && email !== invited)
+        throw { status: 403, code: 'wrong_email', message: 'Use the email address your provider registered for this store.' };
       this.setSetting('account', { pass: await this.hashPassword(password), email });
+      this.sql.exec('DELETE FROM settings WHERE key=?', 'invited_email');
       return json({ ok: true });
     }
     // Break-glass password reset. Only exists while a RESET_KEY secret is set on the Worker.
@@ -637,7 +648,6 @@ export class Pos extends DurableObject {
       const secret = text(body.secret) || text(body.pin) || (typeof body.password === 'string' ? body.password : '');
       let employee = null;
       let ok = false;
-      let ownerTried = false;
       const ownerPasswordOk = async () => !!account && (await this.verifyPassword(secret, account.pass));
       if (identifier) {
         const looksLikeEmail = identifier.includes('@');
@@ -647,7 +657,6 @@ export class Pos extends DurableObject {
           if (employee) ok = !!employee.pin_hash && (await this.verifyPassword(secret, employee.pin_hash));
         }
         if (!ok) {
-          ownerTried = true;
           const accountEmail = text(account?.email).toLowerCase();
           const accountUser = text(account?.username).toLowerCase();
           const given = identifier.toLowerCase();
@@ -661,8 +670,10 @@ export class Pos extends DurableObject {
             ok = true;
           }
         }
+      } else if (text(account?.email)) {
+        // Once an email is on file it is part of the sign-in, not optional.
+        throw { status: 401, code: 'email_required', message: 'Enter the email registered for this store.' };
       } else {
-        ownerTried = true;
         ok = await ownerPasswordOk();
       }
       if (!ok) throw {
@@ -702,6 +713,7 @@ export class Pos extends DurableObject {
         && !this.one('SELECT COUNT(*) AS n FROM sales').n;
       return json({
         needsSetup: !this.hasAccount(),
+        invitedEmail: this.hasAccount() ? '' : (this.getSetting('invited_email') || ''),
         needsOnboarding: fresh,
         authed: !!user,
         features: raw === null ? null : raw.split(',').filter(Boolean),
@@ -2010,13 +2022,17 @@ export class Pos extends DurableObject {
     const refundsCash = returns.filter((r) => r.refund_method === 'cash').reduce((sum, r) => sum + r.total, 0);
     const refundsCard = returns.filter((r) => ['card', 'mada'].includes(r.refund_method)).reduce((sum, r) => sum + r.total, 0);
     const refundsAccount = returns.filter((r) => r.refund_method === 'account').reduce((sum, r) => sum + r.total, 0);
-    const returned = this.one(`SELECT COALESCE(SUM(r.net),0) AS net,
-        COALESCE(SUM(COALESCE(si.cost, p.cost, 0) * ri.qty),0) AS cost
-      FROM returns r
-      LEFT JOIN return_items ri ON ri.return_id=r.id
-      LEFT JOIN sale_items si ON si.sale_id=r.sale_id AND si.product_id=ri.product_id
-      LEFT JOIN products p ON p.id=ri.product_id
-      WHERE r.ts BETWEEN ? AND ? AND r.branch_id=?`, from, to, branch.id);
+    // Kept as two scalar queries so a multi-line return cannot multiply its net.
+    const returned = this.one(`SELECT
+        (SELECT COALESCE(SUM(r.net),0) FROM returns r
+          WHERE r.ts BETWEEN ? AND ? AND r.branch_id=?) AS net,
+        (SELECT COALESCE(SUM(COALESCE(si.cost, p.cost, 0) * ri.qty),0)
+          FROM return_items ri
+          JOIN returns r2 ON r2.id=ri.return_id
+          LEFT JOIN sale_items si ON si.sale_id=r2.sale_id AND si.product_id=ri.product_id
+          LEFT JOIN products p ON p.id=ri.product_id
+          WHERE r2.ts BETWEEN ? AND ? AND r2.branch_id=?) AS cost`,
+      from, to, branch.id, from, to, branch.id);
     totals.profit = items.reduce((sum, i) => sum + (i.line_net - (i.cost || 0) * i.qty), 0)
       - Number(returned.net || 0) + Number(returned.cost || 0);
     totals.refundsCash = refundsCash;
@@ -2608,16 +2624,16 @@ export class Platform extends DurableObject {
       const endsAt = subscriptionEnd(body.subscription_ends_at);
       if (!endsAt) throw { status: 400, code: 'invalid_subscription', message: 'Choose a valid subscription end date.' };
       const features = cleanFeatureList(body.features);
-      const password = body.password ? this.vStr(body.password, 'Password', { max: 200 }) : newPassword();
-      if (password.length < 8) throw { status: 400, code: 'weak_password', message: 'Use at least 8 characters.' };
+      const password = body.password ? this.vStr(body.password, 'Password', { max: 200 }) : '';
+      if (password && password.length < 8) throw { status: 400, code: 'weak_password', message: 'Use at least 8 characters.' };
       const doName = `tenant-${crypto.randomUUID()}`;
       const stub = this.env.POS.get(this.env.POS.idFromName(doName));
-      await stub.adminInit({ password, name, email });
+      await stub.adminInit(password ? { password, name, email } : { name, email });
       const id = this.run('INSERT INTO tenants(slug,name,owner,email,phone,plan,amount,subscription_ends_at,do_name,active,features,sub_number,created_at) VALUES(?,?,?,?,?,?,?,?,?,1,?,?,?)',
         slug, name, owner, email, phone, plan, amount, endsAt, doName, JSON.stringify(features), subscriptionNumber(0), Date.now());
       this.sql.exec('UPDATE tenants SET sub_number=? WHERE id=?', subscriptionNumber(id), id);
       const tenant = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,sub_number,created_at FROM tenants WHERE id=?', id);
-      return json({ tenant: tenantSummary({ ...tenant, features }), password }, 201);
+      return json({ tenant: tenantSummary({ ...tenant, features }), password: password || null, invited: !password }, 201);
     }
 
     const tenantAction = /^\/api\/admin\/tenants\/(\d+)\/(password|active|backup|features|subscription)$/.exec(path);

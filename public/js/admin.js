@@ -118,7 +118,7 @@ function render() {
             <div class="field"><span>Modules this store can use</span><div class="modules">
               ${state.featureDefs.map((f) => `<label><input type="checkbox" name="features" value="${esc(f.key)}" ${f.defaultOff ? '' : 'checked'}> ${esc(f.label)}</label>`).join('')}
             </div></div>
-            <label class="field"><span>Store password</span><input name="password" minlength="8" placeholder="Leave blank to generate"></label>
+            <label class="field"><span>Store password</span><input name="password" minlength="8" autocomplete="new-password" placeholder="Leave blank and the owner sets their own"></label>
             <div class="err" id="create-err" hidden></div>
             <button class="btn" style="width:100%">Create subscription</button>
           </form>
@@ -199,7 +199,8 @@ async function createStore(event) {
     form.reset();
     await loadTenants();
     render();
-    showSecret('Subscription created', `${res.tenant.name} · ${res.tenant.email}`, res.password, `${location.origin}/s/${res.tenant.slug}/`);
+    if (res.invited) showInvite(`${res.tenant.name} · ${res.tenant.email}`, `${location.origin}/s/${res.tenant.slug}/`, res.tenant.email);
+    else showSecret('Subscription created', `${res.tenant.name} · ${res.tenant.email}`, res.password, `${location.origin}/s/${res.tenant.slug}/`);
   } catch (e) { err.textContent = e.message; err.hidden = false; }
 }
 
@@ -348,6 +349,20 @@ function editAccess(id) {
       render();
     } catch (e) { alert(e.message); }
   });
+}
+
+function showInvite(name, url, email) {
+  $modal.innerHTML = `<div class="modal-back"><div class="modal">
+    <h2>Invitation created</h2>
+    <p class="muted">${esc(name)}</p>
+    <div class="secret"><div class="muted">Store link</div><div><a href="${esc(url)}" target="_blank" rel="noopener">${esc(url)}</a></div></div>
+    <div class="secret"><div class="muted">Owner email</div><code>${esc(email)}</code></div>
+    <p class="admin-note">No password is set yet. The owner opens the store link, enters this email, and creates their own password. You can set a password for them at any time from the store row.</p>
+    <div class="row" style="margin-top:12px">
+      <button class="btn line" id="close-secret">Close</button>
+    </div>
+  </div></div>`;
+  document.getElementById('close-secret').addEventListener('click', () => { $modal.innerHTML = ''; });
 }
 
 function showSecret(title, name, password, url) {
