@@ -871,7 +871,7 @@ kbd { font-family: inherit; }
 
 /* Brand imagery placements. */
 .side-brand { padding: 4px 10px 14px; }
-.side-logo { display: block; width: 100%; max-width: 170px; height: auto; opacity: 1; }
+.side-logo { display: block; width: 100%; max-width: 128px; height: auto; opacity: 1; }
 .splash img { border-radius: 20px; }
 .onboard-logo { width: min(210px, 64%); }
 .admin-logo { display: block; width: 210px; max-width: 78%; height: auto; margin: 0 auto 12px; }
