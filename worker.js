@@ -2036,9 +2036,10 @@ export class Pos extends DurableObject {
           LEFT JOIN sale_items si ON si.sale_id=r2.sale_id AND si.product_id=ri.product_id
           LEFT JOIN products p ON p.id=ri.product_id
           WHERE r2.ts BETWEEN ? AND ? AND r2.branch_id=?) AS cost,
-        (SELECT COALESCE(SUM(ri.price * ri.qty),0)
+        (SELECT COALESCE(SUM(COALESCE(si2.price, ri.price) * ri.qty),0)
           FROM return_items ri
           JOIN returns r3 ON r3.id=ri.return_id
+          LEFT JOIN sale_items si2 ON si2.sale_id=r3.sale_id AND si2.product_id=ri.product_id
           WHERE r3.ts BETWEEN ? AND ? AND r3.branch_id=?) AS gross`,
       from, to, branch.id, from, to, branch.id, from, to, branch.id);
     totals.profit = items.reduce((sum, i) => sum + (i.line_net - (i.cost || 0) * i.qty), 0)
