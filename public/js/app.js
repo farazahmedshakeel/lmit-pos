@@ -2627,6 +2627,13 @@ function productForm(product) {
   document.getElementById('pf-gen').addEventListener('click', () => {
     document.getElementById('pf-barcode').value = makeBarcode();
   });
+  // Scanner flow: barcode is focused first; the scanner's Enter (or Tab) jumps to the name in the interface language.
+  const pfBarcode = document.getElementById('pf-barcode');
+  const pfName = () => document.getElementById(state.lang === 'ar' ? 'pf-ar' : 'pf-en');
+  pfBarcode.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); pfName().focus(); }
+  });
+  setTimeout(() => { pfBarcode.focus(); if (product) pfBarcode.select(); }, 30);
   document.getElementById('pf-cancel').addEventListener('click', () => { $modal.innerHTML = ''; });
   document.getElementById('pf-save').addEventListener('click', async () => {
     const barcodeBox = document.getElementById('pf-barcode');
