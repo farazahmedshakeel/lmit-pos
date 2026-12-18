@@ -1,0 +1,11 @@
+name: Relay reachability test
+on: workflow_dispatch
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Probe ZATCA gateway
+        run: |
+          code=$(curl -s -o /tmp/resp.txt -w "%{http_code}" -X POST "https://gw-fatoora.zatca.gov.sa/e-invoicing/developer-portal/compliance" -H "Accept-Version: V2" -H "Content-Type: application/json" -H "OTP: 123345" -d '{"csr":"dGVzdA=="}' --max-time 60)
+          echo "status=$code"
+          head -c 300 /tmp/resp.txt || true

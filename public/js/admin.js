@@ -1,0 +1,353 @@
+const $app = document.getElementById('admin-app');
+const $modal = document.getElementById('admin-modal');
+
+const state = { authed: false, needsSetup: false, csrf: localStorage.getItem('admin_csrf') || '', username: '', tenants: [], featureDefs: [] };
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmtDate = (ts) => ts ? new Date(ts).toLocaleDateString('en-GB') : 'No expiry';
+const defaultEnd = () => new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+
+async function api(method, path, body) {
+  const res = await fetch(path, {
+    method,
+    headers: { 'content-type': 'application/json', ...(state.csrf ? { 'x-csrf-token': state.csrf } : {}) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  let data = {};
+  try { data = await res.json(); } catch { /* empty */ }
+  if (!res.ok) throw new Error(data.error?.message || `HTTP ${res.status}`);
+  return data;
+}
+
+async function boot() {
+  try {
+    const s = await api('GET', '/api/admin/state');
+    state.needsSetup = s.needsSetup;
+    state.featureDefs = s.featureDefs || [];
+    state.username = s.username || '';
+    state.authed = s.authed && !!state.csrf;
+  } catch { state.authed = false; }
+  if (state.authed) await loadTenants();
+  render();
+}
+
+async function loadTenants() {
+  const data = await api('GET', '/api/admin/tenants');
+  state.tenants = data.tenants || [];
+  if (data.featureDefs) state.featureDefs = data.featureDefs;
+}
+
+function tenantBadge(tenant) {
+  if (tenant.expired) return '<span class="badge off">Expired</span>';
+  if (!tenant.active) return '<span class="badge off">Suspended</span>';
+  return '<span class="badge on">Active</span>';
+}
+
+function render() {
+  if (!state.authed) { renderAuth(); return; }
+  const live = state.tenants.filter((x) => x.active && !x.expired).length;
+  const expired = state.tenants.filter((x) => x.expired).length;
+  const rows = state.tenants.map((tenant) => {
+    const url = `${location.origin}/s/${tenant.slug}/`;
+    const plan = tenant.plan || 'Standard';
+    return `<tr>
+      <td><b>${esc(tenant.name)}</b><div class="store-link">${esc(tenant.owner || 'No owner set')}</div><div class="store-link">${esc(tenant.email || 'No owner email')}</div><div class="store-link">${tenant.features.length} of ${state.featureDefs.length} modules</div></td>
+      <td><a class="store-link" href="${esc(url)}" target="_blank" rel="noopener">s/${esc(tenant.slug)}</a><div class="store-link">${esc(location.host)}</div></td>
+      <td><b>${esc(plan)}</b><div class="store-link">${tenant.subscription_ends_at ? `Ends ${esc(fmtDate(tenant.subscription_ends_at))}` : 'No expiry date'}</div></td>
+      <td>${tenantBadge(tenant)}</td>
+      <td><div class="actions">
+        <a class="btn line sm" href="${esc(url)}" target="_blank" rel="noopener">Open</a>
+        <button class="btn line sm" data-subscription="${tenant.id}">Subscription</button>
+        <button class="btn line sm" data-access="${tenant.id}">Access</button>
+        <button class="btn line sm" data-reset="${tenant.id}">Password</button>
+        <button class="btn ${tenant.active ? 'danger' : ''} sm" data-toggle="${tenant.id}">${tenant.active ? 'Suspend' : 'Activate'}</button>
+        <a class="btn line sm" href="/api/admin/tenants/${tenant.id}/backup">Backup</a>
+      </div></td>
+    </tr>`;
+  }).join('');
+
+  $app.innerHTML = `
+    <div class="admin-top">
+      <div class="brand"><img src="/brand/app-icon.svg" alt="" width="24" height="24">SnS <span>POS</span> <small>Platform</small></div>
+      <div class="spacer"></div>
+      <span class="admin-note">${esc(state.username || 'Admin')}</span>
+      <button class="ghost" id="admin-account">Account</button>
+      <button class="ghost" id="admin-logout">Sign out</button>
+    </div>
+    <div class="admin-wrap">
+      <div class="admin-head">
+        <div class="grow">
+          <h1>Subscriptions</h1>
+          <p class="muted">Create customer stores with an owner email and password, assign a plan and end date, and control access. An expired subscription stops working automatically.</p>
+        </div>
+      </div>
+      <div class="stats">
+        <div class="stat"><div class="v">${state.tenants.length}</div><div class="k">Stores</div></div>
+        <div class="stat"><div class="v">${live}</div><div class="k">Active subscriptions</div></div>
+        <div class="stat"><div class="v">${expired}</div><div class="k">Expired</div></div>
+        <div class="stat"><div class="v">${state.tenants.length - live - expired}</div><div class="k">Suspended</div></div>
+      </div>
+      <div class="admin-grid">
+        <div class="card">
+          <h2>All subscriptions</h2>
+          <div style="overflow:auto"><table class="list">
+            <thead><tr><th>Store</th><th>Link</th><th>Subscription</th><th>Access</th><th>Actions</th></tr></thead>
+            <tbody>${rows || '<tr><td colspan="5" class="muted">No stores yet.</td></tr>'}</tbody>
+          </table></div>
+        </div>
+        <div class="card">
+          <h2>Create a subscription</h2>
+          <form id="create-store">
+            <label class="field"><span>Store name</span><input name="name" required maxlength="120" placeholder="Cafe name"></label>
+            <label class="field"><span>Store link</span><input name="slug" required maxlength="41" pattern="[a-z0-9][a-z0-9-]{1,40}" placeholder="my-cafe"></label>
+            <label class="field"><span>Owner</span><input name="owner" maxlength="120" placeholder="Owner name"></label>
+            <label class="field"><span>Owner email</span><input name="email" type="email" required maxlength="120" placeholder="owner@example.com"></label>
+            <label class="field"><span>Plan</span><input name="plan" required maxlength="60" value="Standard" placeholder="Monthly"></label>
+            <label class="field"><span>Subscription ends</span><input name="subscription_ends_at" type="date" required value="${defaultEnd()}"></label>
+            <div class="field"><span>Modules this store can use</span><div class="modules">
+              ${state.featureDefs.map((f) => `<label><input type="checkbox" name="features" value="${esc(f.key)}" ${f.defaultOff ? '' : 'checked'}> ${esc(f.label)}</label>`).join('')}
+            </div></div>
+            <label class="field"><span>Store password</span><input name="password" minlength="8" placeholder="Leave blank to generate"></label>
+            <div class="err" id="create-err" hidden></div>
+            <button class="btn" style="width:100%">Create subscription</button>
+          </form>
+          <p class="admin-note">The customer signs in at the store link with this password. Access stops when the subscription end date passes.</p>
+        </div>
+      </div>
+    </div>`;
+
+  document.getElementById('admin-logout').addEventListener('click', logout);
+  document.getElementById('admin-account').addEventListener('click', changeAdminAccount);
+  document.getElementById('create-store').addEventListener('submit', createStore);
+  $app.querySelectorAll('[data-reset]').forEach((b) => b.addEventListener('click', () => resetPassword(Number(b.dataset.reset))));
+  $app.querySelectorAll('[data-toggle]').forEach((b) => b.addEventListener('click', () => toggleStore(Number(b.dataset.toggle))));
+  $app.querySelectorAll('[data-access]').forEach((b) => b.addEventListener('click', () => editAccess(Number(b.dataset.access))));
+  $app.querySelectorAll('[data-subscription]').forEach((b) => b.addEventListener('click', () => editSubscription(Number(b.dataset.subscription))));
+}
+
+function renderAuth() {
+  const setup = state.needsSetup;
+  $app.innerHTML = `
+    <div class="login-wrap"><div class="login-box">
+      <img class="admin-logo" src="/brand/social/sns-pos-primary-horizontal-1700x780.png" alt="SnS POS" width="230" height="106">
+      <h1>${setup ? 'Create the platform admin' : 'Platform sign in'}</h1>
+      <p class="muted">${setup ? 'Choose the owner username and password for this console.' : 'Enter your platform admin username and password.'}</p>
+      <div class="err" id="auth-err" hidden></div>
+      <form id="auth-form">
+        <input type="text" id="auth-user" minlength="3" maxlength="40" autocomplete="username" placeholder="Username" value="${esc(setup ? '' : state.username)}" required>
+        <input type="password" id="auth-pass" minlength="${setup ? 8 : 1}" autocomplete="${setup ? 'new-password' : 'current-password'}" placeholder="Password" required>
+        <button class="btn brass" style="width:100%">${setup ? 'Create admin' : 'Sign in'}</button>
+      </form>
+    </div></div>`;
+  document.getElementById('auth-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const username = document.getElementById('auth-user').value.trim();
+    const password = document.getElementById('auth-pass').value;
+    const err = document.getElementById('auth-err');
+    try {
+      if (setup) await api('POST', '/api/admin/setup', { username, password });
+      const res = await api('POST', '/api/admin/login', { username, password });
+      state.csrf = res.csrf;
+      state.username = username;
+      localStorage.setItem('admin_csrf', res.csrf);
+      state.authed = true;
+      await loadTenants();
+      render();
+    } catch (e) { err.textContent = e.message; err.hidden = false; }
+  });
+}
+
+async function logout() {
+  try { await api('POST', '/api/admin/logout'); } catch { /* ignore */ }
+  state.authed = false;
+  state.csrf = '';
+  localStorage.removeItem('admin_csrf');
+  location.reload();
+}
+
+async function createStore(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const err = document.getElementById('create-err');
+  const values = new FormData(form);
+  const body = {
+    name: values.get('name'),
+    slug: values.get('slug'),
+    owner: values.get('owner'),
+    email: values.get('email'),
+    plan: values.get('plan'),
+    subscription_ends_at: values.get('subscription_ends_at'),
+    features: [...form.querySelectorAll('input[name="features"]:checked')].map((input) => input.value),
+  };
+  const password = String(values.get('password') || '');
+  if (password) body.password = password;
+  try {
+    const res = await api('POST', '/api/admin/tenants', body);
+    form.reset();
+    await loadTenants();
+    render();
+    showSecret('Subscription created', `${res.tenant.name} · ${res.tenant.email}`, res.password, `${location.origin}/s/${res.tenant.slug}/`);
+  } catch (e) { err.textContent = e.message; err.hidden = false; }
+}
+
+function resetPassword(id) {
+  const tenant = state.tenants.find((x) => x.id === id);
+  if (!tenant) return;
+  $modal.innerHTML = `<div class="modal-back"><div class="modal">
+    <h2>Change password</h2>
+    <p class="muted">${esc(tenant.name)} · ${esc(tenant.email || 'No owner email')}</p>
+    <p class="admin-note">The old password is not required. Leave this blank to generate a new password.</p>
+    <form id="password-form">
+      <label class="field"><span>New store password</span><input name="password" minlength="8" maxlength="200" autocomplete="new-password" placeholder="Leave blank to generate"></label>
+      <div class="err" id="password-err" hidden></div>
+      <div class="row" style="margin-top:12px">
+        <button class="btn" type="submit">Change password</button>
+        <button class="btn line" type="button" id="close-password">Cancel</button>
+      </div>
+    </form>
+  </div></div>`;
+  document.getElementById('close-password').addEventListener('click', () => { $modal.innerHTML = ''; });
+  document.getElementById('password-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const password = String(new FormData(event.currentTarget).get('password') || '');
+    try {
+      const res = await api('POST', `/api/admin/tenants/${id}/password`, password ? { password } : {});
+      $modal.innerHTML = '';
+      showSecret('Password changed', tenant.name, res.password, `${location.origin}/s/${tenant.slug}/`);
+    } catch (e) {
+      const err = document.getElementById('password-err');
+      err.textContent = e.message; err.hidden = false;
+    }
+  });
+}
+
+function editSubscription(id) {
+  const tenant = state.tenants.find((x) => x.id === id);
+  if (!tenant) return;
+  const end = tenant.subscription_ends_at ? new Date(tenant.subscription_ends_at).toISOString().slice(0, 10) : defaultEnd();
+  $modal.innerHTML = `<div class="modal-back"><div class="modal">
+    <h2>Subscription</h2>
+    <p class="muted">${esc(tenant.name)} · ${esc(tenant.email || 'No owner email')}</p>
+    <form id="subscription-form">
+      <label class="field"><span>Plan</span><input name="plan" required maxlength="60" value="${esc(tenant.plan || 'Standard')}"></label>
+      <label class="field"><span>Subscription ends</span><input name="subscription_ends_at" type="date" required value="${esc(end)}"></label>
+      <p class="admin-note">Access stops automatically after this date. Set a future date to renew.</p>
+      <div class="err" id="subscription-err" hidden></div>
+      <div class="row" style="margin-top:12px">
+        <button class="btn" type="submit">Save subscription</button>
+        <button class="btn line" type="button" id="close-subscription">Cancel</button>
+      </div>
+    </form>
+  </div></div>`;
+  document.getElementById('close-subscription').addEventListener('click', () => { $modal.innerHTML = ''; });
+  document.getElementById('subscription-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const values = new FormData(event.currentTarget);
+    try {
+      await api('POST', `/api/admin/tenants/${id}/subscription`, {
+        plan: values.get('plan'),
+        subscription_ends_at: values.get('subscription_ends_at'),
+      });
+      $modal.innerHTML = '';
+      await loadTenants();
+      render();
+    } catch (e) {
+      const err = document.getElementById('subscription-err');
+      err.textContent = e.message; err.hidden = false;
+    }
+  });
+}
+
+function changeAdminAccount() {
+  $modal.innerHTML = `<div class="modal-back"><div class="modal">
+    <h2>Admin account</h2>
+    <p class="muted">Change your username or password. The old password is not required.</p>
+    <form id="admin-account-form">
+      <label class="field"><span>Username</span><input name="username" required minlength="3" maxlength="40" autocomplete="username" value="${esc(state.username)}"></label>
+      <label class="field"><span>New password</span><input name="password" type="password" minlength="8" maxlength="200" autocomplete="new-password" placeholder="Leave blank to keep the current password"></label>
+      <p class="admin-note">Other signed-in admin sessions are signed out when the password changes.</p>
+      <div class="err" id="account-err" hidden></div>
+      <div class="row" style="margin-top:12px">
+        <button class="btn" type="submit">Save account</button>
+        <button class="btn line" type="button" id="close-account">Cancel</button>
+      </div>
+    </form>
+  </div></div>`;
+  document.getElementById('close-account').addEventListener('click', () => { $modal.innerHTML = ''; });
+  document.getElementById('admin-account-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const values = new FormData(event.currentTarget);
+    const body = { username: values.get('username') };
+    const password = String(values.get('password') || '');
+    if (password) body.password = password;
+    try {
+      const res = await api('POST', '/api/admin/account', body);
+      state.username = res.username;
+      $modal.innerHTML = '';
+      render();
+    } catch (e) {
+      const err = document.getElementById('account-err');
+      err.textContent = e.message; err.hidden = false;
+    }
+  });
+}
+
+async function toggleStore(id) {
+  const tenant = state.tenants.find((x) => x.id === id);
+  if (!tenant) return;
+  const action = tenant.active ? 'Suspend' : 'Activate';
+  if (!confirm(`${action} ${tenant.name}? ${tenant.active ? 'Its users will be signed out and blocked.' : 'Its users will be able to sign in again.'}`)) return;
+  try {
+    await api('POST', `/api/admin/tenants/${id}/active`, { active: !tenant.active });
+    await loadTenants();
+    render();
+  } catch (e) { alert(e.message); }
+}
+
+function editAccess(id) {
+  const tenant = state.tenants.find((x) => x.id === id);
+  if (!tenant) return;
+  $modal.innerHTML = `<div class="modal-back"><div class="modal">
+    <h2>${esc(tenant.name)} access</h2>
+    <p class="muted">Choose which modules this store can open. The server enforces the same list.</p>
+    <form id="access-form">
+      <div class="modules" style="margin:12px 0">
+        ${state.featureDefs.map((f) => `<label><input type="checkbox" name="features" value="${esc(f.key)}" ${tenant.features.includes(f.key) ? 'checked' : ''}> ${esc(f.label)}</label>`).join('')}
+      </div>
+      <div class="row">
+        <button class="btn" type="submit">Save access</button>
+        <button class="btn line" type="button" id="close-access">Cancel</button>
+      </div>
+    </form>
+  </div></div>`;
+  document.getElementById('close-access').addEventListener('click', () => { $modal.innerHTML = ''; });
+  document.getElementById('access-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const features = [...event.currentTarget.querySelectorAll('input[name="features"]:checked')].map((input) => input.value);
+    try {
+      await api('POST', `/api/admin/tenants/${id}/features`, { features });
+      $modal.innerHTML = '';
+      await loadTenants();
+      render();
+    } catch (e) { alert(e.message); }
+  });
+}
+
+function showSecret(title, name, password, url) {
+  $modal.innerHTML = `<div class="modal-back"><div class="modal">
+    <h2>${esc(title)}</h2>
+    <p class="muted">${esc(name)}</p>
+    <div class="secret"><div class="muted">Store link</div><div><a href="${esc(url)}" target="_blank" rel="noopener">${esc(url)}</a></div></div>
+    <div class="secret"><div class="muted">New password</div><code>${esc(password)}</code></div>
+    <p class="admin-note">Copy this password now. It is not shown again.</p>
+    <div class="row" style="margin-top:12px">
+      <button class="btn" id="copy-secret">Copy password</button>
+      <button class="btn line" id="close-secret">Close</button>
+    </div>
+  </div></div>`;
+  document.getElementById('copy-secret').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(password); } catch { /* clipboard unavailable */ }
+  });
+  document.getElementById('close-secret').addEventListener('click', () => { $modal.innerHTML = ''; });
+}
+
+boot();

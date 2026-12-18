@@ -1,0 +1,4388 @@
+import { qrSvg } from './qr.js';
+
+// ---------- state ----------
+const state = {
+  lang: localStorage.getItem('pos_lang') || 'ar',
+  csrf: null, authed: false, needsSetup: false, needsOnboarding: false, dataReady: false, permList: null, features: null, user: null,
+  products: [], settings: { seller: {}, store: {}, receipt: {}, prefix: 'SNS' }, zatca: null, zatcaBusy: false,
+  branches: [], branchId: 0,
+  cart: [], cartDiscount: 0, cartCustomer: null, cartNote: '', cartPayment: 'cash', cartPaid: '',
+  posSel: [], posActive: -1, posView: localStorage.getItem('pos_catalog_view') === 'grid' ? 'grid' : 'list', lastSale: null, posStock: 'all', posSort: 'name', posLimit: 80, posFiltersOpen: false, posDetailsOpen: false, focusScan: false, cashier: '',
+  sidebarHidden: localStorage.getItem('pos_sidebar_hidden') === '1',
+  category: '', query: '', invQuery: '', invBy: 'all', invSort: 'name', invCategory: '',
+  view: 'dashboard', sales: [], report: null, dashboard: null, loaded: {},
+  customers: [], suppliers: [], purchases: [], expenses: [], employees: [], held: [], cash: null,
+  reportKind: 'sales_daily', reportRows: null, reportRange: { from: todayStr(), to: todayStr() },
+  range: { from: todayStr(), to: todayStr() },
+};
+const $app = document.getElementById('app');
+const $modal = document.getElementById('modal-root');
+
+const T = {
+  ar: {
+    app: 'نقطة بيع SnS', dashboard: 'لوحة التحكم', pos: 'البيع', inventory: 'المنتجات والمخزون', sales: 'المبيعات',
+    reports: 'التقارير', settings: 'الإعدادات', logout: 'خروج', lang: 'English',
+    search: 'ابحث عن منتج...', all: 'الكل', add_cart: 'أضف', out: 'نفذ', low: 'قليل',
+    set_price: 'حدد السعر', no_results: 'لا توجد منتجات مطابقة.', cart: 'الطلب الحالي', empty_cart: 'الطلب فارغ. اضغط على منتج لإضافته.',
+    discount: 'خصم (ر.س)', payment: 'طريقة الدفع', cashier: 'اسم الموظف',
+    cash: 'نقداً', card: 'بطاقة', mada: 'مدى', other: 'أخرى',
+    subtotal: 'الإجمالي قبل الخصم', discount_l: 'الخصم', net: 'الصافي قبل الضريبة',
+    vat: 'ضريبة القيمة المضافة 15%', total: 'الإجمالي المستحق',
+    checkout: 'إتمام البيع', clear: 'تفريغ',
+    name_ar: 'الاسم بالعربية', name_en: 'الاسم بالإنجليزية', category: 'القسم', barcode: 'الباركود',
+    import_csv: 'استيراد CSV', export_csv: 'تصدير CSV', data_tools: 'النسخ الاحتياطي والبيانات',
+    backup: 'تنزيل نسخة احتياطية', backup_hint: 'ملف JSON يحوي المنتجات والمبيعات وإعدادات المتجر.',
+    restore: 'استعادة من ملف', restore_hint: 'اختر ملف نسخة احتياطية أنشأه هذا التطبيق.',
+    restore_title: 'استعادة نسخة احتياطية', restore_warn: 'تستبدل الاستعادة المنتجات والمبيعات والإعدادات الحالية بمحتوى الملف. لا يمكن التراجع بعد التأكيد.',
+    restore_do: 'استعادة', restore_done: 'تمت الاستعادة', restore_bad: 'الملف ليس نسخة احتياطية صالحة.',
+    onboard_title: 'بيانات المنشأة',
+    onboard_sub: 'نستخدم هذه البيانات في الفواتير والإيصالات، ويمكنك تعديلها في أي وقت من الإعدادات.',
+    onboard_business: 'بيانات المنشأة', onboard_team: 'فريق العمل',
+    onboard_team_q: 'هل لديك موظفون يعملون معك؟',
+    onboard_team_no: 'لا، أعمل وحدي', onboard_team_yes: 'نعم، لدي موظفون',
+    onboard_add: 'إضافة موظف', onboard_finish: 'حفظ ومتابعة', onboard_saving: 'جارٍ الحفظ...',
+    onboard_required: 'اسم المنشأة مطلوب.', onboard_emp_name: 'اسم الموظف', onboard_role: 'الدور',
+    onboard_access: 'الصلاحيات', onboard_remove: 'إزالة', onboard_currency: 'العملة',
+    onboard_vat_rate: 'نسبة الضريبة', onboard_keep_one: 'لا يمكن إزالة كل الموظفين.',
+    onboard_done: 'تم حفظ بيانات المنشأة',
+    about_tagline: 'كل عملية بيع، واضحة ومُدارة.',
+    import_hint: 'أعمدة CSV: barcode,name_ar,name_en,category,price,stock,low_stock,active',
+    unit: 'الوحدة', cost: 'سعر التكلفة', expiry: 'تاريخ الانتهاء', stop_sale: 'إيقاف البيع',
+    notes: 'ملاحظة', discount_pct: 'خصم %', tax_pct: 'ضريبة %', product_card: 'بطاقة الصنف',
+    price_list: 'قائمة الأسعار', print_inventory: 'طباعة A4', search_by: 'البحث في',
+    search_all: 'الكل', search_barcode: 'الباركود', search_name: 'الاسم', sort: 'الترتيب',
+    sort_name: 'الاسم', sort_category: 'المجموعة', sort_stock: 'الكمية', sort_expiry: 'تاريخ الانتهاء',
+    clear_filters: 'عرض الكل', total_products: 'عدد الأصناف', total_stock: 'إجمالي الكمية',
+    retail_value: 'قيمة البيع', cost_value: 'قيمة التكلفة', low_stock_count: 'أصناف قليلة',
+    sample_catalog: 'تحميل منتجات تجريبية', sample_hint: 'لا توجد منتجات بعد. حمّل كتالوجاً تجريبياً للتجربة.',
+    margin: 'هامش الربح', no_expiry: 'بدون تاريخ', stop_sale_on: 'موقوف',
+    branch_settings: 'إعدادات الفرع والمتجر', phone: 'رقم الهاتف', email: 'البريد الإلكتروني',
+    currency_name: 'اسم العملة', decimal_currency: 'خانات العملة', decimal_quantity: 'خانات الكمية',
+    allow_negative: 'السماح بالبيع عند نفاد الكمية والسالب', expiry_alert: 'تنبيه تواريخ الانتهاء عند فتح شاشة البيع',
+    allow_loss: 'السماح بالبيع بسعر أقل من التكلفة', show_profit: 'إظهار الربح في تقارير المبيعات',
+    merge_returns: 'دمج تسلسل المرتجعات مع المبيعات',
+    price: 'السعر (ر.س)', stock: 'المخزون', low_stock: 'حد التنبيه', active: 'فعال',
+    add_product: 'منتج جديد', edit: 'تعديل', del: 'حذف', save: 'حفظ', cancel: 'إلغاء',
+    add: 'إضافة', minus: 'إنقاص', set_stock: 'ضبط المخزون', archived: 'مؤرشف',
+    from: 'من تاريخ', to: 'إلى تاريخ', apply: 'تطبيق', show: 'عرض',
+    number: 'رقم الفاتورة', time: 'الوقت', status: 'الحالة', view_r: 'استعراض',
+    completed: 'مكتملة', voided: 'ملغاة', void: 'إلغاء الفاتورة', confirm_void: 'هل تريد إلغاء هذه الفاتورة؟ سيُعاد المخزون.',
+    sales_count: 'عدد الفواتير', gross_t: 'الإجمالي', vat_t: 'الضريبة', net_t: 'الصافي',
+    avg_t: 'متوسط الفاتورة', by_payment: 'حسب طريقة الدفع', top_products: 'الأكثر مبيعاً',
+    low_stock_alerts: 'تنبيهات المخزون', no_alerts: 'لا توجد تنبيهات.', start_selling: 'ابدأ البيع',
+    qty: 'الكمية', seller_name: 'اسم المنشأة', vat_no: 'الرقم الضريبي', address: 'العنوان',
+    street_name: 'اسم الشارع', building_no: 'رقم المبنى', district: 'الحي', city: 'المدينة', postal: 'الرمز البريدي',
+    prefix: 'بادئة رقم الفاتورة', receipt_design: 'تصميم الإيصال',
+    header_ar: 'ترويسة عربية', header_en: 'ترويسة إنجليزية', footer_ar: 'تذييل عربي', footer_en: 'تذييل إنجليزي',
+    show_logo: 'إظهار شعار المتجر', width: 'عرض الورق', font: 'حجم الخط',
+    store_logo: 'شعار المتجر', logo_hint: 'PNG أو JPG أو WebP، حتى 100 كيلوبايت. يُحفظ في هذا المتصفح فقط ويُطبق عند الحفظ.',
+    remove_logo: 'إزالة الشعار', logo_type: 'استخدم صورة PNG أو JPG أو WebP.',
+    logo_size: 'حجم الشعار يجب أن يكون 100 كيلوبايت أو أقل.',
+    receipt_lang: 'لغة الإيصال', auto_lang: 'حسب لغة الواجهة',
+    show_hijri: 'إظهار التاريخ الهجري', show_vat_lines: 'تفصيل الضريبة لكل صنف',
+    auto_print: 'طباعة الإيصال تلقائياً بعد البيع',
+    preview: 'معاينة', password: 'كلمة المرور', current_pass: 'كلمة المرور الحالية', new_pass: 'كلمة المرور الجديدة',
+    change_pass: 'تغيير كلمة المرور', setup_title: 'إنشاء كلمة المرور', setup_sub: 'أول استخدام. أنشئ كلمة مرور للموظف المسؤول.',
+    login_title: 'تسجيل الدخول', login_sub: 'أدخل كلمة المرور للمتابعة.',
+    contact_title: 'المبيعات والدعم', contact_note: 'لشراء أنظمة ERP أو لطلب الدعم داخل التطبيق.',
+    simplified: 'فاتورة ضريبية مبسطة', simplified_en: 'Simplified Tax Invoice',
+    print: 'طباعة', close: 'إغلاق', back: 'عودة',
+    vat_missing_warn: 'أضف الرقم الضريبي من الإعدادات ليصبح رمز QR صالحاً.',
+    required: 'هذا الحقل مطلوب', saved: 'تم الحفظ', hash: 'بصمة السلسلة',
+    settings_intro: 'إدارة بيانات المنشأة والمتجر والضريبة والإيصالات والأمان من مكان واحد.',
+    settings_group_business: 'بيانات المنشأة', settings_group_business_hint: 'الهوية والعنوان الذين يظهران في الفواتير والتقارير.',
+    settings_group_store: 'المتجر والمبيعات والضريبة', settings_group_store_hint: 'بيانات التواصل والعملة وسلوك البيع وإعدادات الضريبة.',
+    settings_group_receipt: 'الإيصال والطباعة', settings_group_receipt_hint: 'صمّم الإيصال واختر اللغة والمقاس وعاين النتيجة قبل الحفظ.',
+    settings_group_system: 'البيانات والأمان', settings_group_system_hint: 'النسخ الاحتياطي وكلمة المرور.',
+    business_identity: 'هوية المنشأة', business_address: 'عنوان المنشأة', invoice_numbering: 'ترقيم الفواتير',
+    store_contact: 'بيانات التواصل', currency_precision: 'العملة والدقة', tax_settings: 'الضريبة', sales_behavior: 'سلوك البيع',
+    receipt_layout: 'التخطيط والمقاس', receipt_content: 'نصوص الإيصال', receipt_details: 'بيانات تظهر في الإيصال',
+    receipt_tax: 'الضريبة والبيانات القانونية', receipt_output: 'الدفع والطباعة', preview_language: 'لغة المعاينة',
+    barcode_optional_hint: 'رمز QR يظهر دائماً. الباركود اختياري ويمكن تفعيله عند الحاجة.',
+    receipt_phone: 'هاتف الإيصال', receipt_phone_hint: 'اتركه فارغاً لاستخدام هاتف المتجر أو رقم المنشأة.',
+    quick_discount: 'خصم سريع', quick_actions: 'أوامر سريعة', quick_actions_hint: 'ابحث عن شاشة أو إجراء ثم اضغط Enter.',
+    quick_actions_empty: 'لا توجد نتائج', pos_f2_charge: 'تحصيل الطلب', pos_f2_print: 'طباعة آخر إيصال',
+    pos_f2_hint: 'تحصيل الطلب، ثم طباعة الإيصال', sale_completed: 'تم إتمام البيع. اضغط F2 لطباعة الإيصال.',
+    receipt_language: 'لغة الإيصال', lang_auto: 'تلقائي حسب العميل',
+    zatca_title: 'الفاتورة الإلكترونية — هيئة الزكاة والضريبة والجمارك',
+    zatca_env: 'البيئة', zatca_env_sandbox: 'تجريبية (بوابة المطورين)', zatca_env_simulation: 'محاكاة (فاتورة)', zatca_env_production: 'الإنتاج (فاتورة)',
+    zatca_serial: 'الرقم التسلسلي للجهاز', zatca_unit: 'اسم الجهاز', zatca_branch: 'الفرع', zatca_location: 'العنوان المسجل', zatca_industry: 'النشاط',
+    zatca_prepare: 'تجهيز الجهاز للربط', zatca_prepared: 'تم تجهيز الجهاز',
+    zatca_otp: 'رمز الربط (OTP)', zatca_onboard: 'ربط الجهاز',
+    zatca_checks: 'فحص الفواتير التجريبية', zatca_prod: 'تشغيل الفواتير الفعلية',
+    zatca_active: 'مفعّل — كل فاتورة تُوقّع وتُبلَّغ تلقائياً', zatca_pending: 'فواتير بانتظار الإبلاغ', zatca_retry: 'إعادة إرسال الفواتير المعلقة',
+    zatca_icv: 'عدد الفواتير الموقعة', zatca_cert_exp: 'انتهاء الشهادة', zatca_download_xml: 'ملف الفاتورة (XML)',
+    zatca_sandbox_vat: 'البيئة التجريبية تتطلب الرقم الضريبي 399999999900003 (غيّره في بطاقة المتجر بالأعلى ثم أعد التجهيز).',
+    zatca_otp_hint: 'الرمز يُولَّد من بوابة فاتورة (صالح ساعة واحدة).',
+    zatca_step: 'الخطوة', zatca_reported: 'تم الإبلاغ', zatca_csid_ok: 'تم ربط الجهاز بنجاح', zatca_checked_ok: 'اجتاز الجهاز الفحوصات',
+    zatca_s1: 'تجهيز الجهاز', zatca_s2: 'إدخال رمز الربط', zatca_s3: 'فحص الفواتير', zatca_s4: 'التشغيل',
+    zatca_advanced: 'إعدادات متقدمة', zatca_prod_hint: 'بعد التشغيل تُوقَّع كل فاتورة وتبلَّغ لهيئة الزكاة تلقائياً.',
+  },
+  en: {
+    app: 'SnS POS', dashboard: 'Dashboard', pos: 'Sell', inventory: 'Products', sales: 'Sales',
+    reports: 'Reports', settings: 'Settings', logout: 'Sign out', lang: 'العربية',
+    search: 'Search products...', all: 'All', add_cart: 'Add', out: 'Out', low: 'Low',
+    set_price: 'Set price', no_results: 'No matching products.', cart: 'Current order', empty_cart: 'Cart is empty. Tap a product to add it.',
+    discount: 'Discount (SAR)', payment: 'Payment', cashier: 'Cashier',
+    cash: 'Cash', card: 'Card', mada: 'Mada', other: 'Other',
+    subtotal: 'Subtotal', discount_l: 'Discount', net: 'Net before VAT',
+    vat: 'VAT 15%', total: 'Total due',
+    checkout: 'Charge', clear: 'Clear',
+    name_ar: 'Arabic name', name_en: 'English name', category: 'Category', barcode: 'Barcode',
+    import_csv: 'Import CSV', export_csv: 'Export CSV', data_tools: 'Backup & data',
+    backup: 'Download backup', backup_hint: 'A JSON file with products, sales, and store settings.',
+    restore: 'Restore from file', restore_hint: 'Choose a backup file this app created.',
+    restore_title: 'Restore a backup', restore_warn: 'Restoring replaces the current products, sales and settings with the contents of the file. This cannot be undone.',
+    restore_do: 'Restore', restore_done: 'Backup restored', restore_bad: 'That file is not a valid backup.',
+    onboard_title: 'Business details',
+    onboard_sub: 'These details appear on your invoices and receipts. You can change them anytime in settings.',
+    onboard_business: 'Business details', onboard_team: 'Your team',
+    onboard_team_q: 'Do you have employees working with you?',
+    onboard_team_no: 'No, just me', onboard_team_yes: 'Yes, I have employees',
+    onboard_add: 'Add employee', onboard_finish: 'Save and continue', onboard_saving: 'Saving...',
+    onboard_required: 'Business name is required.', onboard_emp_name: 'Employee name', onboard_role: 'Role',
+    onboard_access: 'Can access', onboard_remove: 'Remove', onboard_currency: 'Currency',
+    onboard_vat_rate: 'VAT rate', onboard_keep_one: 'Keep at least one employee on the list.',
+    onboard_done: 'Business details saved',
+    about_tagline: 'Every sale, clearly managed.',
+    import_hint: 'CSV columns: barcode,name_ar,name_en,category,price,stock,low_stock,active',
+    unit: 'Unit', cost: 'Cost price', expiry: 'Expiry date', stop_sale: 'Stop sale',
+    notes: 'Note', discount_pct: 'Discount %', tax_pct: 'VAT %', product_card: 'Product card',
+    price_list: 'Price list', print_inventory: 'Print A4', search_by: 'Search in',
+    search_all: 'All', search_barcode: 'Barcode', search_name: 'Name', sort: 'Sort',
+    sort_name: 'Name', sort_category: 'Group', sort_stock: 'Quantity', sort_expiry: 'Expiry date',
+    clear_filters: 'View all', total_products: 'Products', total_stock: 'Total quantity',
+    retail_value: 'Retail value', cost_value: 'Cost value', low_stock_count: 'Low stock',
+    sample_catalog: 'Load sample products', sample_hint: 'No products yet. Load a sample catalog to try it.',
+    margin: 'Margin', no_expiry: 'No expiry', stop_sale_on: 'Stopped',
+    branch_settings: 'Branch & store settings', phone: 'Phone number', email: 'Email',
+    currency_name: 'Currency name', decimal_currency: 'Currency decimals', decimal_quantity: 'Quantity decimals',
+    allow_negative: 'Allow sales when stock runs out and allow negative stock', expiry_alert: 'Show expiry alerts when opening the sales screen',
+    allow_loss: 'Allow sales below cost price', show_profit: 'Show profit in sales reports',
+    merge_returns: 'Merge return invoice numbering with sales',
+    price: 'Price (SAR)', stock: 'Stock', low_stock: 'Low stock at', active: 'Active',
+    add_product: 'New product', edit: 'Edit', del: 'Delete', save: 'Save', cancel: 'Cancel',
+    add: 'Add', minus: 'Remove', set_stock: 'Set stock', archived: 'Archived',
+    from: 'From', to: 'To', apply: 'Apply', show: 'View',
+    number: 'Invoice', time: 'Time', status: 'Status', view_r: 'View',
+    completed: 'Completed', voided: 'Voided', void: 'Void invoice', confirm_void: 'Void this invoice? Stock will be restored.',
+    sales_count: 'Invoices', gross_t: 'Gross', vat_t: 'VAT', net_t: 'Net',
+    avg_t: 'Average ticket', by_payment: 'By payment', top_products: 'Top products',
+    low_stock_alerts: 'Low stock alerts', no_alerts: 'No alerts.', start_selling: 'Start selling',
+    qty: 'Qty', seller_name: 'Business name', vat_no: 'VAT number', address: 'Address',
+    street_name: 'Street name', building_no: 'Building number', district: 'District', city: 'City', postal: 'Postal code',
+    prefix: 'Invoice prefix', receipt_design: 'Receipt design',
+    header_ar: 'Header (Arabic)', header_en: 'Header (English)', footer_ar: 'Footer (Arabic)', footer_en: 'Footer (English)',
+    show_logo: 'Show store logo', width: 'Paper width', font: 'Font size',
+    store_logo: 'Store logo', logo_hint: 'PNG, JPG or WebP, up to 100 KB. Stored in this browser only and applied when you save.',
+    remove_logo: 'Remove logo', logo_type: 'Use a PNG, JPG or WebP image.',
+    logo_size: 'The logo must be 100 KB or smaller.',
+    receipt_lang: 'Receipt language', auto_lang: 'Follow app language',
+    show_hijri: 'Show Hijri date', show_vat_lines: 'Per item VAT detail',
+    auto_print: 'Print receipt automatically after checkout',
+    preview: 'Preview', password: 'Password', current_pass: 'Current password', new_pass: 'New password',
+    change_pass: 'Change password', setup_title: 'Create a password', setup_sub: 'First use. Create the manager password.',
+    login_title: 'Sign in', login_sub: 'Enter the password to continue.',
+    contact_title: 'Sales and support', contact_note: 'For ERP purchases or help in the app.',
+    simplified: 'فاتورة ضريبية مبسطة', simplified_en: 'Simplified Tax Invoice',
+    print: 'Print', close: 'Close', back: 'Back',
+    vat_missing_warn: 'Add the VAT number in Settings to make the QR valid.',
+    required: 'This field is required', saved: 'Saved', hash: 'Chain hash',
+    settings_intro: 'Manage your business, store, tax, receipt, and security settings in one place.',
+    settings_group_business: 'Business profile', settings_group_business_hint: 'The identity and address shown on invoices and reports.',
+    settings_group_store: 'Store, sales & tax', settings_group_store_hint: 'Contact details, currency, sales behavior, and tax settings.',
+    settings_group_receipt: 'Receipt & printing', settings_group_receipt_hint: 'Design the receipt, choose its language and paper size, and preview before saving.',
+    settings_group_system: 'Data & security', settings_group_system_hint: 'Backups and password.',
+    business_identity: 'Business identity', business_address: 'Business address', invoice_numbering: 'Invoice numbering',
+    store_contact: 'Contact details', currency_precision: 'Currency & precision', tax_settings: 'Tax', sales_behavior: 'Sales behavior',
+    receipt_layout: 'Layout & paper', receipt_content: 'Receipt text', receipt_details: 'Details shown on the receipt',
+    receipt_tax: 'Tax & legal details', receipt_output: 'Payment & printing', preview_language: 'Preview language',
+    barcode_optional_hint: 'The QR code is always included. The barcode is optional and can be enabled when needed.',
+    receipt_phone: 'Receipt phone', receipt_phone_hint: 'Leave empty to use the store phone or business number.',
+    quick_discount: 'Quick discount', quick_actions: 'Quick actions', quick_actions_hint: 'Search for a screen or action, then press Enter.',
+    quick_actions_empty: 'No results', pos_f2_charge: 'Charge order', pos_f2_print: 'Print last receipt',
+    pos_f2_hint: 'Charge the order, then print the receipt', sale_completed: 'Sale completed. Press F2 to print the receipt.',
+    receipt_language: 'Receipt language', lang_auto: 'Automatic (follow customer)',
+    zatca_title: 'E-invoicing — ZATCA Phase 2',
+    zatca_env: 'Environment', zatca_env_sandbox: 'Sandbox (developer portal)', zatca_env_simulation: 'Simulation (Fatoora)', zatca_env_production: 'Production (Fatoora)',
+    zatca_serial: 'Device serial', zatca_unit: 'Device name', zatca_branch: 'Branch', zatca_location: 'Registered address', zatca_industry: 'Industry',
+    zatca_prepare: 'Prepare device', zatca_prepared: 'Device prepared',
+    zatca_otp: 'Pairing code (OTP)', zatca_onboard: 'Pair device',
+    zatca_checks: 'Check sample invoices', zatca_prod: 'Go live',
+    zatca_active: 'Active — every invoice is signed and reported automatically', zatca_pending: 'Invoices pending reporting', zatca_retry: 'Resend pending invoices',
+    zatca_icv: 'Signed invoices', zatca_cert_exp: 'Certificate expires', zatca_download_xml: 'Invoice file (XML)',
+    zatca_sandbox_vat: 'The sandbox requires VAT 399999999900003 (set it in the store card above, then prepare again).',
+    zatca_otp_hint: 'The code is generated on the Fatoora portal (valid 1 hour).',
+    zatca_step: 'Step', zatca_reported: 'Reported', zatca_csid_ok: 'Device paired', zatca_checked_ok: 'Checks passed',
+    zatca_s1: 'Prepare device', zatca_s2: 'Enter pairing code', zatca_s3: 'Sample checks', zatca_s4: 'Go live',
+    zatca_advanced: 'Advanced settings', zatca_prod_hint: 'After going live, every invoice is signed and reported to ZATCA automatically.',
+  },
+};
+// Additional interface strings for the business management sections.
+Object.assign(T.ar, {
+  date: 'التاريخ', hijri: 'التاريخ الهجري', branch: 'الفرع', unit_price: 'سعر الوحدة',
+  receipt_items_total: 'إجمالي المنتجات', receipt_subtotal: 'الصافي قبل الضريبة', receipt_vat: 'ضريبة القيمة المضافة', receipt_total: 'الإجمالي شامل الضريبة',
+  barcode_mode: 'وضع الباركود', barcode_hint: 'امسح الباركود لإضافته إلى السلة', barcode_not_found: 'لا يوجد منتج بهذا الباركود',
+  generate_barcode: 'توليد باركود', more_details: 'تفاصيل إضافية', apply_vat: 'تطبيق ضريبة القيمة المضافة 15%', variant: 'المتغير',
+  nav_sales_group: 'البيع', nav_stock_group: 'المخزون', nav_money_group: 'المالية', nav_admin_group: 'الإدارة', nav_menu: 'القائمة',
+  vat_enabled_label: 'تفعيل ضريبة القيمة المضافة', vat_disabled_note: 'ضريبة القيمة المضافة معطلة من الإعدادات، ولن تُحسب على هذا المنتج.',
+  barcode_input: 'امسح أو أدخل الباركود',
+  price_includes_vat: 'السعر المدخل يشمل ضريبة القيمة المضافة.', price_excludes_vat: 'السعر المدخل قبل الضريبة، وسيُضاف 15% تلقائياً.',
+  vat_price_mode: 'طريقة إدخال الأسعار', vat_included_label: 'الأسعار تشمل ضريبة القيمة المضافة',
+  dashboard: 'لوحة التحكم', sales: 'المبيعات', products: 'المنتجات', inventory: 'المنتجات والمخزون',
+  customers: 'العملاء', suppliers: 'الموردون', purchases: 'المشتريات', expenses: 'المصروفات',
+  cash_register: 'الصندوق', employees: 'الموظفون', branches: 'الفروع', more: 'المزيد', reports: 'التقارير',
+  today_sales: 'مبيعات اليوم', transactions: 'عدد الفواتير', returns_t: 'المرتجعات', net_sales: 'صافي المبيعات',
+  expenses_t: 'المصروفات', gross_profit: 'الربح الإجمالي', cash_t: 'النقد', card_t: 'البطاقات',
+  outstanding: 'أرصدة العملاء', low_stock_items: 'أصناف قليلة', expiring: 'قريبة الانتهاء', recent: 'أحدث الفواتير',
+  register_status: 'حالة الصندوق', open_register: 'فتح الصندوق', close_register: 'إغلاق الصندوق',
+  withdraw: 'سحب نقدي', deposit: 'إيداع نقدي', opening: 'الرصيد الافتتاحي', counted: 'النقد المعدود',
+  expected: 'الرصيد المتوقع', difference: 'الفرق', session: 'الجلسة', register: 'الصندوق', opened: 'الفتح',
+  closed: 'الإغلاق', reopen: 'إعادة فتح', customer: 'العميل', walkin: 'عميل نقدي', add_customer: 'عميل جديد',
+  search_customer: 'ابحث عن عميل...', balance: 'الرصيد', statement: 'الكشف', pay: 'تسديد', credit: 'آجل',
+  split: 'دفع مقسم', paid: 'المدفوع', change: 'الباقي', hold: 'تعليق', resume: 'استئناف',
+  held_carts: 'الطلبات المعلقة', line_discount: 'خصم %', no_data: 'لا توجد بيانات.', loading: 'جارٍ التحميل...',
+  reason: 'السبب', amount: 'المبلغ', method: 'الطريقة', date: 'التاريخ', name: 'الاسم',
+  role: 'الدور', permissions: 'الصلاحيات', add_employee: 'موظف جديد', add_supplier: 'مورد جديد',
+  add_purchase: 'فاتورة شراء', add_expense: 'مصروف جديد', new_branch: 'فرع جديد', pin: 'رمز الدخول',
+  transfer: 'نقل مخزون', from_branch: 'من فرع', to_branch: 'إلى فرع', all_branches: 'كل الفروع',
+  report_kind: 'نوع التقرير', export_excel: 'تصدير Excel', print_report: 'طباعة', summary: 'الملخص',
+  credit_limit: 'حد الائتمان', tax_no: 'الرقم الضريبي', supplier: 'المورد', purchase_no: 'رقم الشراء',
+  unpaid: 'غير مدفوع', partial: 'مدفوع جزئياً', paid_status: 'مدفوع', refund: 'استرجاع',
+  refund_method: 'طريقة الاسترداد', return_items: 'أصناف الاسترجاع', sale_no: 'رقم الفاتورة',
+  refund_hint: 'اختر الأصناف والكميات المرتجعة. يعود المخزون تلقائياً بعد الاسترجاع.',
+  refund_qty: 'الكمية المرتجعة', refund_total: 'إجمالي الاسترجاع',
+  closing_report: 'تقرير الإغلاق', sales_total: 'إجمالي المبيعات', cash_sales: 'مبيعات نقدية',
+  card_sales: 'مبيعات بطاقة', cash_refunds: 'مرتجع نقدي', expected_cash: 'النقد المتوقع',
+  counted_cash: 'النقد الفعلي', cash_diff: 'فرق الصندوق', receipt_designer: 'مصمم الإيصال',
+  design_hint: 'عدّل الإيصال وشاهد المعاينة الحية ثم احفظ.', preview: 'معاينة', save_design: 'حفظ التصميم',
+  reset_design: 'استعادة الافتراضي', test_print: 'طباعة تجريبية', sample_note: 'بيانات تجريبية للمعاينة',
+  show_barcode: 'إظهار باركود رقم الفاتورة', printer_setup: 'إعداد الطابعة',
+  printer_setup_hint: 'اختر الطابعة مرة واحدة من نافذة الطباعة في المتصفح. Chrome وEdge يتذكران عادة آخر طابعة لهذا الموقع، لكن لا يمكن لنظام نقاط البيع اختيار الطابعة تلقائياً لأن المتصفحات تمنع ذلك.',
+  printer_setup_steps: 'في نافذة الطباعة اختر مقاس الورق {paper}، والهوامش {margins}، والمقياس 100%، وأغلق رؤوس وتذييلات المتصفح. للطباعة بدون نافذة يجب ضبط الطابعة كافتراضية على الكمبيوتر وفتح المتصفح بوضع الطباعة المباشرة.',
+  no_margins: 'بلا', default_margins: 'الافتراضية',
+  layout: 'التخطيط', logo_pos: 'موضع الشعار', align: 'المحاذاة', spacing: 'التباعد',
+  show_cashier: 'إظهار الكاشير', show_customer: 'إظهار العميل', show_branch: 'إظهار الفرع',
+  show_vat_no: 'إظهار الرقم الضريبي', show_crn: 'إظهار السجل التجاري', show_address: 'إظهار العنوان',
+  show_phone: 'إظهار الهاتف', show_email: 'إظهار البريد', show_payment: 'إظهار طريقة الدفع', show_item_sku: 'إظهار رمز الصنف (SKU)',
+  crn: 'السجل التجاري', branch_name: 'اسم الفرع', website: 'الموقع', thank_you: 'رسالة شكر',
+  confirm_delete: 'هل تريد الحذف؟', archive: 'أرشفة', role_owner: 'المالك', role_admin: 'مدير النظام',
+  role_manager: 'مدير', role_cashier: 'كاشير', role_inventory: 'مسؤول مخزون', role_accountant: 'محاسب',
+  select_product: 'اختر منتجاً', add_line: 'إضافة سطر', remove: 'حذف', vat_total: 'ضريبة',
+  quick_add: 'إضافة سريعة', scan_hint: 'امسح الباركود أو اكتبه ثم Enter', no_register: 'الصندوق مغلق. افتح الصندوق لبدء البيع.',
+  customer_required: 'اختر عميلاً للبيع الآجل.', short_payment: 'المبلغ المدفوع أقل من الإجمالي.',
+  session_closed: 'مغلق', session_open: 'مفتوح', print_closing: 'طباعة تقرير الإغلاق', view: 'عرض',
+  product: 'المنتج', unit_price: 'سعر الوحدة', line_total: 'الإجمالي', status: 'الحالة',
+  wholesale: 'سعر الجملة', description: 'الوصف',
+  pos_draft: 'مسودة طلب', pos_new_invoice: 'فاتورة جديدة', pos_auto_number: 'تُحدد عند الحفظ', pos_invoice_type: 'نوع الفاتورة',
+  pos_simplified_invoice: 'فاتورة ضريبية مبسطة', pos_items: 'الأصناف', pos_payable: 'الإجمالي المستحق',
+  pos_hide_menu: 'إخفاء القائمة', pos_show_menu: 'إظهار القائمة', pos_scan: 'امسح الباركود ثم Enter', pos_product_search: 'ابحث عن منتج...',
+  pos_grid: 'شبكة', pos_list: 'قائمة', pos_filters: 'بحث متقدم', pos_quick_add: 'إضافة سريعة',
+  pos_stock_filter: 'المخزون', pos_all_stock: 'كل المخزون', pos_in_stock: 'متوفر', pos_low_stock: 'قليل',
+  pos_out_stock: 'نفد', pos_sort_by: 'الترتيب', pos_sort_name: 'الاسم', pos_sort_price: 'السعر', pos_sort_stock: 'المخزون',
+  pos_invoice_items: 'أصناف الفاتورة', pos_empty: 'أضف منتجاً من القائمة أو امسح الباركود لبدء الفاتورة.',
+  pos_note: 'ملاحظة', pos_add_note: 'إضافة ملاحظة', pos_col_product: 'المنتج', pos_col_barcode: 'الباركود',
+  pos_col_unit: 'الوحدة', pos_col_total: 'الإجمالي', pos_col_disc: 'خصم %', pos_col_disc_amt: 'مبلغ الخصم', pos_price_discount: 'السعر / الخصم',
+  pos_col_vat: 'ضريبة %', pos_col_vat_amt: 'مبلغ الضريبة', pos_col_net: 'الصافي', pos_col_note: 'ملاحظات',
+  pos_more: 'تفاصيل الفاتورة', pos_showing: 'عرض', pos_load_more: 'عرض المزيد', pos_more_options: 'خيارات أخرى', pos_invoice_discount: 'خصم الفاتورة', pos_invoice_note: 'ملاحظة الفاتورة',
+  pos_hold_new: 'حفظ وبدء جديد', pos_pending: 'الفواتير المعلقة', pos_print_order: 'طباعة الإيصال',
+  pos_previous: 'فواتير سابقة', pos_cash_fund: 'إدارة الصندوق', pos_shortcuts: 'الاختصارات',
+  pos_close_screen: 'إغلاق شاشة البيع', pos_select_all: 'تحديد الكل', pos_selected: 'محدد',
+  pos_multi_edit: 'تعديل جماعي', pos_remove_selected: 'حذف المحدد',
+  pos_clear_confirm: 'هل تريد تفريغ الفاتورة الحالية؟', pos_remove_confirm: 'هل تريد حذف هذا الصنف من الفاتورة؟',
+  pos_resume_replaces: 'سيتم حفظ الفاتورة الحالية كمعلقة ثم استئناف الفاتورة المختارة.',
+  pos_held_search: 'ابحث في الفواتير المعلقة...', pos_held_created: 'وقت الإنشاء', pos_held_by: 'أنشأها',
+  pos_held_contents: 'المحتويات', pos_nav_hint: 'التنقل بين النتائج والأسطر', pos_held_delete_confirm: 'هل تريد حذف الفاتورة المعلقة؟',
+  pos_no_held: 'لا توجد فواتير معلقة.', pos_register_open: 'الصندوق مفتوح', pos_register_closed: 'الصندوق مغلق',
+  pos_open_register: 'فتح الصندوق', pos_cash_moves: 'حركات الصندوق', pos_no_cash_access: 'لا تملك صلاحية عرض الصندوق.',
+  pos_shortcut_ref: 'مرجع الاختصارات', pos_shortcut_action: 'الإجراء', pos_shortcut_key: 'الاختصار',
+  pos_edit_qty: 'تعديل الكمية', pos_edit_price: 'تعديل السعر', pos_prev_invoices: 'الفواتير السابقة',
+  pos_permission_price: 'لا تملك صلاحية تعديل الأسعار.', pos_permission_discount: 'لا تملك صلاحية الخصم.',
+  pos_select_item_first: 'اختر صنفاً من الفاتورة أولاً.', pos_checkout_hint: 'إتمام البيع',
+});
+Object.assign(T.en, {
+  date: 'Date', hijri: 'Hijri date', branch: 'Branch', unit_price: 'Unit price',
+  receipt_items_total: 'Items total', receipt_subtotal: 'Subtotal before VAT', receipt_vat: 'VAT amount', receipt_total: 'Total incl. VAT',
+  barcode_mode: 'Barcode mode', barcode_hint: 'Scan a barcode to add it to the cart', barcode_not_found: 'No product with this barcode',
+  generate_barcode: 'Generate barcode', more_details: 'More details', apply_vat: 'Apply 15% VAT', variant: 'Variant',
+  nav_sales_group: 'Sales', nav_stock_group: 'Inventory', nav_money_group: 'Finance', nav_admin_group: 'Administration', nav_menu: 'Menu',
+  vat_enabled_label: 'Enable VAT', vat_disabled_note: 'VAT is turned off in settings, so it will not be calculated for this product.',
+  barcode_input: 'Scan or enter barcode',
+  price_includes_vat: 'The entered price includes VAT.', price_excludes_vat: 'The entered price excludes VAT; 15% will be added automatically.',
+  vat_price_mode: 'Price entry mode', vat_included_label: 'Prices include VAT',
+  dashboard: 'Dashboard', sales: 'Sales', products: 'Products', inventory: 'Products and inventory',
+  customers: 'Customers', suppliers: 'Suppliers', purchases: 'Purchases', expenses: 'Expenses',
+  cash_register: 'Cash register', employees: 'Employees', branches: 'Branches', more: 'More', reports: 'Reports',
+  today_sales: "Today's sales", transactions: 'Transactions', returns_t: 'Returns', net_sales: 'Net sales',
+  expenses_t: 'Expenses', gross_profit: 'Gross profit', cash_t: 'Cash', card_t: 'Cards',
+  outstanding: 'Customer balances', low_stock_items: 'Low stock', expiring: 'Expiring soon', recent: 'Recent sales',
+  register_status: 'Register status', open_register: 'Open register', close_register: 'Close register',
+  withdraw: 'Cash withdrawal', deposit: 'Cash deposit', opening: 'Opening balance', counted: 'Counted cash',
+  expected: 'Expected cash', difference: 'Difference', session: 'Session', register: 'Register', opened: 'Opened',
+  closed: 'Closed', reopen: 'Reopen', customer: 'Customer', walkin: 'Walk-in customer', add_customer: 'New customer',
+  search_customer: 'Search customers...', balance: 'Balance', statement: 'Statement', pay: 'Take payment', credit: 'On account',
+  split: 'Split payment', paid: 'Paid', change: 'Change', hold: 'Hold', resume: 'Resume',
+  held_carts: 'Held transactions', line_discount: 'Discount %', no_data: 'No data yet.', loading: 'Loading...',
+  reason: 'Reason', amount: 'Amount', method: 'Method', date: 'Date', name: 'Name',
+  role: 'Role', permissions: 'Permissions', add_employee: 'New employee', add_supplier: 'New supplier',
+  add_purchase: 'Purchase invoice', add_expense: 'New expense', new_branch: 'New branch', pin: 'PIN',
+  transfer: 'Stock transfer', from_branch: 'From branch', to_branch: 'To branch', all_branches: 'All branches',
+  report_kind: 'Report', export_excel: 'Export Excel', print_report: 'Print', summary: 'Summary',
+  credit_limit: 'Credit limit', tax_no: 'VAT number', supplier: 'Supplier', purchase_no: 'Purchase no.',
+  unpaid: 'Unpaid', partial: 'Partially paid', paid_status: 'Paid', refund: 'Refund',
+  refund_method: 'Refund method', return_items: 'Return items', sale_no: 'Sale no.',
+  refund_hint: 'Choose the items and quantities being returned. Stock is restored automatically.',
+  refund_qty: 'Refund qty', refund_total: 'Refund total',
+  closing_report: 'Closing report', sales_total: 'Total sales', cash_sales: 'Cash sales',
+  card_sales: 'Card sales', cash_refunds: 'Cash refunds', expected_cash: 'Expected cash',
+  counted_cash: 'Counted cash', cash_diff: 'Cash difference', receipt_designer: 'Receipt designer',
+  design_hint: 'Adjust the receipt, watch the live preview, then save.', preview: 'Preview', save_design: 'Save design',
+  reset_design: 'Restore default', test_print: 'Test print', sample_note: 'Sample data for preview',
+  show_barcode: 'Show invoice barcode', printer_setup: 'Printer setup',
+  printer_setup_hint: 'Choose your printer once in the browser print dialog. Chrome and Edge normally remember the last printer for this site, but a web page cannot select or bind a printer automatically because browsers block that.',
+  printer_setup_steps: 'In the print dialog choose {paper} paper, {margins} margins, 100% scale, and turn off browser headers and footers. For printing without a dialog, set the receipt printer as the computer default and launch the browser in its direct-print mode.',
+  no_margins: 'no', default_margins: 'default',
+  layout: 'Layout', logo_pos: 'Logo position', align: 'Alignment', spacing: 'Spacing',
+  show_cashier: 'Show cashier', show_customer: 'Show customer', show_branch: 'Show branch',
+  show_vat_no: 'Show VAT number', show_crn: 'Show CRN', show_address: 'Show address',
+  show_phone: 'Show phone', show_email: 'Show email', show_payment: 'Show payment method', show_item_sku: 'Show item SKU',
+  crn: 'CRN', branch_name: 'Branch name', website: 'Website', thank_you: 'Thank you message',
+  confirm_delete: 'Delete this record?', archive: 'Archive', role_owner: 'Owner', role_admin: 'Administrator',
+  role_manager: 'Manager', role_cashier: 'Cashier', role_inventory: 'Inventory staff', role_accountant: 'Accountant',
+  select_product: 'Choose a product', add_line: 'Add line', remove: 'Remove', vat_total: 'VAT',
+  quick_add: 'Quick add', scan_hint: 'Scan or type a barcode then press Enter', no_register: 'The register is closed. Open it to start selling.',
+  customer_required: 'Choose a customer for a credit sale.', short_payment: 'Payment is less than the total.',
+  session_closed: 'Closed', session_open: 'Open', print_closing: 'Print closing report', view: 'View',
+  product: 'Product', unit_price: 'Unit price', line_total: 'Line total', status: 'Status',
+  wholesale: 'Wholesale', description: 'Description',
+  pos_draft: 'Draft order', pos_new_invoice: 'New invoice', pos_auto_number: 'Assigned on save', pos_invoice_type: 'Invoice type',
+  pos_simplified_invoice: 'Simplified tax invoice', pos_items: 'Items', pos_payable: 'Amount due',
+  pos_hide_menu: 'Hide menu', pos_show_menu: 'Show menu', pos_scan: 'Scan barcode, then Enter', pos_product_search: 'Search products...',
+  pos_grid: 'Grid', pos_list: 'List', pos_filters: 'Advanced search', pos_quick_add: 'Quick add',
+  pos_stock_filter: 'Stock', pos_all_stock: 'All stock', pos_in_stock: 'In stock', pos_low_stock: 'Low',
+  pos_out_stock: 'Out of stock', pos_sort_by: 'Sort by', pos_sort_name: 'Name', pos_sort_price: 'Price', pos_sort_stock: 'Stock',
+  pos_invoice_items: 'Invoice items', pos_empty: 'Add a product or scan a barcode to start the invoice.',
+  pos_note: 'Note', pos_add_note: 'Add note', pos_col_product: 'Product', pos_col_barcode: 'Barcode',
+  pos_col_unit: 'Unit', pos_col_total: 'Total', pos_col_disc: 'Disc %', pos_col_disc_amt: 'Discount', pos_price_discount: 'Price / Disc',
+  pos_col_vat: 'VAT %', pos_col_vat_amt: 'VAT', pos_col_net: 'Net', pos_col_note: 'Notes',
+  pos_more: 'Invoice details', pos_showing: 'Showing', pos_load_more: 'Show more', pos_more_options: 'More options', pos_invoice_discount: 'Invoice discount', pos_invoice_note: 'Invoice note',
+  pos_hold_new: 'Save and start new', pos_pending: 'Pending invoices', pos_print_order: 'Print receipt',
+  pos_previous: 'Previous invoices', pos_cash_fund: 'Cash management', pos_shortcuts: 'Shortcuts',
+  pos_close_screen: 'Close sales screen', pos_select_all: 'Select all', pos_selected: 'selected',
+  pos_multi_edit: 'Multi-edit', pos_remove_selected: 'Remove selected',
+  pos_clear_confirm: 'Clear the current invoice?', pos_remove_confirm: 'Remove this item from the invoice?',
+  pos_resume_replaces: 'The current invoice will be held, then the selected invoice will resume.',
+  pos_held_search: 'Search pending invoices...', pos_held_created: 'Created', pos_held_by: 'Created by',
+  pos_held_contents: 'Contents', pos_nav_hint: 'Navigate results and rows', pos_held_delete_confirm: 'Delete this pending invoice?',
+  pos_no_held: 'No pending invoices.', pos_register_open: 'Register open', pos_register_closed: 'Register closed',
+  pos_open_register: 'Open register', pos_cash_moves: 'Cash movements', pos_no_cash_access: 'You cannot view the register.',
+  pos_shortcut_ref: 'Shortcut reference', pos_shortcut_action: 'Action', pos_shortcut_key: 'Shortcut',
+  pos_edit_qty: 'Edit quantity', pos_edit_price: 'Edit price', pos_prev_invoices: 'Previous invoices',
+  pos_permission_price: 'You cannot change selling prices.', pos_permission_discount: 'You cannot apply discounts.',
+  pos_select_item_first: 'Select an invoice item first.', pos_checkout_hint: 'Complete sale',
+});
+
+const t = (k) => T[state.lang][k] ?? k;
+
+// Permission keys are for the API. People pick permissions, so show a plain
+// label instead of the dotted key. Keep the key in the label's title.
+const PERM_LABELS = {
+  'pos.use': ['Sell and take payments', 'البيع وتحصيل المدفوعات'],
+  'sales.discount': ['Give discounts', 'منح الخصومات'],
+  'sales.return': ['Process returns', 'معالجة المرتجعات'],
+  'sales.void': ['Void a sale', 'إلغاء عملية بيع'],
+  'customers.balance': ['Manage customer balances', 'إدارة أرصدة العملاء'],
+  'products.manage': ['Add and edit products', 'إضافة وتعديل المنتجات'],
+  'inventory.adjust': ['Adjust stock', 'تعديل المخزون'],
+  'inventory.transfer': ['Transfer stock between branches', 'تحويل المخزون بين الفروع'],
+  'purchases.manage': ['Manage purchases', 'إدارة المشتريات'],
+  'expenses.manage': ['Record expenses', 'تسجيل المصروفات'],
+  'cash.withdraw': ['Withdraw cash from the register', 'سحب نقدي من الصندوق'],
+  'reports.view': ['View reports', 'عرض التقارير'],
+  'register.close': ['Close the register', 'إغلاق الصندوق'],
+  'register.reopen': ['Reopen the register', 'إعادة فتح الصندوق'],
+  'settings.manage': ['Change store settings', 'تغيير إعدادات المتجر'],
+  'employees.manage': ['Manage employees', 'إدارة الموظفين'],
+  'audit.view': ['View the activity log', 'عرض سجل النشاط'],
+};
+const permLabel = (p) => {
+  const label = PERM_LABELS[p];
+  if (!label) return p;
+  return state.lang === 'ar' ? label[1] : label[0];
+};
+
+// Official contact point for sales and support, shown on sign in and in settings.
+const CONTACT_EMAIL = 'obizstudiosltd@proton.me';
+const contactCard = () => `<div class="contact-card">
+  <svg class="contact-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M3 21h18"/>
+    <path d="M5 21V5.5A1.5 1.5 0 0 1 6.5 4h5A1.5 1.5 0 0 1 13 5.5V21"/>
+    <path d="M13 21V10.5A1.5 1.5 0 0 1 14.5 9h3A1.5 1.5 0 0 1 19 10.5V21"/>
+    <path d="M8 8h1.5M8 11.5h1.5M8 15h1.5M15.5 12.5H17M15.5 16H17"/>
+  </svg>
+  <div class="contact-body">
+    <b>${t('contact_title')}</b>
+    <span>${t('contact_note')}</span>
+    <a href="mailto:${CONTACT_EMAIL}">${CONTACT_EMAIL}</a>
+  </div>
+</div>`;
+
+// ---------- helpers ----------
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const money = (h) => `${Math.floor(Math.abs(h) / 100)}.${String(Math.abs(h) % 100).padStart(2, '0')}`;
+const riyal = () => '<svg class="riyal-icon" viewBox="0 0 1124.14 1256.39" fill="currentColor" role="img" aria-label="SAR"><use href="#riyal-symbol"></use></svg>';
+const sar = (h) => `${money(h)} ${riyal()}`;
+const toHalalas = (s) => Math.round(Number(String(s).replace(',', '.')) * 100) || 0;
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = filename; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+function todayStr() { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
+const dayStart = (str) => new Date(`${str}T00:00:00`).getTime();
+const dayEnd = (str) => new Date(`${str}T23:59:59.999`).getTime();
+const fmtTime = (ts) => new Date(ts).toLocaleString(state.lang === 'ar' ? 'ar-SA' : 'en-GB', { dateStyle: 'short', timeStyle: 'short' });
+
+const tenantSlug = /^\/s\/([a-z0-9][a-z0-9-]{1,40})(\/|$)/.exec(location.pathname)?.[1] || '';
+const apiRoot = tenantSlug ? `/api/s/${tenantSlug}` : '/api';
+const csrfKey = `pos_csrf${tenantSlug ? `_${tenantSlug}` : ''}`;
+const logoKey = `pos_store_logo${tenantSlug ? `_${tenantSlug}` : ''}`;
+function applyLocalLogo(settings) {
+  const localLogo = localStorage.getItem(logoKey);
+  if (localLogo && settings?.seller) settings.seller.logo = localLogo;
+  return settings;
+}
+
+async function api(method, path, body) {
+  const res = await fetch(path.replace(/^\/api/, apiRoot), {
+    method,
+    headers: { 'content-type': 'application/json', ...(state.csrf ? { 'x-csrf-token': state.csrf } : {}) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  let data = {};
+  try { data = await res.json(); } catch { /* empty */ }
+  if (!res.ok) throw new Error(data.error?.message || `HTTP ${res.status}`);
+  return data;
+}
+
+// ---------- boot ----------
+async function boot() {
+  document.documentElement.lang = state.lang;
+  document.documentElement.dir = state.lang === 'ar' ? 'rtl' : 'ltr';
+  const savedCsrf = localStorage.getItem(csrfKey);
+  if (savedCsrf) state.csrf = savedCsrf;
+  // The logo animation greets the first load of a session, not every render.
+  let firstLoad = true;
+  try {
+    firstLoad = !sessionStorage.getItem('pos_splashed');
+    sessionStorage.setItem('pos_splashed', '1');
+  } catch { /* private mode */ }
+  if (firstLoad) splash();
+  try {
+    const s = await api('GET', '/api/state');
+    state.needsSetup = s.needsSetup;
+    state.needsOnboarding = !!s.needsOnboarding;
+    state.authed = s.authed;
+    state.features = Array.isArray(s.features) ? s.features : null;
+    state.user = s.user || null;
+    state.branches = Array.isArray(s.branches) ? s.branches : [];
+    state.branchId = state.user?.branchId || state.branches[0]?.id || 0;
+    if (!state.cashier && state.user?.name) state.cashier = state.user.name;
+  } catch { state.authed = false; }
+  if (state.authed && state.needsOnboarding) { await renderOnboarding(); return; }
+  if (state.authed) { await loadData(); state.dataReady = true; }
+  render();
+}
+async function loadData() {
+  const query = state.branchId ? `?branch=${state.branchId}` : '';
+  const [p, s, c, sup] = await Promise.all([api('GET', `/api/products${query}`), api('GET', '/api/settings'),
+    api('GET', '/api/customers'), api('GET', '/api/suppliers').catch(() => ({ suppliers: [] }))]);
+  state.products = p.products;
+  state.customers = c.customers || [];
+  if (sup.suppliers) state.suppliers = sup.suppliers;
+  if (p.branch?.id) state.branchId = p.branch.id;
+  state.settings = applyLocalLogo(s.settings);
+  if (Array.isArray(s.branches) && s.branches.length) state.branches = s.branches;
+  const session = localStorage.getItem(csrfKey);
+  if (session) state.csrf = session;
+}
+
+// ---------- shell ----------
+// ---------- first run ----------
+// A short logo animation covers the first paint so the app never flashes empty.
+function splash() {
+  if (document.querySelector('.splash')) return;
+  const el = document.createElement('div');
+  el.className = 'splash';
+  el.setAttribute('aria-hidden', 'true');
+  el.innerHTML = '<img src="/brand/social/sns-pos-social-1080x1080.png" alt="" width="220" height="220">';
+  document.body.appendChild(el);
+  setTimeout(() => {
+    el.classList.add('out');
+    setTimeout(() => el.remove(), 500);
+  }, 850);
+}
+
+// Placeholder layout while the first load runs, shaped like the real shell.
+function renderSkeleton() {
+  const bar = (w) => `<span class="sk-bar" style="width:${w}"></span>`;
+  const card = `<div class="sk-card">${bar('40%')}${bar('70%')}${bar('55%')}</div>`;
+  $app.innerHTML = `
+    <div class="app-shell sk-shell">
+      <aside class="sidebar">
+        <div class="side-brand"><img class="side-logo" src="/brand/social/sns-pos-primary-horizontal-trim.png" alt="SnS POS" width="140" height="87"></div>
+        <div class="sk-nav">${Array.from({ length: 7 }, () => '<span class="sk-line"></span>').join('')}</div>
+      </aside>
+      <div class="workspace">
+        <main>
+          <div class="sk-head">${bar('30%')}${bar('18%')}</div>
+          <div class="sk-grid">${card}${card}${card}${card}</div>
+          <div class="sk-panel"><span class="sk-line"></span><span class="sk-line"></span><span class="sk-line"></span><span class="sk-line"></span><span class="sk-line"></span></div>
+        </main>
+      </div>
+    </div>`;
+}
+
+function onboardingEmployee(index, roles) {
+  const roleKeys = Object.keys(roles);
+  const base = roles.cashier || [];
+  return `<div class="ob-emp" data-index="${index}">
+    <div class="ob-emp-top">
+      <label>${t('onboard_emp_name')}<input class="ob-emp-name" maxlength="80" required></label>
+      <label>${t('onboard_role')}<select class="ob-emp-role">${roleKeys.map((r) => `<option value="${r}"${r === 'cashier' ? ' selected' : ''}>${esc(t(`role_${r}`))}</option>`).join('')}</select></label>
+      <label>${t('pin')}<input class="ob-emp-pin" inputmode="numeric" maxlength="8" placeholder="4 to 8 digits"></label>
+    </div>
+    <div class="ob-perms-label">${t('onboard_access')}</div>
+    <div class="ob-perms">${(state.permList?.permissions || []).map((p) => `<label class="ob-perm"><input type="checkbox" value="${p}"${base.includes(p) ? ' checked' : ''}><span>${esc(permLabel(p))}</span></label>`).join('')}</div>
+    <button type="button" class="btn line sm ob-emp-del">${t('onboard_remove')}</button>
+  </div>`;
+}
+
+async function renderOnboarding() {
+  document.documentElement.lang = state.lang;
+  document.documentElement.dir = state.lang === 'ar' ? 'rtl' : 'ltr';
+  let seller = state.settings?.seller || {};
+  let store = state.settings?.store || {};
+  try {
+    const res = await api('GET', '/api/settings');
+    state.settings = applyLocalLogo(res.settings);
+    seller = state.settings.seller || {};
+    store = state.settings.store || {};
+  } catch { /* fall back to what we already have */ }
+  if (!state.permList) {
+    try {
+      const p = await api('GET', '/api/permissions');
+      state.permList = { permissions: p.permissions || [], roles: p.roles || {} };
+    } catch { state.permList = { permissions: [], roles: {} }; }
+  }
+  if (!state.authed) { renderAuth(); return; }
+  const roles = state.permList.roles;
+  const currencies = ['SAR', 'AED', 'KWD', 'QAR', 'BHD', 'OMR', 'EGP', 'USD'];
+  const team = state.obTeam || 'none';
+  $app.innerHTML = `
+    <div class="onboard-wrap">
+      <div class="onboard">
+        <img class="onboard-logo" src="/brand/social/sns-pos-stacked-800x470.png" alt="SnS POS" width="210" height="123">
+        <h1>${t('onboard_title')}</h1>
+        <p class="muted">${t('onboard_sub')}</p>
+        <form id="ob-form">
+          <h2>${t('onboard_business')}</h2>
+          <label class="ob-field"><span class="req">${t('seller_name')}</span><input id="ob-name" maxlength="120" required value="${esc(seller.name || '')}"></label>
+          <div class="ob-grid">
+            <label class="ob-field"><span class="req">${t('vat_no')}</span><input id="ob-vat" maxlength="20" inputmode="numeric" value="${esc(seller.vat || '')}"></label>
+            <label class="ob-field">${t('crn')}<input id="ob-crn" maxlength="20" inputmode="numeric" value="${esc(seller.crn || '')}"></label>
+          </div>
+          <div class="ob-grid">
+            <label class="ob-field">${t('phone')}<input id="ob-phone" maxlength="30" inputmode="tel" value="${esc(store.phone || '')}"></label>
+            <label class="ob-field">${t('city')}<input id="ob-city" maxlength="80" value="${esc(seller.city || '')}"></label>
+          </div>
+          <label class="ob-field"><span class="req">${t('address')}</span><input id="ob-address" maxlength="200" value="${esc(seller.address || '')}"></label>
+          <div class="ob-grid">
+            <label class="ob-field">${t('onboard_currency')}<select id="ob-currency">${currencies.map((c) => `<option value="${c}"${c === (store.currency || 'SAR') ? ' selected' : ''}>${c}</option>`).join('')}</select></label>
+            <label class="ob-field">${t('onboard_vat_rate')}<input id="ob-vat-rate" type="number" min="0" max="100" value="${Number(store.vat_rate ?? 15)}"></label>
+          </div>
+          <h2>${t('onboard_team')}</h2>
+          <p class="muted">${t('onboard_team_q')}</p>
+          <div class="row ob-team">
+            <button type="button" class="btn line grow" data-team="none" aria-pressed="${team !== 'yes'}">${t('onboard_team_no')}</button>
+            <button type="button" class="btn line grow" data-team="yes" aria-pressed="${team === 'yes'}">${t('onboard_team_yes')}</button>
+          </div>
+          <div id="ob-employees" ${team === 'yes' ? '' : 'hidden'}>
+            <div id="ob-list">${(state.obEmployees || []).map((_, i) => onboardingEmployee(i, roles)).join('') || onboardingEmployee(0, roles)}</div>
+            <button type="button" class="btn line sm" id="ob-add">${t('onboard_add')}</button>
+          </div>
+          <div class="err" id="ob-err" hidden></div>
+          <button class="btn brass ob-submit" id="ob-submit">${t('onboard_finish')}</button>
+        </form>
+        <div class="ob-foot">
+          <button type="button" class="ghost" id="ob-lang">${t('lang')}</button>
+          <button type="button" class="ghost" id="ob-logout">${t('logout')}</button>
+        </div>
+      </div>
+    </div>`;
+  const list = document.getElementById('ob-list');
+  const addEmployee = () => {
+    const div = document.createElement('div');
+    div.innerHTML = onboardingEmployee(Date.now(), roles);
+    list.appendChild(div.firstElementChild);
+    wireEmployee(list.lastElementChild);
+  };
+  const wireEmployee = (row) => {
+    if (!row) return;
+    row.querySelector('.ob-emp-role').addEventListener('change', (event) => {
+      const defaults = roles[event.target.value] || [];
+      row.querySelectorAll('.ob-perm input').forEach((box) => { box.checked = defaults.includes(box.value); });
+    });
+    row.querySelector('.ob-emp-del').addEventListener('click', () => {
+      if (list.children.length > 1) row.remove();
+      else toast(t('onboard_keep_one'), true);
+    });
+  };
+  list.querySelectorAll('.ob-emp').forEach(wireEmployee);
+  document.getElementById('ob-add').addEventListener('click', addEmployee);
+  document.getElementById('ob-lang').addEventListener('click', () => {
+    state.lang = state.lang === 'ar' ? 'en' : 'ar';
+    localStorage.setItem('pos_lang', state.lang);
+    renderOnboarding();
+  });
+  document.getElementById('ob-logout').addEventListener('click', async () => {
+    try { await api('POST', '/api/logout'); } catch { /* ignore */ }
+    localStorage.removeItem(csrfKey);
+    location.reload();
+  });
+  document.querySelectorAll('[data-team]').forEach((button) => button.addEventListener('click', () => {
+    state.obTeam = button.dataset.team;
+    const yes = state.obTeam === 'yes';
+    document.getElementById('ob-employees').hidden = !yes;
+    document.querySelectorAll('[data-team]').forEach((b) => b.setAttribute('aria-pressed', String((b.dataset.team === 'yes') === yes)));
+  }));
+  document.getElementById('ob-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const err = document.getElementById('ob-err');
+    err.hidden = true;
+    const name = document.getElementById('ob-name').value.trim();
+    if (!name) { err.textContent = t('onboard_required'); err.hidden = false; return; }
+    const submit = document.getElementById('ob-submit');
+    submit.disabled = true;
+    submit.textContent = t('onboard_saving');
+    const employees = document.getElementById('ob-employees').hidden ? [] : [...document.querySelectorAll('.ob-emp')].map((row) => ({
+      name: row.querySelector('.ob-emp-name').value.trim(),
+      role: row.querySelector('.ob-emp-role').value,
+      pin: row.querySelector('.ob-emp-pin').value.trim(),
+      permissions: [...row.querySelectorAll('.ob-perm input:checked')].map((box) => box.value),
+    })).filter((e) => e.name);
+    try {
+      await api('PUT', '/api/settings', {
+        seller: {
+          name, vat: document.getElementById('ob-vat').value.trim(),
+          crn: document.getElementById('ob-crn').value.trim(),
+          city: document.getElementById('ob-city').value.trim(),
+          address: document.getElementById('ob-address').value.trim(),
+        },
+        store: {
+          phone: document.getElementById('ob-phone').value.trim(),
+          currency: document.getElementById('ob-currency').value,
+          vat_rate: Number(document.getElementById('ob-vat-rate').value) || 0,
+        },
+      });
+      for (const employee of employees) await api('POST', '/api/employees', employee);
+      await api('POST', '/api/onboarding', {});
+      state.obTeam = null;
+      state.obEmployees = null;
+      state.needsOnboarding = false;
+      state.loaded = {}; state.dashboard = null; state.report = null;
+      await loadData();
+      state.dataReady = true;
+      render();
+      toast(t('onboard_done'));
+    } catch (e) {
+      err.textContent = e.message;
+      err.hidden = false;
+      submit.disabled = false;
+      submit.textContent = t('onboard_finish');
+    }
+  });
+}
+
+function render() {
+  document.documentElement.lang = state.lang;
+  document.documentElement.dir = state.lang === 'ar' ? 'rtl' : 'ltr';
+  if (!state.authed) { renderAuth(); return; }
+  if (state.needsOnboarding) { renderOnboarding(); return; }
+  if (!state.dataReady) { renderSkeleton(); return; }
+  const featureOf = {
+    dashboard: 'dashboard', reports: 'dashboard', pos: 'pos', inventory: 'inventory', products: 'inventory',
+    sales: 'sales', customers: 'sales', suppliers: 'sales', purchases: 'sales', expenses: 'sales', cash: 'sales',
+    employees: 'settings', branches: 'settings', settings: 'settings',
+  };
+  const allowed = (id) => !state.features || state.features.includes(featureOf[id]);
+  const groups = [
+    ['nav_sales_group', ['dashboard', 'pos', 'sales', 'customers']],
+    ['nav_stock_group', ['inventory', 'purchases', 'suppliers']],
+    ['nav_money_group', ['cash', 'expenses', 'reports']],
+    ['nav_admin_group', ['employees', 'branches', 'settings']],
+  ].map(([title, ids]) => [title, ids.filter((id) => allowed(id))]).filter(([, ids]) => ids.length);
+  const labels = {
+    dashboard: t('dashboard'), pos: t('pos'), sales: t('sales'), customers: t('customers'),
+    inventory: t('inventory'), purchases: t('purchases'), suppliers: t('suppliers'),
+    cash: t('cash_register'), expenses: t('expenses'), reports: t('reports'),
+    employees: t('employees'), branches: t('branches'), settings: t('settings'),
+  };
+  const visibleTabs = groups.flatMap(([, ids]) => ids);
+  if (!visibleTabs.includes(state.view)) state.view = visibleTabs[0] || 'none';
+  const nav = groups.map(([title, ids]) => `<div class="side-group">
+      <div class="side-title">${esc(t(title))}</div>
+      ${ids.map((id) => `<button data-view="${id}" aria-current="${state.view === id}">${esc(labels[id])}</button>`).join('')}
+    </div>`).join('');
+  const branchPicker = state.branches.length > 1 ? `<select id="branch-pick" class="branch-pick" aria-label="${t('branches')}">${
+    state.branches.filter((b) => b.active !== 0).map((b) => `<option value="${b.id}"${b.id === state.branchId ? ' selected' : ''}>${esc(b.name)}</option>`).join('')}</select>` : '';
+  $app.innerHTML = `
+    <div class="app-shell${state.sidebarHidden && state.view === 'pos' ? ' side-collapsed' : ''}">
+      <aside class="sidebar" id="sidebar">
+        <div class="side-brand"><img class="side-logo" src="/brand/social/sns-pos-primary-horizontal-trim.png" alt="SnS POS" width="140" height="87"></div>
+        <nav class="side-nav">${nav}</nav>
+        <div class="side-foot">
+          ${branchPicker}
+          <span class="who">${esc(state.user?.name || '')}</span>
+          <button class="ghost quick-launch" id="quick-btn">${t('quick_actions')} <kbd>Ctrl K</kbd></button>
+          <button class="ghost" id="lang-btn">${t('lang')}</button>
+          <button class="ghost" id="logout-btn">${t('logout')}</button>
+        </div>
+      </aside>
+      <div class="side-scrim" id="side-scrim"></div>
+      <div class="workspace">
+        <header class="mobile-bar">
+          <button class="ghost" id="side-toggle">${t('nav_menu')}</button>
+          <div class="brand"><img class="side-mark" src="/brand/app-icon.svg" alt="SnS POS" width="28" height="28"></div>
+          <span class="who">${esc(state.user?.name || '')}</span>
+        </header>
+        <main>${renderView()}</main>
+      </div>
+    </div>`;
+  document.getElementById('side-toggle')?.addEventListener('click', () => {
+    document.getElementById('sidebar')?.classList.add('open');
+    document.getElementById('side-scrim')?.classList.add('show');
+  });
+  document.getElementById('side-scrim')?.addEventListener('click', () => {
+    document.getElementById('sidebar')?.classList.remove('open');
+    document.getElementById('side-scrim')?.classList.remove('show');
+  });
+  $app.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', () => {
+    state.view = b.dataset.view;
+    if (state.view === 'pos') state.focusScan = true;
+    document.getElementById('sidebar')?.classList.remove('open');
+    document.getElementById('side-scrim')?.classList.remove('show');
+    render();
+  }));
+  const picker = document.getElementById('branch-pick');
+  if (picker) picker.addEventListener('change', async () => {
+    state.branchId = Number(picker.value);
+    state.loaded = {}; state.dashboard = null;
+    await loadData();
+    render();
+  });
+  document.getElementById('quick-btn')?.addEventListener('click', openQuickPalette);
+  document.getElementById('lang-btn').addEventListener('click', () => {
+    state.lang = state.lang === 'ar' ? 'en' : 'ar';
+    localStorage.setItem('pos_lang', state.lang);
+    render();
+  });
+  document.getElementById('logout-btn').addEventListener('click', async () => {
+    try { await api('POST', '/api/logout'); } catch { /* ignore */ }
+    state.authed = false; state.csrf = null; localStorage.removeItem(csrfKey);
+    location.reload();
+  });
+}
+function renderView() {
+  if (state.view === 'none')
+    return `<div class="card"><h2>${state.lang === 'ar' ? 'لا توجد أقسام مفعّلة' : 'No sections enabled'}</h2><p class="muted">${state.lang === 'ar' ? 'تواصل مع مالك المنصة لتفعيل الأقسام.' : 'Contact the platform owner to enable sections for this store.'}</p></div>`;
+  if (state.view === 'pos') return viewPos();
+  if (state.view === 'inventory' || state.view === 'products') return viewInventory();
+  if (state.view === 'sales') return viewSales();
+  if (state.view === 'reports') return viewReportsPro();
+  if (state.view === 'dashboard') return viewDashboard();
+  if (state.view === 'customers') return viewCustomers();
+  if (state.view === 'suppliers') return viewSuppliers();
+  if (state.view === 'purchases') return viewPurchases();
+  if (state.view === 'expenses') return viewExpenses();
+  if (state.view === 'cash') return viewCash();
+  if (state.view === 'employees') return viewEmployees();
+  if (state.view === 'branches') return viewBranches();
+  return viewSettings();
+}
+
+// ---------- auth ----------
+function renderAuth() {
+  const setup = state.needsSetup;
+  const mode = setup ? 'owner' : (state.authMode || 'owner');
+  $app.innerHTML = `
+    <div class="login-wrap"><div class="login-box">
+      <img class="login-logo" src="/brand/social/sns-pos-primary-horizontal-trim.png" alt="SnS POS" width="938" height="585">
+      <h1>${setup ? t('setup_title') : t('login_title')}</h1>
+      <p class="muted">${setup ? t('setup_sub') : t('login_sub')}</p>
+      ${setup ? '' : `<div class="row auth-tabs" style="margin-bottom:10px">
+        <button class="btn line sm grow" data-auth="owner" aria-current="${mode === 'owner'}">${t('role_owner')}</button>
+        <button class="btn line sm grow" data-auth="employee" aria-current="${mode === 'employee'}">${t('employees')}</button>
+      </div>`}
+      <div class="err" id="auth-err" hidden></div>
+      <form id="auth-form">
+        ${mode === 'employee' ? `<input type="text" id="auth-name" autocomplete="username" placeholder="${t('name')}" required>` : ''}
+        <input type="password" id="auth-pass" autocomplete="${mode === 'employee' ? 'off' : 'current-password'}"
+          inputmode="${mode === 'employee' ? 'numeric' : 'text'}" placeholder="${mode === 'employee' ? t('pin') : t('password')}" required>
+        <button class="btn brass" style="width:100%">${setup ? t('setup_title') : t('login_title')}</button>
+      </form>
+      ${contactCard()}
+    </div></div>`;
+  document.querySelectorAll('[data-auth]').forEach((b) => b.addEventListener('click', () => {
+    state.authMode = b.dataset.auth; renderAuth();
+  }));
+  document.getElementById('auth-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const password = document.getElementById('auth-pass').value;
+    const err = document.getElementById('auth-err');
+    try {
+      if (setup) await api('POST', '/api/setup', { password });
+      const body = mode === 'employee'
+        ? { employee: document.getElementById('auth-name').value.trim(), pin: password }
+        : { password };
+      const res = await api('POST', '/api/login', body);
+      state.csrf = res.csrf;
+      localStorage.setItem(csrfKey, res.csrf);
+      state.authed = true;
+      const session = await api('GET', '/api/state');
+      state.needsOnboarding = !!session.needsOnboarding;
+      state.user = session.user || state.user;
+      if (state.needsOnboarding) { await renderOnboarding(); return; }
+      await loadData();
+      state.dataReady = true;
+      render();
+    } catch (e) { err.textContent = e.message; err.hidden = false; }
+  });
+}
+
+// ---------- POS ----------
+function cartLineNet(l) {
+  return Math.round((Number(l.price) || 0) * (100 - (Number(l.discount) || 0)) / 100) * (Number(l.qty) || 0);
+}
+function cartSummary(cart, cartDiscount = 0, vatOn = true) {
+  const gross = cart.reduce((sum, l) => sum + cartLineNet(l), 0);
+  const discount = Math.max(0, Math.min(Number(cartDiscount) || 0, gross));
+  const total = Math.max(0, gross - discount);
+  const taxable = cart.reduce((sum, l) => sum + (vatOn && Number(l.tax ?? 15) > 0 ? cartLineNet(l) : 0), 0);
+  const taxableAfter = gross > 0 ? taxable - Math.round((discount * taxable) / gross) : 0;
+  const vat = Math.round((taxableAfter * 15) / 115);
+  return { gross, discount, total, vat, net: total - vat };
+}
+
+function viewPos() {
+  const vatOn = state.settings.store?.vat_enabled !== false;
+  const cats = [...new Set(state.products.filter((p) => p.active).map((p) => p.category).filter(Boolean))];
+  const query = state.query.trim().toLowerCase();
+  let visible = state.products.filter((p) => p.active
+    && (!state.category || p.category === state.category)
+    && (!query || `${p.name_ar} ${p.name_en} ${p.barcode || ''} ${p.sku || ''}`.toLowerCase().includes(query))
+    && (!state.posStock || state.posStock === 'all'
+      || (state.posStock === 'out' ? p.stock <= 0 : state.posStock === 'low' ? p.stock > 0 && p.stock <= p.low_stock : p.stock > 0)));
+  if (state.posSort === 'price') visible = visible.slice().sort((a, b) => a.price - b.price);
+  else if (state.posSort === 'stock') visible = visible.slice().sort((a, b) => b.stock - a.stock);
+  else if (state.posSort === 'name') visible = visible.slice().sort((a, b) =>
+    (state.lang === 'ar' ? a.name_ar : a.name_en || a.name_ar).localeCompare(state.lang === 'ar' ? b.name_ar : b.name_en || b.name_ar));
+  const count = (c) => state.products.filter((p) => p.active && (!c || p.category === c)).length;
+  const chips = [`<button data-cat="" aria-current="${!state.category}">${t('all')} <i>${count('')}</i></button>`]
+    .concat(cats.map((c) => `<button data-cat="${esc(c)}" aria-current="${state.category === c}">${esc(c)} <i>${count(c)}</i></button>`)).join('');
+  const card = (p) => {
+    const out = p.stock <= 0;
+    const low = !out && p.stock <= p.low_stock;
+    const noPrice = !p.price;
+    const stopped = !!p.stop_sale;
+    const off = out || noPrice || stopped;
+    const inCart = state.cart.find((l) => l.id === p.id);
+    const name = state.lang === 'ar' ? p.name_ar : p.name_en || p.name_ar;
+    return `<button class="product${off ? ' is-out' : ''}${inCart ? ' in-cart' : ''}${state.posView === 'list' ? ' product-row' : ''}" data-add="${p.id}" ${off ? 'disabled' : ''}>
+      <span class="p-body"><span class="p-name" lang="${state.lang}">${esc(name)}</span>
+        <span class="p-sub" dir="auto">${esc(p.barcode || p.sku || (state.lang === 'ar' ? p.name_en : p.name_ar) || '')}</span></span>
+      <span class="p-price"><span>${noPrice ? t('set_price') : money(p.price)}</span>
+        <span class="badge${out ? ' out' : low ? ' low' : ''}">${inCart ? '× ' + inCart.qty : stopped ? t('stop_sale') : out ? t('out') : low ? t('low') : p.stock}</span></span>
+    </button>`;
+  };
+  const limit = Math.max(80, Number(state.posLimit) || 80);
+  const shown = visible.slice(0, limit);
+  const groups = [...new Set(shown.map((p) => p.category || ''))];
+  const more = visible.length > shown.length
+    ? `<div class="pos-load-more"><span>${t('pos_showing')} ${shown.length} / ${visible.length}</span><button class="btn line" id="pos-load-more">${t('pos_load_more')}</button></div>` : '';
+  const grid = visible.length ? groups.map((g) => `<section class="cat-block">
+      ${g ? `<h3 class="cat-title">${esc(g)}</h3>` : ''}
+      <div class="product-grid${state.posView === 'list' ? ' product-list' : ''}">${shown.filter((p) => (p.category || '') === g).map(card).join('')}</div>
+    </section>`).join('') + more : `<div class="pos-empty-grid"><p class="muted">${t('no_results')}</p></div>`;
+
+  const summary = cartSummary(state.cart, state.cartDiscount || 0, vatOn);
+  const tendered = toHalalas(state.cartPaid || '');
+  const change = tendered > summary.total ? tendered - summary.total : 0;
+  const payment = state.cartPayment || 'cash';
+  const itemCount = state.cart.reduce((sum, l) => sum + (Number(l.qty) || 0), 0);
+  const productFor = (l) => state.products.find((p) => p.id === l.id) || {};
+  const allSelected = state.cart.length > 0 && state.cart.every((l) => state.posSel.includes(l.id));
+  const canDiscount = can('sales.discount');
+
+  const line = (l, i) => {
+    const p = productFor(l);
+    const net = cartLineNet(l);
+    const before = (Number(l.price) || 0) * (Number(l.qty) || 0);
+    const discAmt = Math.max(0, before - net);
+    const taxPct = vatOn && Number(l.tax ?? 15) > 0 ? 15 : 0;
+    const vatAmt = taxPct ? Math.round((net * 15) / 115) : 0;
+    const name = state.lang === 'ar' ? l.name_ar : l.name_en || l.name_ar;
+    const barcode = l.barcode || p.barcode || '';
+    const unit = l.unit || p.unit || '';
+    const selected = state.posSel.includes(l.id);
+    return `<tr data-row="${i}" class="${selected ? 'is-selected' : ''}${state.posActive === i ? ' is-active' : ''}" tabindex="0">
+      <td class="inv-check"><input type="checkbox" data-sel="${l.id}" ${selected ? 'checked' : ''} aria-label="${esc(name)}"></td>
+      <td class="inv-prod-cell">
+        <div class="inv-prod">
+          <div><b title="${esc(name)}">${esc(name)}</b><div class="inv-prod-sub"><small dir="ltr">${esc(barcode || '—')}</small><span>${esc(unit || '')}</span></div></div>
+        </div>
+        <button class="inv-note ${l.note ? 'has-note' : ''}" data-note="${i}" title="${esc(l.note || t('pos_add_note'))}" aria-label="${esc(l.note || t('pos_add_note'))}">${l.note ? esc(l.note) : '+'}</button>
+      </td>
+      <td class="inv-pd-cell">
+        <label class="inv-pd"><small>${t('price')}</small><input class="inv-input inv-price" data-price="${i}" aria-label="${t('price')}" placeholder="0.00" type="number" min="0" step="0.01" value="${money(l.price)}" ${canDiscount ? '' : 'readonly title="' + esc(t('pos_permission_price')) + '"'}></label>
+        <label class="inv-pd"><small>${t('pos_col_disc')}</small><input class="inv-input inv-disc" data-disc="${i}" aria-label="${t('pos_col_disc')}" placeholder="%" type="number" min="0" max="100" step="1" value="${Number(l.discount) || ''}" ${canDiscount ? '' : 'readonly title="' + esc(t('pos_permission_discount')) + '"'}></label>
+      </td>
+      <td><div class="qty-edit"><button data-dec="${i}" aria-label="${t('minus')}">−</button><input data-qty="${i}" type="number" min="1" max="999" value="${l.qty}"><button data-inc="${i}" aria-label="${t('add')}">+</button></div></td>
+      <td class="inv-stack inv-total"><b>${money(net)}</b><small>${t('pos_col_net')} ${money(net - vatAmt)}</small></td>
+      <td class="inv-actions"><button class="row-remove" data-rm="${i}" aria-label="${t('remove')}">×</button></td>
+    </tr>`;  };
+
+  const mobileCard = (l, i) => {
+    const net = cartLineNet(l);
+    const name = state.lang === 'ar' ? l.name_ar : l.name_en || l.name_ar;
+    const p = productFor(l);
+    const taxPct = vatOn && Number(l.tax ?? 15) > 0 ? 15 : 0;
+    return `<div class="inv-card" data-row="${i}">
+      <div class="inv-card-top">
+        <input type="checkbox" data-sel="${l.id}" ${state.posSel.includes(l.id) ? 'checked' : ''} aria-label="${esc(name)}">
+        <div class="inv-card-name"><b>${esc(name)}</b><small dir="ltr">${esc(l.barcode || p.barcode || '')}</small></div>
+        <b class="inv-card-total">${money(net)}</b>
+      </div>
+      <div class="inv-card-mid">
+        <div class="qty-edit"><button data-dec="${i}">−</button><input data-qty="${i}" type="number" min="1" max="999" value="${l.qty}"><button data-inc="${i}">+</button></div>
+        <label class="mini-field"><span>${t('price')}</span><input class="inv-input" data-price="${i}" type="number" min="0" step="0.01" value="${money(l.price)}" ${canDiscount ? '' : 'readonly'}></label>
+        <label class="mini-field"><span>${t('pos_col_disc')}</span><input class="inv-input" data-disc="${i}" type="number" min="0" max="100" value="${Number(l.discount) || ''}" ${canDiscount ? '' : 'readonly'}></label>
+        <span class="inv-pct">${taxPct}%</span>
+      </div>
+      <div class="inv-card-bottom"><button class="note-btn ${l.note ? 'has-note' : ''}" data-note="${i}">${l.note ? esc(l.note) : t('pos_add_note')}</button><button class="row-remove" data-rm="${i}">×</button></div>
+    </div>`;
+  };
+
+  const lines = state.cart.map(line).join('');
+  const cards = state.cart.map(mobileCard).join('');
+  const customerOpts = [`<option value="">${t('walkin')}</option>`]
+    .concat((state.customers || []).map((c) => `<option value="${c.id}"${Number(state.cartCustomer) === c.id ? ' selected' : ''}>${esc(c.name)}</option>`)).join('');
+  const quickProducts = visible.slice(0, 80).map((p) => `<option value="${p.id}">${esc(state.lang === 'ar' ? p.name_ar : p.name_en || p.name_ar)} · ${money(p.price)}</option>`).join('');
+  const reg = state.cash?.session;
+  const today = todayStr().split('-').reverse().join('/');
+
+  return `
+  <div class="pos-screen">
+    <div class="pos-top">
+      <div class="pos-top-id">
+        <div class="pos-title-row">
+          <div><span class="eyebrow">${t('pos')}</span><h1>${t('pos_new_invoice')}</h1></div>
+          <div class="pos-title-actions">
+            <button class="btn line sm pos-side-toggle" id="pos-side-toggle" aria-pressed="${state.sidebarHidden ? 'true' : 'false'}" title="Ctrl+B">${t(state.sidebarHidden ? 'pos_show_menu' : 'pos_hide_menu')}</button>
+            <span class="pos-type">${t('pos_simplified_invoice')}</span>
+          </div>
+        </div>
+        <div class="pos-meta-strip">
+          <span>${t('number')}: <b>${t('pos_auto_number')}</b></span>
+          <span>${t('date')}: <b dir="ltr">${today}</b></span>
+          <span>${t('pos_items')}: <b>${itemCount}</b></span>
+          <button class="reg-chip ${reg ? 'is-open' : 'is-closed'}" id="pos-register" title="F1">${reg ? t('pos_register_open') : t('pos_register_closed')}</button>
+        </div>
+      </div>
+      <div class="pos-scan-wrap">
+        <label class="pos-scan-box"><span>${t('barcode')}</span><input id="scan-input" class="pos-scan" placeholder="${t('pos_scan')}" autocomplete="off" dir="ltr" aria-label="${t('barcode')}"></label>
+        <label class="pos-search-box"><span>${t('search')}</span><input id="pos-search" placeholder="${t('pos_product_search')}" value="${esc(state.query)}" autocomplete="off"></label>
+        <label class="pos-quick-box"><span>${t('pos_quick_add')}</span><select id="pos-quickpick"><option value="">${t('select_product')}</option>${quickProducts}</select></label>
+      </div>
+      <div class="pos-payable">
+        <span>${t('pos_payable')}</span>
+        <strong>${sar(summary.total)}</strong>
+        <div class="pos-payable-sub"><span>${t('subtotal')} ${money(summary.gross)}</span>${summary.discount ? `<span>${t('discount_l')} -${money(summary.discount)}</span>` : ''}<span>${t('vat')} ${money(summary.vat)}</span></div>
+      </div>
+    </div>
+
+    <div class="pos-workspace">
+      <section class="pos-catalog-panel">
+        <div class="pos-catalog-head">
+          <div class="row" style="gap:6px">
+            <button class="seg-btn" data-pos-view="grid" aria-current="${state.posView !== 'list'}">${t('pos_grid')}</button>
+            <button class="seg-btn" data-pos-view="list" aria-current="${state.posView === 'list'}">${t('pos_list')}</button>
+          </div>
+          <div class="row" style="gap:6px">
+            <button class="btn line sm" id="pos-filter-btn" aria-expanded="${state.posFiltersOpen ? 'true' : 'false'}">${t('pos_filters')}</button>
+          </div>
+        </div>
+        ${state.posFiltersOpen ? `<div class="pos-filters">
+          <label class="field"><span>${t('pos_stock_filter')}</span><select id="pos-stock">
+            <option value="all"${!state.posStock || state.posStock === 'all' ? ' selected' : ''}>${t('pos_all_stock')}</option>
+            <option value="in"${state.posStock === 'in' ? ' selected' : ''}>${t('pos_in_stock')}</option>
+            <option value="low"${state.posStock === 'low' ? ' selected' : ''}>${t('pos_low_stock')}</option>
+            <option value="out"${state.posStock === 'out' ? ' selected' : ''}>${t('pos_out_stock')}</option>
+          </select></label>
+          <label class="field"><span>${t('pos_sort_by')}</span><select id="pos-sort">
+            <option value="name"${!state.posSort || state.posSort === 'name' ? ' selected' : ''}>${t('pos_sort_name')}</option>
+            <option value="price"${state.posSort === 'price' ? ' selected' : ''}>${t('pos_sort_price')}</option>
+            <option value="stock"${state.posSort === 'stock' ? ' selected' : ''}>${t('pos_sort_stock')}</option>
+          </select></label>
+          <button class="btn line sm" id="pos-filter-reset">${t('clear_filters')}</button>
+        </div>` : ''}
+        <div class="chips pos-chips">${chips}</div>
+        <div class="pos-catalog-scroll" data-keep-scroll="catalog">${grid}</div>
+      </section>
+
+      <section class="pos-invoice-panel">
+        <div class="inv-head">
+          <div><h2>${t('cart')}</h2><span class="muted">${itemCount} ${t('pos_items')}</span></div>
+          <div class="inv-head-fields">
+            <label class="inline-field"><span>${t('customer')}</span>
+              <div class="row" style="gap:4px"><select id="cart-customer">${customerOpts}</select>
+                <button class="btn line sm" id="pos-customer-pick" title="F7">⌄</button>
+                <button class="btn line sm" id="cust-quick" title="${t('quick_add')}">+</button></div>
+            </label>
+            <label class="inline-field"><span>${t('payment')}</span>
+              <select id="cart-payment">${['cash', 'card', 'mada', 'transfer', 'credit', 'split'].map((p) => `<option value="${p}"${payment === p ? ' selected' : ''}>${payName(p)}</option>`).join('')}</select>
+            </label>
+          </div>
+        </div>
+
+        ${state.posSel.length ? `<div class="pos-selbar"><span><b>${state.posSel.length}</b> ${t('pos_selected')}</span>
+          <button class="btn line sm" id="pos-multi">${t('pos_multi_edit')}</button>
+          <button class="btn line sm danger-text" id="pos-remove-sel">${t('pos_remove_selected')}</button></div>` : ''}
+
+        <div class="inv-table-wrap">
+          ${state.cart.length ? `<div class="inv-scroll" data-keep-scroll="invoice">
+            <table class="inv-table">
+              <colgroup><col class="c-check"><col><col class="c-price-disc"><col class="c-qty"><col class="c-total"><col class="c-act"></colgroup>
+              <thead><tr>
+                <th class="inv-check"><input type="checkbox" id="pos-sel-all" ${allSelected ? 'checked' : ''} aria-label="${t('pos_select_all')}"></th>
+                <th>${t('pos_col_product')}</th><th>${t('pos_price_discount')}</th>
+                <th>${t('qty')}</th><th>${t('pos_col_total')}</th>
+                <th></th>
+              </tr></thead>
+              <tbody>${lines}</tbody>
+            </table>
+          </div>
+          <div class="inv-cards">${cards}</div>` : `<div class="inv-empty inv-empty-main"><b>${t('pos_empty')}</b><small>${t('barcode_input')}</small></div>`}
+        </div>
+
+        <details class="pos-details" id="pos-details" ${state.posDetailsOpen ? 'open' : ''}>
+          <summary>${t('pos_more')}</summary>
+          <div class="pos-detail-grid">
+            <label class="field"><span>${t('pos_invoice_discount')}</span><input type="number" min="0" step="0.5" id="cart-discount" value="${state.cartDiscount ? money(state.cartDiscount) : ''}" ${canDiscount ? '' : 'readonly title="' + esc(t('pos_permission_discount')) + '"'}></label>
+            <label class="field"><span>${t('cashier')}</span><input id="cart-cashier" value="${esc(state.cashier || state.user?.name || '')}"></label>
+            <label class="field pos-note-field"><span>${t('pos_invoice_note')}</span><input id="cart-note" value="${esc(state.cartNote || '')}" placeholder="${t('pos_note')}"></label>
+          </div>
+          ${canDiscount ? `<div class="quick-discounts"><span>${t('quick_discount')}</span>
+            ${[5, 10, 15].map((pct) => `<button type="button" class="btn line sm" data-discount-pct="${pct}">${pct}%</button>`).join('')}
+            <button type="button" class="btn line sm" data-discount-pct="0">${t('clear')}</button></div>` : ''}
+        </details>
+
+        <div class="pos-summary">
+          <div class="pos-sum-grid">
+            <div class="pos-sum-cell"><span>${t('subtotal')}</span><b>${money(summary.gross)}</b></div>
+            <div class="pos-sum-cell"><span>${t('discount_l')}</span><b>${summary.discount ? '-' + money(summary.discount) : money(0)}</b></div>
+            <div class="pos-sum-cell"><span>${t('vat')}</span><b>${money(summary.vat)}</b></div>
+          </div>
+          <div class="pos-sum-bottom">
+            <div class="pos-sum-total"><span>${t('total')}</span><b>${sar(summary.total)}</b></div>
+            ${payment === 'cash' ? `<div class="pos-paid-row"><label class="field grow"><span>${t('paid')}</span><input type="number" min="0" step="0.5" id="cart-paid" value="${esc(state.cartPaid || '')}" placeholder="${money(summary.total)}"></label>
+              <div class="pos-change"><span>${t('change')}</span><b>${sar(change)}</b></div></div>` : ''}
+          </div>
+        </div>
+
+        <div class="pos-actions">
+          <button class="btn pos-checkout" id="checkout" ${state.cart.length ? '' : 'disabled'}><span>${t('checkout')}</span><kbd>Ctrl+Enter</kbd></button>
+          <div class="pos-primary-actions">
+            <button class="action-btn" id="cart-hold" ${state.cart.length ? '' : 'disabled'}><span>${t('hold')}</span></button>
+            <button class="action-btn" id="cart-resume"><span>${t('pos_pending')}</span><kbd>F4</kbd></button>
+            <button class="action-btn" id="pos-print" ${state.cart.length || state.lastSale ? '' : 'disabled'}><span>${state.cart.length ? t('pos_f2_charge') : t('pos_f2_print')}</span><kbd>F2</kbd></button>
+          </div>
+          <details class="pos-more-actions">
+            <summary>${t('pos_more_options')}</summary>
+            <div class="pos-secondary">
+              <button class="action-btn" id="pos-customer"><span>${t('customer')}</span><kbd>F7</kbd></button>
+              <button class="action-btn" id="cart-hold-new" ${state.cart.length ? '' : 'disabled'}><span>${t('pos_hold_new')}</span><kbd>F3</kbd></button>
+              <button class="action-btn" id="pos-prev"><span>${t('pos_previous')}</span><kbd>F11</kbd></button>
+              <button class="action-btn" id="pos-cash"><span>${t('pos_cash_fund')}</span><kbd>F1</kbd></button>
+              <button class="action-btn" id="pos-help"><span>${t('pos_shortcuts')}</span><kbd>?</kbd></button>
+              <button class="action-btn danger-text" id="clear-cart" ${state.cart.length ? '' : 'disabled'}><span>${t('clear')}</span></button>
+            </div>
+          </details>
+        </div>
+      </section>
+    </div>
+  </div>`;
+}
+
+function togglePosSidebar() {
+  state.sidebarHidden = !state.sidebarHidden;
+  localStorage.setItem('pos_sidebar_hidden', state.sidebarHidden ? '1' : '0');
+  document.querySelector('.app-shell')?.classList.toggle('side-collapsed', state.sidebarHidden);
+  const btn = document.getElementById('pos-side-toggle');
+  if (btn) {
+    btn.textContent = t(state.sidebarHidden ? 'pos_show_menu' : 'pos_hide_menu');
+    btn.setAttribute('aria-pressed', state.sidebarHidden ? 'true' : 'false');
+  }
+}
+function wirePos() {
+  if (!state.loaded.posCash && can('reports.view')) {
+    state.loaded.posCash = true;
+    loadCash().then(() => refreshPos()).catch(() => {});
+  }
+  const addToCart = (p, focusScan = false) => {
+    if (!p) return;
+    const line = state.cart.find((l) => l.id === p.id);
+    if (line) line.qty = Math.min(line.qty + 1, 999);
+    else state.cart.push({
+      id: p.id, name_ar: p.name_ar, name_en: p.name_en, price: p.price, qty: 1,
+      discount: Number(p.discount) || 0, tax: Number(p.tax ?? 15), barcode: p.barcode || '',
+      sku: p.sku || '', unit: p.unit || '', image: p.image || '', note: '', priceCustom: false,
+    });
+    if (focusScan) state.focusScan = true;
+  };
+  const playBeep = (ok = true) => {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      state.audioCtx = state.audioCtx || new Ctx();
+      const ctx = state.audioCtx;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'square';
+      osc.frequency.value = ok ? 1180 : 260;
+      gain.gain.value = 0.05;
+      osc.connect(gain); gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + (ok ? 0.07 : 0.2));
+    } catch { /* audio is optional */ }
+  };
+  const scanInput = document.getElementById('scan-input');
+  if (scanInput) {
+    if (state.focusScan) { scanInput.focus(); state.focusScan = false; }
+    let scanTimer = 0;
+    const scanProduct = (raw, quiet = false) => {
+      const code = String(raw || '').trim().toLowerCase();
+      if (!code) return false;
+      const product = state.products.find((x) => x.active && !x.stop_sale
+        && ((x.barcode && String(x.barcode).toLowerCase() === code) || (x.sku && String(x.sku).toLowerCase() === code)));
+      if (!product) {
+        if (!quiet) { playBeep(false); toast(t('barcode_not_found'), true); scanInput.focus(); }
+        return false;
+      }
+      scanInput.value = '';
+      addToCart(product, true);
+      playBeep(true);
+      refreshPos();
+      return true;
+    };
+    // A barcode scanner sends the whole code in a fast burst. Once the input
+    // settles, add the matched product without waiting for Enter or a click.
+    scanInput.addEventListener('input', () => {
+      clearTimeout(scanTimer);
+      const value = scanInput.value.trim();
+      if (value.length < 2) return;
+      scanTimer = setTimeout(() => scanProduct(value, true), 80);
+    });
+    scanInput.addEventListener('keydown', (event) => {
+      if (event.key === 'ArrowDown') {
+        const first = document.querySelector('[data-add]:not(:disabled)');
+        if (first) { event.preventDefault(); first.focus(); }
+        return;
+      }
+      if (event.key !== 'Enter') return;
+      event.preventDefault();
+      clearTimeout(scanTimer);
+      scanProduct(scanInput.value);
+    });
+  }
+  const search = document.getElementById('pos-search');
+  if (search) {
+    search.addEventListener('input', () => { state.query = search.value; state.posLimit = 80; refreshPos(); });
+    search.addEventListener('keydown', (event) => {
+      if (event.key === 'ArrowDown') {
+        const first = document.querySelector('[data-add]:not(:disabled)');
+        if (first) { event.preventDefault(); first.focus(); }
+        return;
+      }
+      if (event.key !== 'Enter') return;
+      const code = search.value.trim().toLowerCase();
+      if (!code) return;
+      const p = state.products.find((x) => x.active && x.barcode && String(x.barcode).toLowerCase() === code);
+      if (!p) return;
+      event.preventDefault();
+      addToCart(p);
+      state.query = '';
+      refreshPos();
+    });
+  }
+  document.getElementById('pos-quickpick')?.addEventListener('change', (event) => {
+    const p = state.products.find((x) => x.id === Number(event.target.value));
+    if (p) { addToCart(p); event.target.value = ''; refreshPos(); }
+  });
+  document.querySelectorAll('[data-pos-view]').forEach((b) => b.addEventListener('click', () => {
+    state.posView = b.dataset.posView;
+    localStorage.setItem('pos_catalog_view', state.posView);
+    refreshPos();
+  }));
+  document.getElementById('pos-filter-btn')?.addEventListener('click', () => {
+    state.posFiltersOpen = !state.posFiltersOpen; refreshPos();
+  });
+  document.getElementById('pos-side-toggle')?.addEventListener('click', togglePosSidebar);
+  document.getElementById('pos-stock')?.addEventListener('change', (e) => { state.posStock = e.target.value; state.posLimit = 80; refreshPos(); });
+  document.getElementById('pos-sort')?.addEventListener('change', (e) => { state.posSort = e.target.value; state.posLimit = 80; refreshPos(); });
+  document.getElementById('pos-filter-reset')?.addEventListener('click', () => {
+    state.posStock = 'all'; state.posSort = 'name'; state.category = ''; state.query = ''; state.posLimit = 80; refreshPos();
+  });
+  $app.querySelectorAll('[data-cat]').forEach((b) => b.addEventListener('click', () => { state.category = b.dataset.cat; state.posLimit = 80; refreshPos(); }));
+  document.getElementById('pos-load-more')?.addEventListener('click', () => {
+    state.posLimit = (Number(state.posLimit) || 80) + 80; refreshPos();
+  });
+  $app.querySelectorAll('[data-add]').forEach((b) => {
+    b.addEventListener('click', () => { addToCart(state.products.find((x) => x.id === Number(b.dataset.add))); refreshPos(); });
+    b.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      const cards = [...document.querySelectorAll('[data-add]:not(:disabled)')];
+      const at = cards.indexOf(b);
+      const next = e.key === 'ArrowDown' ? cards[at + 1] : cards[at - 1];
+      if (next) { e.preventDefault(); next.focus(); }
+    });
+  });
+  document.querySelectorAll('[data-sel]').forEach((box) => box.addEventListener('change', () => {
+    const id = Number(box.dataset.sel);
+    state.posSel = box.checked ? [...new Set([...state.posSel, id])] : state.posSel.filter((x) => x !== id);
+    state.posActive = state.cart.findIndex((l) => l.id === id);
+    refreshPos();
+  }));
+  document.getElementById('pos-sel-all')?.addEventListener('change', (e) => {
+    state.posSel = e.target.checked ? state.cart.map((l) => l.id) : [];
+    refreshPos();
+  });
+  document.querySelectorAll('[data-row]').forEach((row) => {
+    row.addEventListener('click', (e) => {
+      if (e.target.closest('input,button,select,textarea,a')) return;
+      state.posActive = Number(row.dataset.row); refreshPos();
+    });
+    row.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      const rows = [...document.querySelectorAll('[data-row]')];
+      const at = rows.indexOf(row);
+      const next = e.key === 'ArrowDown' ? rows[at + 1] : rows[at - 1];
+      if (next) { e.preventDefault(); state.posActive = Number(next.dataset.row); next.focus(); }
+    });
+  });
+  document.querySelectorAll('[data-inc]').forEach((b) => b.addEventListener('click', () => {
+    const l = state.cart[Number(b.dataset.inc)]; if (!l) return;
+    l.qty = Math.min(999, l.qty + 1); state.posActive = Number(b.dataset.inc); refreshPos();
+  }));
+  document.querySelectorAll('[data-dec]').forEach((b) => b.addEventListener('click', () => {
+    const i = Number(b.dataset.dec); const l = state.cart[i]; if (!l) return;
+    if (l.qty <= 1) { state.cart.splice(i, 1); state.posSel = state.posSel.filter((id) => id !== l.id); }
+    else l.qty -= 1;
+    state.posActive = Math.min(i, state.cart.length - 1); refreshPos();
+  }));
+  document.querySelectorAll('[data-qty]').forEach((input) => input.addEventListener('change', () => {
+    const i = Number(input.dataset.qty); const l = state.cart[i]; if (!l) return;
+    const qty = Math.max(1, Math.min(999, Number(input.value) || 1));
+    l.qty = qty; refreshPos();
+  }));
+  document.querySelectorAll('[data-price]').forEach((input) => input.addEventListener('change', () => {
+    if (!can('sales.discount')) { toast(t('pos_permission_price'), true); refreshPos(); return; }
+    const i = Number(input.dataset.price); const l = state.cart[i]; if (!l) return;
+    l.price = toHalalas(input.value); l.priceCustom = true; refreshPos();
+  }));
+  document.querySelectorAll('[data-disc]').forEach((input) => input.addEventListener('change', () => {
+    if (!can('sales.discount')) { toast(t('pos_permission_discount'), true); refreshPos(); return; }
+    const i = Number(input.dataset.disc); const l = state.cart[i]; if (!l) return;
+    l.discount = Math.max(0, Math.min(100, Number(input.value) || 0)); refreshPos();
+  }));
+  document.querySelectorAll('[data-note]').forEach((b) => b.addEventListener('click', () => lineNoteForm(Number(b.dataset.note))));
+  document.querySelectorAll('[data-rm]').forEach((b) => b.addEventListener('click', () => {
+    const i = Number(b.dataset.rm);
+    if (!confirm(t('pos_remove_confirm'))) return;
+    const removed = state.cart.splice(i, 1)[0];
+    if (removed) state.posSel = state.posSel.filter((id) => id !== removed.id);
+    state.posActive = -1; refreshPos();
+  }));
+  const discount = document.getElementById('cart-discount');
+  if (discount) discount.addEventListener('change', () => {
+    if (!can('sales.discount')) { toast(t('pos_permission_discount'), true); refreshPos(); return; }
+    state.cartDiscount = toHalalas(discount.value); refreshPos();
+  });
+  document.querySelectorAll('[data-discount-pct]').forEach((b) => b.addEventListener('click', () => {
+    if (!can('sales.discount')) { toast(t('pos_permission_discount'), true); return; }
+    const gross = cartSummary(state.cart, 0, state.settings.store?.vat_enabled !== false).gross;
+    state.cartDiscount = Math.round((gross * Number(b.dataset.discountPct)) / 100);
+    refreshPos();
+  }));
+  const cashier = document.getElementById('cart-cashier');
+  if (cashier) cashier.addEventListener('input', () => { state.cashier = cashier.value; });
+  const note = document.getElementById('cart-note');
+  if (note) note.addEventListener('input', () => { state.cartNote = note.value; });
+  const paidBox = document.getElementById('cart-paid');
+  if (paidBox) paidBox.addEventListener('change', () => { state.cartPaid = paidBox.value; refreshPos(); });
+  const paySelect = document.getElementById('cart-payment');
+  if (paySelect) paySelect.addEventListener('change', () => {
+    state.cartPayment = paySelect.value;
+    if (state.cartPayment !== 'cash') state.cartPaid = '';
+    refreshPos();
+  });
+  document.getElementById('cart-customer')?.addEventListener('change', (e) => {
+    state.cartCustomer = Number(e.target.value) || null; refreshPos();
+  });
+  document.getElementById('pos-customer')?.addEventListener('click', customerPicker);
+  document.getElementById('pos-customer-pick')?.addEventListener('click', customerPicker);
+  document.getElementById('cust-quick')?.addEventListener('click', () => customerForm((created) => {
+    state.cartCustomer = created.id; refreshPos();
+  }));
+  document.getElementById('cart-hold')?.addEventListener('click', () => holdCart());
+  document.getElementById('cart-hold-new')?.addEventListener('click', holdAndNew);
+  document.getElementById('cart-resume')?.addEventListener('click', pendingInvoicesModal);
+  document.getElementById('pos-print')?.addEventListener('click', f2Action);
+  document.getElementById('pos-prev')?.addEventListener('click', previousInvoicesModal);
+  document.getElementById('pos-cash')?.addEventListener('click', openCashPanel);
+  document.getElementById('pos-register')?.addEventListener('click', openCashPanel);
+  document.getElementById('pos-help')?.addEventListener('click', shortcutsModal);
+  document.getElementById('pos-multi')?.addEventListener('click', multiEditForm);
+  document.getElementById('pos-remove-sel')?.addEventListener('click', () => {
+    if (!state.posSel.length) return;
+    if (!confirm(t('pos_remove_selected') + '؟')) return;
+    state.cart = state.cart.filter((l) => !state.posSel.includes(l.id));
+    state.posSel = []; state.posActive = -1; refreshPos();
+  });
+  document.getElementById('clear-cart')?.addEventListener('click', () => {
+    if (state.cart.length && !confirm(t('pos_clear_confirm'))) return;
+    state.cart = []; state.cartDiscount = 0; state.cartCustomer = null; state.cartPaid = '';
+    state.cartNote = ''; state.cartPayment = 'cash'; state.posSel = []; state.posActive = -1; refreshPos();
+  });
+  document.getElementById('checkout')?.addEventListener('click', checkout);
+  const details = document.getElementById('pos-details');
+  if (details) details.addEventListener('toggle', () => { state.posDetailsOpen = details.open; });
+}
+
+function refreshPos() {
+  if (state.view !== 'pos') { render(); return; }
+  const main = document.querySelector('.workspace main');
+  if (!main) { render(); return; }
+  const active = document.activeElement;
+  const focusId = active?.id || '';
+  const start = typeof active?.selectionStart === 'number' ? active.selectionStart : null;
+  const end = typeof active?.selectionEnd === 'number' ? active.selectionEnd : null;
+  const scrolls = [...document.querySelectorAll('[data-keep-scroll]')].map((el) => [el.dataset.keepScroll, el.scrollTop]);
+  main.innerHTML = viewPos();
+  wirePos();
+  if (focusId) {
+    const el = document.getElementById(focusId);
+    if (el) {
+      el.focus();
+      try { if (start !== null && el.setSelectionRange) el.setSelectionRange(start, end); } catch { /* not a text input */ }
+    }
+  }
+  for (const [key, top] of scrolls) {
+    const el = document.querySelector(`[data-keep-scroll="${key}"]`);
+    if (el) el.scrollTop = top;
+  }
+}
+
+function lineNoteForm(i) {
+  const l = state.cart[i]; if (!l) return;
+  openModal(`<h2>${t('pos_note')}</h2>
+    <label class="field"><span>${t('pos_col_note')}</span><input id="ln-note" maxlength="200" value="${esc(l.note || '')}" placeholder="${t('pos_add_note')}"></label>
+    <div class="row" style="margin-top:14px"><button class="btn grow" id="ln-save">${t('save')}</button><button class="btn line" id="ln-cancel">${t('cancel')}</button></div>`);
+  document.getElementById('ln-cancel').addEventListener('click', closeModal);
+  document.getElementById('ln-save').addEventListener('click', () => {
+    l.note = document.getElementById('ln-note').value.trim().slice(0, 200);
+    closeModal(); refreshPos();
+  });
+  setTimeout(() => document.getElementById('ln-note')?.focus(), 30);
+}
+
+function editLineValue(kind) {
+  let i = state.posActive;
+  if (i < 0 && state.posSel.length) i = state.cart.findIndex((x) => x.id === state.posSel[0]);
+  const l = state.cart[i];
+  if (!l) { toast(t('pos_select_item_first'), true); return; }
+  if (kind === 'price' && !can('sales.discount')) { toast(t('pos_permission_price'), true); return; }
+  const value = kind === 'qty' ? l.qty : money(l.price);
+  openModal(`<h2>${kind === 'qty' ? t('pos_edit_qty') : t('pos_edit_price')}</h2>
+    <p class="muted">${esc(state.lang === 'ar' ? l.name_ar : l.name_en || l.name_ar)}</p>
+    <label class="field"><span>${kind === 'qty' ? t('qty') : t('unit_price')}</span>
+      <input id="ev-value" type="number" min="${kind === 'qty' ? 1 : 0}" step="${kind === 'qty' ? 1 : 0.01}" value="${value}"></label>
+    <div class="row" style="margin-top:14px"><button class="btn grow" id="ev-save">${t('save')}</button><button class="btn line" id="ev-cancel">${t('cancel')}</button></div>`);
+  document.getElementById('ev-cancel').addEventListener('click', closeModal);
+  document.getElementById('ev-save').addEventListener('click', () => {
+    const input = document.getElementById('ev-value').value;
+    if (kind === 'qty') l.qty = Math.max(1, Math.min(999, Number(input) || 1));
+    else { l.price = toHalalas(input); l.priceCustom = true; }
+    closeModal(); refreshPos();
+  });
+  setTimeout(() => { const input = document.getElementById('ev-value'); if (input) { input.focus(); input.select(); } }, 30);
+}
+
+function multiEditForm() {
+  if (!state.posSel.length) return;
+  openModal(`<h2>${t('pos_multi_edit')}</h2>
+    <p class="muted">${state.posSel.length} ${t('pos_selected')}</p>
+    <div class="err" id="me-err" hidden></div>
+    <label class="field"><span>${t('price')}</span><input id="me-price" type="number" min="0" step="0.01" placeholder="—" ${can('sales.discount') ? '' : 'disabled'}></label>
+    <label class="field"><span>${t('pos_col_disc')} %</span><input id="me-disc" type="number" min="0" max="100" step="1" placeholder="—" ${can('sales.discount') ? '' : 'disabled'}></label>
+    <label class="field"><span>${t('qty')}</span><input id="me-qty" type="number" min="1" max="999" placeholder="—"></label>
+    <label class="field"><span>${t('pos_note')}</span><input id="me-note" maxlength="200" placeholder="${t('pos_add_note')}"></label>
+    <div class="row" style="margin-top:14px"><button class="btn grow" id="me-save">${t('save')}</button><button class="btn line" id="me-cancel">${t('cancel')}</button></div>`);
+  document.getElementById('me-cancel').addEventListener('click', closeModal);
+  document.getElementById('me-save').addEventListener('click', () => {
+    const price = document.getElementById('me-price').value;
+    const disc = document.getElementById('me-disc').value;
+    const qty = document.getElementById('me-qty').value;
+    const note = document.getElementById('me-note').value.trim();
+    state.cart.forEach((l) => {
+      if (!state.posSel.includes(l.id)) return;
+      if (price !== '' && can('sales.discount')) { l.price = toHalalas(price); l.priceCustom = true; }
+      if (disc !== '' && can('sales.discount')) l.discount = Math.max(0, Math.min(100, Number(disc) || 0));
+      if (qty !== '') l.qty = Math.max(1, Math.min(999, Number(qty) || 1));
+      if (note) l.note = note;
+    });
+    closeModal(); refreshPos();
+  });
+}
+
+function customerPicker() {
+  const renderList = (term = '') => {
+    const q = term.toLowerCase();
+    const rows = state.customers.filter((c) => !q || `${c.name} ${c.phone || ''}`.toLowerCase().includes(q));
+    return rows.length ? rows.map((c) => `<button class="pick-row" data-pick-customer="${c.id}">
+      <span><b>${esc(c.name)}</b><small dir="ltr">${esc(c.phone || '')}</small></span>
+      <span class="muted">${money(c.balance || 0)}</span></button>`).join('') : `<p class="muted">${t('no_data')}</p>`;
+  };
+  openModal(`<h2>${t('customer')}</h2>
+    <input id="cp-search" class="grow" placeholder="${t('search_customer')}" style="width:100%;margin-bottom:10px">
+    <div class="pick-list" id="cp-list">${renderList()}</div>
+    <div class="row" style="margin-top:12px"><button class="btn line grow" id="cp-new">${t('add_customer')}</button><button class="btn line" id="cp-close">${t('close')}</button></div>`);
+  const wire = () => document.querySelectorAll('[data-pick-customer]').forEach((b) => b.addEventListener('click', () => {
+    state.cartCustomer = Number(b.dataset.pickCustomer); closeModal(); refreshPos();
+  }));
+  wire();
+  document.getElementById('cp-search').addEventListener('input', (e) => {
+    document.getElementById('cp-list').innerHTML = renderList(e.target.value); wire();
+  });
+  document.getElementById('cp-close').addEventListener('click', closeModal);
+  document.getElementById('cp-new').addEventListener('click', () => customerForm((created) => {
+    state.cartCustomer = created.id; closeModal(); refreshPos();
+  }));
+  setTimeout(() => document.getElementById('cp-search')?.focus(), 30);
+}
+
+async function holdCart(silent = false) {
+  if (!state.cart.length) return false;
+  try {
+    const summary = cartSummary(state.cart, state.cartDiscount || 0, state.settings.store?.vat_enabled !== false);
+    const count = state.cart.reduce((sum, l) => sum + l.qty, 0);
+    const id = await api('POST', '/api/held', {
+      label: `${count} ${t('pos_items')} · ${money(summary.total)}`,
+      payload: {
+        cart: state.cart, discount: state.cartDiscount || 0, customer_id: state.cartCustomer || null,
+        note: state.cartNote || '', payment: state.cartPayment || 'cash', cashier: state.cashier || state.user?.name || '',
+      },
+      branch_id: state.branchId,
+    });
+    state.cart = []; state.cartDiscount = 0; state.cartCustomer = null; state.cartPaid = '';
+    state.cartNote = ''; state.cartPayment = 'cash'; state.posSel = []; state.posActive = -1;
+    state.dashboard = null;
+    if (!silent) toast(`${t('hold')} #${id.id || ''}`);
+    return true;
+  } catch (e) { toast(e.message, true); return false; }
+}
+
+async function holdAndNew() {
+  if (!state.cart.length) return;
+  const ok = await holdCart(true);
+  if (!ok) return;
+  toast(t('saved'));
+  refreshPos();
+}
+
+async function pendingInvoicesModal() {
+  try {
+    const res = await api('GET', '/api/held');
+    const held = res.held || [];
+    const rows = (list) => list.map((h) => {
+      let payload = {};
+      try { payload = typeof h.payload === 'string' ? JSON.parse(h.payload || '{}') : (h.payload && typeof h.payload === 'object' ? h.payload : {}); } catch { payload = {}; }
+      const cart = Array.isArray(payload.cart) ? payload.cart : [];
+      const summary = cartSummary(cart, payload.discount || 0, state.settings.store?.vat_enabled !== false);
+      const items = cart.reduce((sum, l) => sum + (Number(l.qty) || 0), 0);
+      const contents = cart.slice(0, 6).map((l) => `${l.qty}× ${state.lang === 'ar' ? l.name_ar : l.name_en || l.name_ar}`).join('، ');
+      const canDelete = can('sales.void') || h.employee === (state.user?.name || 'owner');
+      return `<div class="held-row" data-held-text="${esc(`${h.id} ${h.employee || ''} ${contents} ${payload.note || ''}`.toLowerCase())}">
+        <div class="held-main"><b>#${h.id} · ${money(summary.total)}</b>
+          <small>${t('pos_held_by')}: ${esc(h.employee || '—')} · ${fmtTime(h.ts)}</small>
+          <small>${t('pos_held_contents')}: ${esc(contents || '—')}${cart.length > 6 ? '…' : ''}</small></div>
+        <div class="held-meta"><span>${items} ${t('pos_items')}</span><span>${payName(payload.payment || 'cash')}</span></div>
+        <div class="held-actions"><button class="btn sm" data-held="${h.id}">${t('resume')}</button>
+          ${canDelete ? `<button class="btn line sm danger-text" data-held-del="${h.id}">${t('del')}</button>` : ''}</div>
+      </div>`;
+    }).join('');
+    openModal(`<h2>${t('pos_pending')}</h2>
+      <input id="held-search" style="width:100%;margin-bottom:10px" placeholder="${t('pos_held_search')}">
+      <div class="held-list" id="held-list">${held.length ? rows(held) : `<p class="muted">${t('pos_no_held')}</p>`}</div>
+      <div class="row" style="margin-top:12px"><button class="btn line grow" id="held-close">${t('close')}</button></div>`);
+    document.getElementById('held-close').addEventListener('click', closeModal);
+    document.getElementById('held-search').addEventListener('input', (e) => {
+      const q = e.target.value.toLowerCase();
+      document.querySelectorAll('.held-row').forEach((row) => { row.hidden = !row.dataset.heldText.includes(q); });
+    });
+    document.querySelectorAll('[data-held]').forEach((b) => b.addEventListener('click', async () => {
+      const row = held.find((h) => h.id === Number(b.dataset.held));
+      if (!row) return;
+      if (state.cart.length && !confirm(t('pos_resume_replaces'))) return;
+      let payload = {};
+      try { payload = typeof row.payload === 'string' ? JSON.parse(row.payload || '{}') : (row.payload && typeof row.payload === 'object' ? row.payload : {}); } catch { payload = {}; }
+      if (state.cart.length) {
+        const ok = await holdCart(true);
+        if (!ok) return;
+      }
+      try { await api('DELETE', `/api/held/${row.id}`); }
+      catch (e) { toast(e.message, true); return; }
+      state.cart = Array.isArray(payload.cart) ? payload.cart : [];
+      state.cartDiscount = payload.discount || 0;
+      state.cartCustomer = payload.customer_id || null;
+      state.cartPayment = payload.payment || 'cash';
+      state.cartNote = payload.note || '';
+      state.cashier = payload.cashier || state.cashier;
+      state.cartPaid = ''; state.posSel = []; state.posActive = -1;
+      closeModal(); refreshPos();
+    }));
+    document.querySelectorAll('[data-held-del]').forEach((b) => b.addEventListener('click', async () => {
+      if (!confirm(t('pos_held_delete_confirm'))) return;
+      try { await api('DELETE', `/api/held/${b.dataset.heldDel}`); closeModal(); pendingInvoicesModal(); }
+      catch (e) { toast(e.message, true); }
+    }));
+  } catch (e) { toast(e.message, true); }
+}
+
+async function openCashPanel() {
+  if (!can('reports.view')) { toast(t('pos_no_cash_access'), true); return; }
+  try {
+    if (!state.cash) await loadCash();
+    const s = state.cash?.session;
+    const reload = async () => {
+      state.loaded.cash = false;
+      await loadCash();
+      if ($modal.innerHTML) closeModal();
+      refreshPos();
+    };
+    openModal(`<h2>${t('pos_cash_fund')}</h2>
+      ${s ? `<div class="cash-panel-head"><span class="pill">${t('pos_register_open')} · ${esc(s.register)}</span><b>${sar(s.expectedCash)}</b></div>
+        <div class="cash-stats">
+          <div><span>${t('opening')}</span><b>${sar(s.opening)}</b></div>
+          <div><span>${t('cash_sales')}</span><b>${sar(s.cashSales)}</b></div>
+          <div><span>${t('withdraw')}</span><b>${sar(s.withdrawals || 0)}</b></div>
+          <div><span>${t('deposit')}</span><b>${sar(s.deposits || 0)}</b></div>
+        </div>
+        <div class="row" style="margin:12px 0">
+          <button class="btn line grow" id="cp-deposit">${t('deposit')}</button>
+          <button class="btn line grow" id="cp-withdraw" ${can('cash.withdraw') ? '' : 'disabled'}>${t('withdraw')}</button>
+          <button class="btn grow" id="cp-close-reg" ${can('register.close') ? '' : 'disabled'}>${t('close_register')}</button>
+        </div>
+        ${s.moves?.length ? `<h3 class="sub-title">${t('pos_cash_moves')}</h3><div class="cash-moves">${s.moves.slice(-8).reverse().map((m) => `<div><span>${fmtTime(m.ts)} · ${esc(m.reason)}</span><b class="${m.amount < 0 ? 'neg' : 'pos'}">${sar(m.amount)}</b></div>`).join('')}</div>` : ''}`
+      : `<div class="cash-closed"><b>${t('pos_register_closed')}</b><p class="muted">${t('no_register')}</p>
+          <button class="btn" id="cp-open-reg">${t('pos_open_register')}</button></div>`}
+      <div class="row" style="margin-top:14px"><button class="btn line grow" id="cp-done">${t('close')}</button></div>`);
+    document.getElementById('cp-done').addEventListener('click', closeModal);
+    document.getElementById('cp-deposit')?.addEventListener('click', () => cashMoveForm('deposit', reload));
+    document.getElementById('cp-withdraw')?.addEventListener('click', () => cashMoveForm('withdraw', reload));
+    document.getElementById('cp-close-reg')?.addEventListener('click', () => closeRegisterForm(reload));
+    document.getElementById('cp-open-reg')?.addEventListener('click', () => openRegisterForm(reload));
+  } catch (e) { toast(e.message, true); }
+}
+
+function openRegisterForm(done) {
+  openModal(`<h2>${t('pos_open_register')}</h2><div class="err" id="or-err" hidden></div>
+    <label class="field"><span>${t('opening')}</span><input id="or-opening" type="number" min="0" step="0.5" value="0"></label>
+    <div class="row" style="margin-top:14px"><button class="btn grow" id="or-save">${t('pos_open_register')}</button><button class="btn line" id="or-cancel">${t('cancel')}</button></div>`);
+  document.getElementById('or-cancel').addEventListener('click', closeModal);
+  document.getElementById('or-save').addEventListener('click', async () => {
+    try {
+      await api('POST', '/api/cash/open', { opening: toHalalas(document.getElementById('or-opening').value), register: 'main', branch_id: state.branchId });
+      closeModal(); await done();
+    } catch (e) { modalError('or-err', e); }
+  });
+}
+
+function f2Action() {
+  if (state.cart.length) return checkout({ silentReceipt: true });
+  if (state.lastSale?.sale) {
+    showReceipt(state.lastSale.sale, state.lastSale.items, true);
+    return;
+  }
+  toast(t('pos_empty'), true);
+}
+
+async function previousInvoicesModal() {
+  try {
+    const to = todayStr();
+    const d = new Date(); d.setDate(d.getDate() - 30);
+    const from = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const res = await api('GET', `/api/sales?from=${dayStart(from)}&to=${dayEnd(to)}&limit=100`);
+    const sales = res.sales || [];
+    openModal(`<h2>${t('pos_prev_invoices')}</h2>
+      <input id="prev-search" style="width:100%;margin-bottom:10px" placeholder="${t('search')}">
+      <div class="prev-list">${sales.length ? sales.map((s) => `<div class="prev-row" data-sale-text="${esc(`${s.number} ${s.total} ${payName(s.payment)} ${s.cashier || ''}`.toLowerCase())}">
+        <div><b>${esc(s.number)}</b><small>${fmtTime(s.ts)} · ${payName(s.payment)}</small></div>
+        <span>${sar(s.total)}</span>
+        <button class="btn sm" data-print-sale="${s.id}">${t('print')}</button>
+        <button class="btn line sm" data-view-sale="${s.id}">${t('view')}</button>
+      </div>`).join('') : `<p class="muted">${t('no_data')}</p>`}</div>
+      <div class="row" style="margin-top:12px"><button class="btn line grow" id="prev-close">${t('close')}</button></div>`);
+    document.getElementById('prev-close').addEventListener('click', closeModal);
+    document.getElementById('prev-search').addEventListener('input', (e) => {
+      const q = e.target.value.toLowerCase();
+      document.querySelectorAll('.prev-row').forEach((row) => { row.hidden = !row.dataset.saleText.includes(q); });
+    });
+    document.querySelectorAll('[data-print-sale],[data-view-sale]').forEach((b) => b.addEventListener('click', async () => {
+      try {
+        const detail = await api('GET', `/api/sales/${b.dataset.printSale || b.dataset.viewSale}`);
+        showReceipt(detail.sale, detail.items);
+      } catch (e) { toast(e.message, true); }
+    }));
+  } catch (e) { toast(e.message, true); }
+}
+
+function openQuickPalette() {
+  const featureOf = { dashboard: 'dashboard', pos: 'pos', sales: 'sales', inventory: 'inventory', customers: 'sales',
+    suppliers: 'sales', purchases: 'sales', expenses: 'sales', cash: 'sales', reports: 'dashboard', settings: 'settings' };
+  const allowed = (view) => !state.features || state.features.includes(featureOf[view]);
+  const go = (view) => () => {
+    state.view = view;
+    if (view === 'pos') state.focusScan = true;
+    render();
+  };
+  const actions = [];
+  if (allowed('pos')) actions.push({ label: t('pos'), hint: 'F1–F11', run: go('pos') });
+  if (allowed('dashboard')) actions.push({ label: t('dashboard'), hint: t('reports'), run: go('dashboard') });
+  if (allowed('sales')) actions.push({ label: t('sales'), hint: t('pos_prev_invoices'), run: go('sales') });
+  if (allowed('inventory')) actions.push({ label: t('inventory'), hint: t('products'), run: go('inventory') });
+  if (allowed('customers')) actions.push({ label: t('customers'), hint: t('quick_add'), run: go('customers') });
+  if (allowed('suppliers')) actions.push({ label: t('suppliers'), hint: t('purchases'), run: go('suppliers') });
+  if (allowed('purchases')) actions.push({ label: t('purchases'), hint: t('suppliers'), run: go('purchases') });
+  if (allowed('expenses')) actions.push({ label: t('expenses'), hint: t('reports'), run: go('expenses') });
+  if (allowed('cash')) actions.push({ label: t('cash_register'), hint: t('pos_cash_fund'), run: go('cash') });
+  if (allowed('reports')) actions.push({ label: t('reports'), hint: t('dashboard'), run: go('reports') });
+  if (allowed('settings')) actions.push({ label: t('settings'), hint: t('settings_intro'), run: go('settings') });
+  actions.push(
+    { label: t('pos_pending'), hint: 'F4', run: pendingInvoicesModal },
+    { label: t('pos_prev_invoices'), hint: 'F11', run: previousInvoicesModal },
+    { label: t('pos_cash_fund'), hint: 'F1', run: openCashPanel },
+    { label: t('pos_shortcuts'), hint: '?', run: shortcutsModal },
+    { label: t('lang'), hint: state.lang === 'ar' ? 'English' : 'العربية', run: () => {
+      state.lang = state.lang === 'ar' ? 'en' : 'ar';
+      localStorage.setItem('pos_lang', state.lang); render();
+    } },
+  );
+  const button = (a, i) => `<button type="button" class="qp-item" data-qp="${i}">
+    <span><b>${esc(a.label)}</b><small>${esc(a.hint)}</small></span><kbd>↵</kbd></button>`;
+  openModal(`<div class="quick-palette">
+    <div class="qp-head"><h2>${t('quick_actions')}</h2><kbd>Ctrl K</kbd></div>
+    <input id="qp-search" autocomplete="off" placeholder="${t('search')}" aria-label="${t('quick_actions')}">
+    <div class="qp-list" id="qp-list">${actions.map(button).join('')}<p class="qp-empty muted" hidden>${t('quick_actions_empty')}</p></div>
+    <p class="qp-hint">${t('quick_actions_hint')}</p></div>`, 'quick-modal');
+  const input = document.getElementById('qp-search');
+  const items = [...document.querySelectorAll('[data-qp]')];
+  const empty = document.querySelector('.qp-empty');
+  let active = 0;
+  const visible = () => items.filter((el) => !el.hidden);
+  const paint = () => items.forEach((el) => el.classList.toggle('active', el === visible()[active]));
+  const filter = () => {
+    const q = input.value.trim().toLowerCase();
+    items.forEach((el, i) => {
+      const a = actions[i];
+      el.hidden = !!q && !`${a.label} ${a.hint}`.toLowerCase().includes(q);
+    });
+    active = 0;
+    if (empty) empty.hidden = visible().length > 0;
+    paint();
+  };
+  const run = (el) => {
+    if (!el) return;
+    const action = actions[Number(el.dataset.qp)];
+    closeModal();
+    action?.run();
+  };
+  items.forEach((el) => el.addEventListener('click', () => run(el)));
+  input.addEventListener('input', filter);
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const list = visible();
+      if (!list.length) return;
+      active = (active + (event.key === 'ArrowDown' ? 1 : -1) + list.length) % list.length;
+      paint();
+      visible()[active]?.scrollIntoView({ block: 'nearest' });
+    } else if (event.key === 'Enter') {
+      event.preventDefault(); run(visible()[active]);
+    }
+  });
+  setTimeout(() => input.focus(), 30);
+}
+
+function shortcutsModal() {
+  const rows = [
+    ['F1', t('pos_cash_fund')], ['F2', t('pos_f2_hint')], ['F3', t('pos_hold_new')], ['F4', t('pos_pending')],
+    ['F6', t('pos_close_screen')], ['F7', t('customer')], ['F8', t('pos_edit_qty')], ['F9', t('pos_edit_price')],
+    ['F11', t('pos_prev_invoices')], ['Ctrl + F', t('search')], ['Ctrl + Enter', t('checkout')],
+    ['Enter', t('add')], ['Esc', t('close')], ['Delete', t('remove')], ['↑ ↓', t('pos_nav_hint')],
+  ];
+  openModal(`<h2>${t('pos_shortcut_ref')}</h2>
+    <table class="shortcut-table"><thead><tr><th>${t('pos_shortcut_key')}</th><th>${t('pos_shortcut_action')}</th></tr></thead>
+      <tbody>${rows.map(([key, label]) => `<tr><td><kbd>${esc(key)}</kbd></td><td>${esc(label)}</td></tr>`).join('')}</tbody></table>
+    <div class="row" style="margin-top:14px"><button class="btn grow" id="sc-close">${t('close')}</button></div>`);
+  document.getElementById('sc-close').addEventListener('click', closeModal);
+}
+
+function closePosScreen() {
+  state.view = 'dashboard';
+  render();
+}
+
+
+function refreshPosGrid() {
+  render();
+  const s = document.getElementById('pos-search');
+  if (s) { s.focus(); s.setSelectionRange(s.value.length, s.value.length); }
+}
+function refreshTotals() { render(); }
+
+async function submitSale(extra = {}, opts = {}) {
+  if (state.checkoutBusy) return;
+  state.checkoutBusy = true;
+  const button = document.getElementById('checkout');
+  if (button) button.disabled = true;
+  try {
+    if (!state.cart.length) throw new Error(t('pos_empty'));
+    const payment = extra.payment || state.cartPayment || 'cash';
+    const customerId = Number(state.cartCustomer) || null;
+    if (payment === 'credit' && !customerId) throw new Error(t('customer_required'));
+    const summary = cartSummary(state.cart, state.cartDiscount || 0, state.settings.store?.vat_enabled !== false);
+    if (payment === 'cash' && state.cartPaid && toHalalas(state.cartPaid) > 0 && toHalalas(state.cartPaid) < summary.total)
+      throw new Error(t('short_payment'));
+    const body = {
+      items: state.cart.map((l) => ({
+        id: l.id, qty: l.qty, discount: Number(l.discount) || 0, note: l.note || '',
+        ...(l.priceCustom ? { price: l.price } : {}),
+      })),
+      discount: state.cartDiscount || 0,
+      payment,
+      cashier: state.cashier || state.user?.name || '',
+      customer_id: customerId,
+      branch_id: state.branchId,
+      note: state.cartNote || '',
+      ...extra,
+    };
+    if (payment === 'cash' && state.cartPaid) {
+      const paid = toHalalas(state.cartPaid);
+      if (paid > 0) body.paid = paid;
+    }
+    const res = await api('POST', '/api/sales', body);
+    state.lastSale = { sale: res.sale, items: res.items };
+    state.cart = []; state.cartDiscount = 0; state.cartCustomer = null; state.cartPaid = '';
+    state.cartPayment = 'cash'; state.cartNote = ''; state.posSel = []; state.posActive = -1;
+    state.report = null; state.dashboard = null; state.loaded = {};
+    await loadData();
+    render();
+    if (opts.silentReceipt) toast(t('sale_completed'));
+    else showReceipt(res.sale, res.items, state.settings.receipt?.auto_print !== false);
+  } catch (e) {
+    toast(e.message, true);
+    if (button) button.disabled = false;
+  } finally {
+    state.checkoutBusy = false;
+  }
+}
+function checkout(opts = {}) {
+  if (state.checkoutBusy) return;
+  if (!state.cart.length) { toast(t('pos_empty'), true); return; }
+  if ((state.cartPayment || 'cash') === 'split') return splitPaymentForm(opts);
+  return submitSale({}, opts);
+}
+
+function splitPaymentForm(opts = {}) {
+  const summary = cartSummary(state.cart, state.cartDiscount || 0, state.settings.store?.vat_enabled !== false);
+  const total = summary.total;
+  openModal(`
+    <h2>${t('split')}</h2>
+    <div class="err" id="split-err" hidden></div>
+    <div class="stat" style="margin-bottom:10px"><div class="k">${t('total')}</div><div class="v">${sar(Math.max(0, total))}</div></div>
+    ${['cash', 'card', 'mada', 'transfer'].map((m) => `<label class="field"><span>${payName(m)}</span>
+      <input class="split-amt" data-method="${m}" type="number" min="0" step="0.5" placeholder="0"></label>`).join('')}
+    <div class="stat"><div class="k">${t('paid')}</div><div class="v" id="split-sum">0.00</div></div>
+    <div class="row" style="margin-top:14px">
+      <button class="btn grow" id="split-save">${t('checkout')}</button>
+      <button class="btn line" id="split-cancel">${t('cancel')}</button>
+    </div>`);
+  const sum = () => [...document.querySelectorAll('.split-amt')].reduce((s2, i) => s2 + toHalalas(i.value), 0);
+  document.querySelectorAll('.split-amt').forEach((i) => i.addEventListener('input', () => {
+    document.getElementById('split-sum').textContent = money(sum());
+  }));
+  document.getElementById('split-cancel').addEventListener('click', closeModal);
+  document.getElementById('split-save').addEventListener('click', async () => {
+    const payments = [...document.querySelectorAll('.split-amt')]
+      .map((i) => ({ method: i.dataset.method, amount: toHalalas(i.value) }))
+      .filter((p2) => p2.amount > 0);
+    if (!payments.length) return modalError('split-err', new Error(t('short_payment')));
+    if (sum() < Math.max(0, total)) return modalError('split-err', new Error(t('short_payment')));
+    closeModal();
+    await submitSale({ payment: 'split', payments }, opts);
+  });
+}
+
+function customerForm(done) {
+  openModal(`
+    <h2>${t('quick_add')}</h2>
+    <div class="err" id="qc-err" hidden></div>
+    <label class="field"><span class="req">${t('name')}</span><input id="qc-name"></label>
+    <label class="field"><span>${t('phone')}</span><input id="qc-phone" dir="ltr"></label>
+    <div class="row" style="margin-top:14px">
+      <button class="btn grow" id="qc-save">${t('save')}</button>
+      <button class="btn line" id="qc-cancel">${t('cancel')}</button>
+    </div>`);
+  document.getElementById('qc-cancel').addEventListener('click', closeModal);
+  document.getElementById('qc-save').addEventListener('click', async () => {
+    try {
+      const res = await api('POST', '/api/customers', {
+        name: document.getElementById('qc-name').value.trim(),
+        phone: document.getElementById('qc-phone').value.trim(),
+      });
+      await loadData();
+      closeModal();
+      if (done) done(res.customer); else render();
+    } catch (e) { modalError('qc-err', e); }
+  });
+}
+
+// ---------- receipt ----------
+// 2026-11-25T23:32:50+03:00 -> 25/11/2026 23:32 (Riyadh time, as stamped on the invoice)
+function receiptDate(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(String(iso || ''));
+  return m ? `${m[3]}/${m[2]}/${m[1]} ${m[4]}:${m[5]}` : String(iso || '');
+}
+function receiptDay(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || ''));
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : String(iso || '');
+}
+function receiptClock(iso) {
+  const m = /^\d{4}-\d{2}-\d{2}T(\d{2}):(\d{2})/.exec(String(iso || ''));
+  if (!m) return '';
+  const hour = Number(m[1]);
+  const suffix = hour >= 12 ? 'PM' : 'AM';
+  const h12 = hour % 12 || 12;
+  return `${String(h12).padStart(2, '0')}:${m[2]} ${suffix}`;
+}
+// Code 39 is used for the invoice-number barcode because it is reliable on
+// thermal printers and only needs the characters used by invoice numbers.
+const CODE39 = {
+  '0': 'nnnwwnwnn', '1': 'wnnwnnnnw', '2': 'nnwwnnnnw', '3': 'wnwwnnnnn', '4': 'nnnwwnnnw',
+  '5': 'wnnwwnnnn', '6': 'nnwwwnnnn', '7': 'nnnwnnwnw', '8': 'wnnwnnwnn', '9': 'nnwwnnwnn',
+  'A': 'wnnnnwnnw', 'B': 'nnwnnwnnw', 'C': 'wnwnnwnnn', 'D': 'nnnnwwnnw', 'E': 'wnnnwwnnn',
+  'F': 'nnwnwwnnn', 'G': 'nnnnnwwnw', 'H': 'wnnnnwwnn', 'I': 'nnwnnwwnn', 'J': 'nnnnwwwnn',
+  'K': 'wnnnnnnww', 'L': 'nnwnnnnww', 'M': 'wnwnnnnwn', 'N': 'nnnnwnnww', 'O': 'wnnnwnnwn',
+  'P': 'nnwnwnnwn', 'Q': 'nnnnnnwww', 'R': 'wnnnnnwwn', 'S': 'nnwnnnwwn', 'T': 'nnnnwnwwn',
+  'U': 'wwnnnnnnw', 'V': 'nwwnnnnnw', 'W': 'wwwnnnnnn', 'X': 'nwnnwnnnw', 'Y': 'wwnnwnnnn',
+  'Z': 'nwwnwnnnn', '-': 'nwnnnnwnw', '.': 'wwnnnnwnn', ' ': 'nwwnnnwnn', '$': 'nwnwnwnnn',
+  '/': 'nwnwnnnwn', '+': 'nwnnnwnwn', '%': 'nnnwnwnwn', '*': 'nwnnwnwnn',
+};
+function barcodeSvg(text) {
+  const raw = String(text ?? '').toUpperCase().replace(/[^0-9A-Z\-. $/+%]/g, '').slice(0, 40);
+  if (!raw) return '';
+  let cursor = 10;
+  const bars = [];
+  for (const ch of `*${raw}*`) {
+    const pattern = CODE39[ch];
+    if (!pattern) continue;
+    for (let i = 0; i < 9; i++) {
+      const width = pattern[i] === 'w' ? 3 : 1;
+      if (i % 2 === 0) bars.push(`<rect x="${cursor}" y="0" width="${width}" height="100"/>`);
+      cursor += width;
+    }
+    cursor += 1;
+  }
+  const width = cursor + 10;
+  return `<svg class="r-barcode" viewBox="0 0 ${width} 100" preserveAspectRatio="none" role="img" aria-label="${esc(raw)}"><rect width="${width}" height="100" fill="#fff"/><g fill="#000">${bars.join('')}</g></svg>`;
+}
+function receiptHtml(sale, items, settings) {
+  const r = settings.receipt || {};
+  const seller = settings.seller || {};
+  const isA4 = r.width === 'a4';
+  const w = isA4 ? 'wa4 a4-sheet' : 'w80';
+  const f = r.font === 's' ? 'f-s' : r.font === 'l' ? 'f-l' : '';
+  const lang = ['ar', 'en'].includes(r.lang) ? r.lang : state.lang;
+  const rt = (k) => T[lang][k] ?? k;
+  const customer = sale.customer_id ? (state.customers || []).find((c) => c.id === sale.customer_id) : null;
+  const branch = (state.branches || []).find((b) => b.id === sale.branch_id);
+  const logo = seller.logo;
+  const invoiceNo = sale.draft ? rt('pos_draft') : sale.number;
+  const nameOf = (i) => lang === 'ar' ? i.name_ar : i.name_en || i.name_ar;
+  const align = ['start', 'end'].includes(r.align) ? r.align : 'center';
+  const spacing = ['tight', 'wide'].includes(r.spacing) ? r.spacing : 'normal';
+  const logoPos = ['start', 'end'].includes(r.logo_pos) ? r.logo_pos : 'center';
+  const rows = items.map((i) => `
+    <tr><td class="r-prod">${esc(nameOf(i))}${r.show_item_sku && i.sku ? `<br><small>${esc(i.sku)}</small>` : ''}</td>
+    <td class="r-qty">${i.qty}</td><td class="r-unit">${money(i.price)}</td>
+    <td class="r-line">${money(i.line_total)}</td></tr>`).join('');
+  const payLabel = payName(sale.payment || 'cash', lang);
+  const branchName = branch?.name || seller.branch_name || '';
+  const address = seller.address || [seller.street, seller.district, seller.city].filter(Boolean).join('، ');
+  const showVat = r.show_vat_lines !== false && sale.vat > 0;
+  const net = sale.net ?? Math.max(0, (sale.total || 0) - (sale.vat || 0));
+  const legal = [
+    r.show_vat_no && seller.vat ? `<span>${esc(rt('vat_no'))}: <bdi dir="ltr">${esc(seller.vat)}</bdi></span>` : '',
+    r.show_crn && seller.crn ? `<span>${esc(rt('crn'))}: <bdi dir="ltr">${esc(seller.crn)}</bdi></span>` : '',
+  ].filter(Boolean).join('<i></i>');
+  const barcodeSource = String(sale.draft ? 'DRAFT' : sale.number || '').trim();
+  const barcodeText = barcodeSource.toUpperCase().replace(/[^0-9A-Z\-. $/+%]/g, '').trim().slice(0, 40);
+  const barcode = r.show_barcode === true && barcodeText ? barcodeSvg(barcodeText) : '';
+  const thankYou = (lang === 'ar' ? r.thank_you_ar || r.footer_ar : r.thank_you_en || r.footer_en) || '';
+  const invoiceTitle = rt(lang === 'en' ? 'simplified_en' : 'simplified');
+  const phone = r.phone || seller.phone || settings.store?.phone || '';
+  const classes = `receipt ${w} ${f} r-align-${align} r-space-${spacing} r-layout-${esc(r.layout || 'classic')} ${items.length > 24 ? 'r-dense' : ''}`;
+
+  if (isA4) {
+    const contact = [
+      r.show_address && address ? `<div>${esc(address)}</div>` : '',
+      r.show_phone && phone ? `<div dir="ltr">${esc(phone)}</div>` : '',
+      r.show_email && seller.email ? `<div dir="ltr">${esc(seller.email)}</div>` : '',
+    ].filter(Boolean).join('');
+    const legalA4 = [
+      r.show_vat_no && seller.vat ? `<span>${esc(rt('vat_no'))}: <bdi dir="ltr">${esc(seller.vat)}</bdi></span>` : '',
+      r.show_crn && seller.crn ? `<span>${esc(rt('crn'))}: <bdi dir="ltr">${esc(seller.crn)}</bdi></span>` : '',
+    ].filter(Boolean).join('<i></i>');
+    const partyCells = [];
+    if (r.show_branch && branchName) partyCells.push([rt('branch'), branchName]);
+    if (r.show_cashier && sale.cashier) partyCells.push([rt('cashier'), sale.cashier]);
+    if (r.show_customer && customer) partyCells.push([rt('customer'), customer.name]);
+    if (sale.note) partyCells.push([rt('notes'), sale.note]);
+    const payments = [];
+    if (r.show_payment) {
+      payments.push([rt('payment'), payLabel]);
+      if (sale.payment !== 'credit' && sale.paid) payments.push([rt('paid'), money(sale.paid)]);
+      if (sale.change_due) payments.push([rt('change'), money(sale.change_due)]);
+    }
+    if (sale.payment === 'credit') payments.push([rt('credit'), money(sale.total)]);
+    return `
+  <div class="${classes}" dir="${lang === 'ar' ? 'rtl' : 'ltr'}">
+    <header class="a4-head">
+      <div class="a4-brand">
+        ${r.show_logo && logo ? `<div class="a4-logo"><img src="${esc(logo)}" alt="${esc(seller.name || '')}"></div>` : ''}
+        <div class="a4-name">${esc(seller.name || '')}</div>
+        ${(lang === 'ar' ? r.header_ar : r.header_en) ? `<div class="a4-tag">${esc(lang === 'ar' ? r.header_ar : r.header_en)}</div>` : ''}
+        ${contact ? `<div class="a4-contact">${contact}</div>` : ''}
+        ${legalA4 ? `<div class="a4-legal">${legalA4}</div>` : ''}
+      </div>
+      <div class="a4-doc">
+        <div class="a4-doc-type">${esc(invoiceTitle)}</div>
+        <div class="a4-doc-number"><span>${esc(rt('number'))}</span><b>${esc(invoiceNo)}</b></div>
+        ${barcode ? `<div class="a4-barcode">${barcode}<small dir="ltr">${esc(barcodeText)}</small></div>` : ''}
+        <div class="a4-meta">
+          <div><span>${esc(rt('date'))}</span><b><bdi dir="ltr">${esc(receiptDay(sale.iso))}</bdi></b></div>
+          <div><span>${esc(rt('time'))}</span><b><bdi dir="ltr">${esc(receiptClock(sale.iso))}</bdi></b></div>
+          ${r.show_hijri && sale.hijri ? `<div class="a4-meta-wide"><span>${esc(rt('hijri'))}</span><b>${esc(sale.hijri)}</b></div>` : ''}
+        </div>
+      </div>
+    </header>
+    ${partyCells.length ? `<section class="a4-parties">${partyCells.map(([label, value]) => `<div><span>${esc(label)}</span><b>${esc(value)}</b></div>`).join('')}</section>` : ''}
+    <table class="a4-items">
+      <thead><tr><th class="a4-num">#</th><th>${esc(rt('product'))}</th><th class="a4-qty">${esc(rt('qty'))}</th>
+        <th class="a4-unit">${esc(rt('unit_price'))}</th><th class="a4-line">${esc(rt('line_total'))}</th></tr></thead>
+      <tbody>${items.map((i, index) => `<tr><td class="a4-num">${index + 1}</td>
+        <td class="a4-prod">${esc(nameOf(i))}${r.show_item_sku && i.sku ? `<small>${esc(i.sku)}</small>` : ''}</td>
+        <td class="a4-qty">${i.qty}</td><td class="a4-unit">${money(i.price)}</td><td class="a4-line">${money(i.line_total)}</td></tr>`).join('')}</tbody>
+    </table>
+    <div class="a4-bottom">
+      <div class="a4-side">
+        ${payments.length ? `<div class="a4-payment">${payments.map(([label, value]) => `<div><span>${esc(label)}</span><b>${esc(value)}</b></div>`).join('')}</div>` : ''}
+        ${sale.qr ? `<div class="a4-qr">${qrSvg(sale.qr)}</div>` : ''}
+      </div>
+      <table class="a4-totals"><tbody>
+        <tr><td>${esc(rt('receipt_items_total'))}</td><td>${money(sale.gross)}</td></tr>
+        ${sale.discount ? `<tr><td>${esc(rt('discount_l'))}</td><td>-${money(sale.discount)}</td></tr>` : ''}
+        ${showVat ? `<tr><td>${esc(rt('receipt_subtotal'))}</td><td>${money(net)}</td></tr>` : ''}
+        ${showVat ? `<tr><td>${esc(rt('receipt_vat'))}</td><td>${money(sale.vat)}</td></tr>` : ''}
+        <tr class="grand"><td>${esc(rt(showVat ? 'receipt_total' : 'total'))}</td><td>${sar(sale.total)}</td></tr>
+      </tbody></table>
+    </div>
+    ${thankYou || sale.status === 'voided' ? `<footer class="a4-footer">
+      ${thankYou ? `<div class="a4-thanks">${esc(thankYou)}</div>` : ''}
+      ${sale.status === 'voided' ? `<div class="a4-void">${esc(rt('voided'))}</div>` : ''}
+    </footer>` : ''}
+  </div>`;
+  }
+
+  return `
+  <div class="${classes}" dir="${lang === 'ar' ? 'rtl' : 'ltr'}">
+    <div class="r-head r-logo-${logoPos}">
+      ${r.show_logo && logo ? `<div class="r-logo"><img src="${esc(logo)}" alt="${esc(seller.name || '')}"></div>` : ''}
+      <div class="r-name">${esc(seller.name || '')}</div>
+      ${(lang === 'ar' ? r.header_ar : r.header_en) ? `<div class="r-tag">${esc(lang === 'ar' ? r.header_ar : r.header_en)}</div>` : ''}
+      ${(r.show_address && address) || (r.show_phone && phone) || (r.show_email && seller.email) ? `<div class="r-contact">
+        ${r.show_address && address ? `<div>${esc(address)}</div>` : ''}
+        ${r.show_phone && phone ? `<div dir="ltr">${esc(phone)}</div>` : ''}
+        ${r.show_email && seller.email ? `<div dir="ltr">${esc(seller.email)}</div>` : ''}
+      </div>` : ''}
+      ${legal ? `<div class="r-legal">${legal}</div>` : ''}
+    </div>
+    <div class="r-doc">
+      <div class="r-doc-title">${esc(invoiceTitle)}</div>
+      <div class="r-invoice"><span>${esc(rt('number'))}</span><b>${esc(invoiceNo)}</b></div>
+      ${barcode ? `<div class="r-barcode-wrap">${barcode}<small dir="ltr">${esc(barcodeText)}</small></div>` : ''}
+    </div>
+    <div class="r-meta-grid">
+      <div class="r-meta-row"><span>${esc(rt('date'))}</span><b><bdi dir="ltr">${esc(receiptDay(sale.iso))}</bdi></b></div>
+      <div class="r-meta-row"><span>${esc(rt('time'))}</span><b><bdi dir="ltr">${esc(receiptClock(sale.iso))}</bdi></b></div>
+      ${r.show_hijri && sale.hijri ? `<div class="r-meta-row r-span-2"><span>${esc(rt('hijri'))}</span><b>${esc(sale.hijri)}</b></div>` : ''}
+      ${r.show_branch && branchName ? `<div class="r-meta-row r-span-2"><span>${esc(rt('branch'))}</span><b>${esc(branchName)}</b></div>` : ''}
+    </div>
+    ${(r.show_cashier && sale.cashier) || (r.show_customer && customer) || sale.note ? `<div class="r-party">
+      ${r.show_cashier && sale.cashier ? `<div><span>${esc(rt('cashier'))}:</span> ${esc(sale.cashier)}</div>` : ''}
+      ${r.show_customer && customer ? `<div><span>${esc(rt('customer'))}:</span> ${esc(customer.name)}</div>` : ''}
+      ${sale.note ? `<div><span>${esc(rt('notes'))}:</span> ${esc(sale.note)}</div>` : ''}
+    </div>` : ''}
+    <table class="r-items">
+      <thead><tr><th>${esc(rt('product'))}</th><th class="r-qty">${esc(rt('qty'))}</th>
+        <th class="r-unit">${esc(rt('unit_price'))}</th><th class="r-line">${esc(rt('line_total'))}</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+    <table class="r-tot"><tbody>
+      <tr><td>${esc(rt('receipt_items_total'))}</td><td class="r-amount">${money(sale.gross)}</td></tr>
+      ${sale.discount ? `<tr><td>${esc(rt('discount_l'))}</td><td class="r-amount">-${money(sale.discount)}</td></tr>` : ''}
+      ${showVat ? `<tr><td>${esc(rt('receipt_subtotal'))}</td><td class="r-amount">${money(net)}</td></tr>` : ''}
+      ${showVat ? `<tr><td>${esc(rt('receipt_vat'))}</td><td class="r-amount">${money(sale.vat)}</td></tr>` : ''}
+      <tr class="grand"><td>${esc(rt(showVat ? 'receipt_total' : 'total'))}</td><td class="r-amount">${sar(sale.total)}</td></tr>
+    </tbody></table>
+    ${r.show_payment ? `<div class="r-payment">
+      <div><span>${esc(rt('payment'))}</span><b>${esc(payLabel)}</b></div>
+      ${sale.payment !== 'credit' && sale.paid ? `<div><span>${esc(rt('paid'))}</span><b>${money(sale.paid)}</b></div>` : ''}
+      ${sale.change_due ? `<div><span>${esc(rt('change'))}</span><b>${money(sale.change_due)}</b></div>` : ''}
+    </div>` : ''}
+    ${sale.payment === 'credit' ? `<div class="r-payment r-credit"><div><span>${esc(rt('credit'))}</span><b>${money(sale.total)}</b></div></div>` : ''}
+    <div class="r-qr">${sale.qr ? qrSvg(sale.qr) : ''}</div>
+    <div class="r-center r-note">${esc(thankYou)}</div>
+    ${sale.status === 'voided' ? `<div class="r-center r-title" style="color:#b3362b">✕ ${esc(rt('voided'))} ✕</div>` : ''}
+  </div>`;
+}
+function applyPrintPage(width, heightMm) {
+  document.getElementById('print-page')?.remove();
+  const style = document.createElement('style');
+  style.id = 'print-page';
+  style.textContent = width === 'a4'
+    ? '@page { size: A4; margin: 12mm; }'
+    : `@page { size: 80mm ${Math.max(60, Math.ceil(Number(heightMm) || 160))}mm; margin: 0; }`;
+  document.head.appendChild(style);
+}
+function receiptPageHeightMm(el) {
+  if (!el) return 160;
+  return Math.max(60, Math.ceil((el.getBoundingClientRect().height * 25.4) / 96) + 4);
+}
+async function waitForReceiptAssets(root) {
+  if (!root) return;
+  const images = Array.from(root.querySelectorAll('img'));
+  const imageReady = Promise.all(images.map((img) => {
+    if (img.complete) return img.decode?.().catch(() => {}) || Promise.resolve();
+    return new Promise((resolve) => {
+      img.addEventListener('load', resolve, { once: true });
+      img.addEventListener('error', resolve, { once: true });
+    });
+  }));
+  await Promise.race([
+    Promise.all([imageReady, document.fonts?.ready || Promise.resolve()]),
+    new Promise((resolve) => setTimeout(resolve, 2500)),
+  ]);
+}
+async function printReceiptDocument(settings, root) {
+  await waitForReceiptAssets(root);
+  if (settings.receipt?.width === 'a4') applyPrintPage('a4');
+  else applyPrintPage('80', receiptPageHeightMm(root));
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  window.print();
+}
+
+function showReceipt(sale, items, autoPrint = false, settings = state.settings) {
+  $modal.innerHTML = `
+  <div class="modal-back"><div class="modal ${settings.receipt?.width === 'a4' ? 'modal-wide' : ''}">
+    <div class="row no-print" style="margin-bottom:10px">
+      <h2 class="grow">${t('number')} ${esc(sale.number)}</h2>
+      ${sale.status === 'completed' ? `<button class="btn danger sm" id="void-btn">${t('void')}</button>` : ''}
+      <button class="btn brass" id="print-btn">${t('print')}</button>
+      <button class="btn line" id="close-btn">${t('close')}</button>
+    </div>
+    ${receiptHtml(sale, items, settings)}
+  </div></div>`;
+  const receiptRoot = $modal.querySelector('.receipt');
+  const syncPrintPage = () => applyPrintPage(settings.receipt?.width, receiptPageHeightMm(receiptRoot));
+  syncPrintPage();
+  if (settings.receipt?.width !== 'a4' && receiptRoot) {
+    requestAnimationFrame(syncPrintPage);
+    waitForReceiptAssets(receiptRoot).then(syncPrintPage);
+  }
+  let printing = false;
+  const printAndClose = async () => {
+    if (printing) return;
+    printing = true;
+    const done = () => { $modal.innerHTML = ''; state.focusScan = state.view === 'pos'; };
+    window.addEventListener('afterprint', done, { once: true });
+    try { await printReceiptDocument(settings, $modal.querySelector('.receipt')); }
+    finally { printing = false; }
+  };
+  document.getElementById('print-btn').addEventListener('click', printAndClose);
+  document.getElementById('close-btn').addEventListener('click', () => { $modal.innerHTML = ''; });
+  document.getElementById('void-btn')?.addEventListener('click', async () => {
+    if (!confirm(t('confirm_void'))) return;
+    try {
+      const res = await api('POST', `/api/sales/${sale.id}/void`);
+      $modal.innerHTML = '';
+      await loadSales();
+      showReceipt(res.sale, items);
+    } catch (e) { alert(e.message); }
+  });
+  if (autoPrint) setTimeout(() => { printAndClose(); }, 350);
+}
+
+// ---------- inventory ----------
+function viewInventory() {
+  const q = state.invQuery.trim().toLowerCase();
+  const matches = (p) => {
+    if (state.invCategory && p.category !== state.invCategory) return false;
+    if (!q) return true;
+    const text = state.invBy === 'barcode'
+      ? String(p.barcode || '')
+      : state.invBy === 'name'
+        ? `${p.name_ar || ''} ${p.name_en || ''}`
+        : `${p.barcode || ''} ${p.name_ar || ''} ${p.name_en || ''} ${p.category || ''}`;
+    return text.toLowerCase().includes(q);
+  };
+  const visible = state.products.filter(matches).sort((a, b) => {
+    if (state.invSort === 'stock') return (b.stock || 0) - (a.stock || 0);
+    if (state.invSort === 'category') return String(a.category || '').localeCompare(String(b.category || ''), 'ar');
+    if (state.invSort === 'expiry') return String(a.expiry || '9999').localeCompare(String(b.expiry || '9999'));
+    return String(state.lang === 'ar' ? a.name_ar : a.name_en || a.name_ar).localeCompare(String(state.lang === 'ar' ? b.name_ar : b.name_en || b.name_ar), 'ar');
+  });
+  const categories = [...new Set(state.products.map((p) => p.category).filter(Boolean))];
+  const totalStock = visible.reduce((sum, p) => sum + (Number(p.stock) || 0), 0);
+  const retailValue = visible.reduce((sum, p) => sum + (Number(p.price) || 0) * (Number(p.stock) || 0), 0);
+  const costValue = visible.reduce((sum, p) => sum + (Number(p.cost) || 0) * (Number(p.stock) || 0), 0);
+  const lowCount = visible.filter((p) => p.stock <= p.low_stock).length;
+  const catOptions = [`<option value="">${t('all')}</option>`]
+    .concat(categories.map((c) => `<option value="${esc(c)}" ${state.invCategory === c ? 'selected' : ''}>${esc(c)}</option>`)).join('');
+  const byOptions = [['all', t('search_all')], ['barcode', t('search_barcode')], ['name', t('search_name')]]
+    .map(([v, label]) => `<option value="${v}" ${state.invBy === v ? 'selected' : ''}>${label}</option>`).join('');
+  const sortOptions = [['name', t('sort_name')], ['category', t('sort_category')], ['stock', t('sort_stock')], ['expiry', t('sort_expiry')]]
+    .map(([v, label]) => `<option value="${v}" ${state.invSort === v ? 'selected' : ''}>${label}</option>`).join('');
+  const rows = visible.map((p) => {
+    const expired = p.expiry && p.expiry < todayStr();
+    return `
+    <tr>
+      <td><span dir="ltr">${esc(p.barcode || '—')}</span></td>
+      <td><b>${esc(p.name_ar)}</b><br><small class="muted">${esc(p.name_en)}</small></td>
+      <td>${esc(p.category || '—')}</td>
+      <td>${esc(p.unit || '—')}</td>
+      <td>${money(p.cost || 0)}</td>
+      <td>${money(p.price || 0)}</td>
+      <td><span class="badge${p.stock <= 0 ? ' out' : p.stock <= p.low_stock ? ' low' : ''}">${p.stock}</span>
+        <div class="row" style="margin-top:4px;gap:4px">
+          <button class="btn sm line" data-stock="${p.id}:-1">−1</button>
+          <button class="btn sm line" data-stock="${p.id}:1">+1</button>
+        </div></td>
+      <td>${p.stop_sale ? `<span class="pill no">${t('stop_sale_on')}</span>` : '—'}</td>
+      <td><span class="${expired ? 'err' : ''}" style="padding:0;margin:0;display:inline">${esc(p.expiry || '—')}</span></td>
+      <td title="${esc(p.note || '')}">${esc((p.note || '—').slice(0, 28))}</td>
+      <td>${Number(p.discount) || 0}%</td>
+      <td>${Number(p.tax) || 0}%</td>
+      <td>${p.active ? `<span class="pill">${t('active')}</span>` : `<span class="pill no">${t('archived')}</span>`}</td>
+      <td><div class="row" style="gap:4px;flex-wrap:nowrap">
+        <button class="btn sm line" data-card="${p.id}">${t('product_card')}</button>
+        <button class="btn sm" data-edit="${p.id}">${t('edit')}</button>
+        <button class="btn sm danger" data-del="${p.id}">${t('del')}</button>
+      </div></td>
+    </tr>`;
+  }).join('');
+  return `
+  <div class="stats">
+    <div class="stat"><div class="v">${visible.length}</div><div class="k">${t('total_products')}</div></div>
+    <div class="stat"><div class="v">${totalStock}</div><div class="k">${t('total_stock')}</div></div>
+    <div class="stat"><div class="v">${money(retailValue)}</div><div class="k">${t('retail_value')}</div></div>
+    <div class="stat"><div class="v">${money(costValue)}</div><div class="k">${t('cost_value')}</div></div>
+    <div class="stat"><div class="v">${lowCount}</div><div class="k">${t('low_stock_count')}</div></div>
+  </div>
+  <div class="card">
+    <div class="row" style="margin-bottom:12px"><h2 class="grow">${t('inventory')} <span class="muted">${visible.length} / ${state.products.length}</span></h2>
+      <button class="btn brass" id="add-product">${t('add_product')}</button></div>
+    <div class="row" style="margin-bottom:10px">
+      <label class="field grow" style="margin:0"><span>${t('search')}</span><input id="inv-search" value="${esc(state.invQuery)}" placeholder="${t('search')}"></label>
+      <label class="field" style="margin:0;min-width:130px"><span>${t('search_by')}</span><select id="inv-by">${byOptions}</select></label>
+      <label class="field" style="margin:0;min-width:130px"><span>${t('category')}</span><select id="inv-cat">${catOptions}</select></label>
+      <label class="field" style="margin:0;min-width:130px"><span>${t('sort')}</span><select id="inv-sort">${sortOptions}</select></label>
+      <button class="btn line" id="inv-clear" style="margin-top:18px">${t('clear_filters')}</button>
+    </div>
+    <div class="row" style="margin-bottom:12px">
+      <button class="btn line" id="export-products">${t('export_csv')}</button>
+      <button class="btn line" id="import-products">${t('import_csv')}</button>
+      <input type="file" id="import-file" accept=".csv,text/csv" hidden>
+      <button class="btn line" id="price-list">${t('price_list')}</button>
+      <button class="btn line" id="print-inventory">${t('print_inventory')}</button>
+    </div>
+    <p class="muted" style="font-size:12px;margin:0 0 12px" dir="ltr">${t('import_hint')}</p>
+    ${!state.products.length ? `<div class="err" style="background:#f7f1df;color:var(--forest-800);border-color:var(--brass-300)"><div class="row"><span class="grow">${t('sample_hint')}</span><button class="btn sm brass" id="load-samples">${t('sample_catalog')}</button></div></div>` : ''}
+    <div style="overflow:auto"><table class="list">
+      <thead><tr><th>${t('barcode')}</th><th>${t('inventory')}</th><th>${t('category')}</th><th>${t('unit')}</th><th>${t('cost')}</th><th>${t('price')}</th><th>${t('stock')}</th><th>${t('stop_sale')}</th><th>${t('expiry')}</th><th>${t('notes')}</th><th>${t('discount_pct')}</th><th>${t('tax_pct')}</th><th>${t('status')}</th><th></th></tr></thead>
+      <tbody>${rows || `<tr><td colspan="14" class="muted">${t('no_results')}</td></tr>`}</tbody></table></div>
+  </div>`;
+}
+function wireInventory() {
+  document.getElementById('add-product')?.addEventListener('click', () => productForm(null));
+  const search = document.getElementById('inv-search');
+  if (search) search.addEventListener('input', () => { state.invQuery = search.value; refreshInventory(); });
+  document.getElementById('inv-by')?.addEventListener('change', (e) => { state.invBy = e.target.value; render(); });
+  document.getElementById('inv-cat')?.addEventListener('change', (e) => { state.invCategory = e.target.value; render(); });
+  document.getElementById('inv-sort')?.addEventListener('change', (e) => { state.invSort = e.target.value; render(); });
+  document.getElementById('inv-clear')?.addEventListener('click', () => {
+    state.invQuery = ''; state.invBy = 'all'; state.invCategory = ''; state.invSort = 'name'; render();
+  });
+  document.getElementById('export-products')?.addEventListener('click', exportProductsCsv);
+  document.getElementById('import-products')?.addEventListener('click', () => document.getElementById('import-file')?.click());
+  document.getElementById('import-file')?.addEventListener('change', async (event) => {
+    const file = event.target.files?.[0];
+    if (file) await importProductsCsv(file);
+    event.target.value = '';
+  });
+  document.getElementById('price-list')?.addEventListener('click', showPriceList);
+  document.getElementById('print-inventory')?.addEventListener('click', showInventoryPrint);
+  document.getElementById('load-samples')?.addEventListener('click', loadSampleProducts);
+  $app.querySelectorAll('[data-card]').forEach((b) => b.addEventListener('click', () =>
+    productCard(state.products.find((p) => p.id === Number(b.dataset.card)))));
+  $app.querySelectorAll('[data-edit]').forEach((b) => b.addEventListener('click', () =>
+    productForm(state.products.find((p) => p.id === Number(b.dataset.edit)))));
+  $app.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm(`${t('del')}?`)) return;
+    try { await api('DELETE', `/api/products/${b.dataset.del}`); await loadData(); render(); }
+    catch (e) { alert(e.message); }
+  }));
+  $app.querySelectorAll('[data-stock]').forEach((b) => b.addEventListener('click', async () => {
+    const [id, delta] = b.dataset.stock.split(':').map(Number);
+    try { await api('POST', `/api/products/${id}/stock`, { delta }); await loadData(); render(); }
+    catch (e) { alert(e.message); }
+  }));
+  $app.querySelectorAll('[data-set]').forEach((b) => b.addEventListener('click', async () => {
+    const value = prompt(t('set_stock'));
+    if (value === null) return;
+    const p = state.products.find((x) => x.id === Number(b.dataset.set));
+    const delta = Number(value) - p.stock;
+    try { await api('POST', `/api/products/${b.dataset.set}/stock`, { delta }); await loadData(); render(); }
+    catch (e) { alert(e.message); }
+  }));
+}
+function refreshInventory() {
+  render();
+  const input = document.getElementById('inv-search');
+  if (input) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }
+}
+
+function productCard(product) {
+  if (!product) return;
+  const p = product;
+  const margin = p.price ? Math.round(((p.price - (p.cost || 0)) / p.price) * 100) : 0;
+  $modal.innerHTML = `
+  <div class="modal-back"><div class="modal" style="max-width:620px">
+    <div class="row" style="margin-bottom:12px"><h2 class="grow">${t('product_card')}</h2>
+      ${can('inventory.adjust') ? `<button class="btn line" id="pc-adjust">${t('stock')}</button>` : ''}
+      <button class="btn" id="pc-edit">${t('edit')}</button>
+      <button class="btn line" id="pc-close">${t('close')}</button></div>
+    <div class="card" style="margin:0">
+      <h2>${esc(p.name_ar)} <span class="muted">${esc(p.name_en)}</span></h2>
+      <div class="stats" style="margin-bottom:12px">
+        <div class="stat"><div class="v">${money(p.price || 0)}</div><div class="k">${t('price')}</div></div>
+        <div class="stat"><div class="v">${money(p.cost || 0)}</div><div class="k">${t('cost')}</div></div>
+        <div class="stat"><div class="v">${margin}%</div><div class="k">${t('margin')}</div></div>
+        <div class="stat"><div class="v">${p.stock}</div><div class="k">${t('stock')}</div></div>
+      </div>
+      <table class="list"><tbody>
+        <tr><th>${t('barcode')}</th><td dir="ltr">${esc(p.barcode || '—')}</td></tr>
+        <tr><th>${t('category')}</th><td>${esc(p.category || '—')}</td></tr>
+        <tr><th>${t('unit')}</th><td>${esc(p.unit || '—')}</td></tr>
+        <tr><th>${t('low_stock')}</th><td>${p.low_stock}</td></tr>
+        <tr><th>${t('expiry')}</th><td>${esc(p.expiry || t('no_expiry'))}</td></tr>
+        <tr><th>${t('stop_sale')}</th><td>${p.stop_sale ? t('stop_sale_on') : '—'}</td></tr>
+        <tr><th>${t('discount_pct')}</th><td>${Number(p.discount) || 0}%</td></tr>
+        <tr><th>${t('tax_pct')}</th><td>${Number(p.tax) || 0}%</td></tr>
+        <tr><th>${t('notes')}</th><td>${esc(p.note || '—')}</td></tr>
+        <tr><th>${t('status')}</th><td>${p.active ? t('active') : t('archived')}</td></tr>
+      </tbody></table>
+    </div>
+  </div></div>`;
+  document.getElementById('pc-close').addEventListener('click', () => { $modal.innerHTML = ''; });
+  document.getElementById('pc-edit').addEventListener('click', () => { $modal.innerHTML = ''; productForm(p); });
+  document.getElementById('pc-adjust')?.addEventListener('click', () => { $modal.innerHTML = ''; stockAdjustForm(p); });
+}
+
+function stockAdjustForm(product) {
+  openModal(`
+    <h2>${t('stock')} · ${esc(product.name_ar)}</h2>
+    <div class="err" id="sa-err" hidden></div>
+    <div class="stat" style="margin-bottom:10px"><div class="k">${t('stock')}</div><div class="v">${product.stock}</div></div>
+    <div class="row">
+      <label class="field grow"><span class="req">${t('qty')}</span><input id="sa-delta" type="number" step="1" placeholder="+10 / -2"></label>
+      <label class="field grow"><span>${t('reason')}</span><select id="sa-reason">
+        <option value="adjust">${t('inventory')}</option><option value="damaged">${t('refund')} / ${t('del')}</option>
+        <option value="count">${t('counted')}</option></select></label>
+    </div>
+    <label class="row"><input type="checkbox" id="sa-absolute"> <span>${t('counted')}</span></label>
+    <label class="field"><span>${t('notes')}</span><input id="sa-note"></label>
+    <div class="row" style="margin-top:14px">
+      <button class="btn grow" id="sa-save">${t('save')}</button>
+      <button class="btn line" id="sa-cancel">${t('cancel')}</button>
+    </div>`);
+  document.getElementById('sa-cancel').addEventListener('click', closeModal);
+  document.getElementById('sa-save').addEventListener('click', async () => {
+    try {
+      await api('POST', `/api/products/${product.id}/stock`, {
+        delta: Number(document.getElementById('sa-delta').value) || 0,
+        absolute: document.getElementById('sa-absolute').checked,
+        reason: document.getElementById('sa-reason').value,
+        note: document.getElementById('sa-note').value.trim(),
+        branch_id: state.branchId,
+      });
+      closeModal(); await loadData(); render(); toast(t('save'));
+    } catch (e) { modalError('sa-err', e); }
+  });
+}
+
+function showPrintTable(title, headers, rows) {
+  const head = headers.map((h) => `<th>${esc(h)}</th>`).join('');
+  const body = rows.map((row) => `<tr>${row.map((cell) => `<td>${cell}</td>`).join('')}</tr>`).join('');
+  $modal.innerHTML = `
+  <div class="modal-back"><div class="modal">
+    <div class="row no-print" style="margin-bottom:12px"><h2 class="grow">${esc(title)}</h2>
+      <button class="btn brass" id="pt-print">${t('print')}</button>
+      <button class="btn line" id="pt-close">${t('close')}</button></div>
+    <div class="card" style="margin:0"><h2 class="no-print">${esc(title)}</h2>
+      <div style="overflow:auto"><table class="list"><thead><tr>${head}</tr></thead><tbody>${body || `<tr><td colspan="${headers.length}" class="muted">—</td></tr>`}</tbody></table></div>
+    </div>
+  </div></div>`;
+  applyPrintPage('a4');
+  document.getElementById('pt-close').addEventListener('click', () => { $modal.innerHTML = ''; });
+  document.getElementById('pt-print').addEventListener('click', () => window.print());
+}
+
+function showPriceList() {
+  const products = state.products.filter((p) => p.active);
+  showPrintTable(t('price_list'), [t('barcode'), t('name_ar'), t('unit'), t('price')],
+    products.map((p) => [esc(p.barcode || '—'), esc(state.lang === 'ar' ? p.name_ar : p.name_en || p.name_ar), esc(p.unit || '—'), money(p.price || 0)]));
+}
+
+function showInventoryPrint() {
+  const products = state.products.filter((p) => p.active);
+  showPrintTable(t('inventory'), [t('barcode'), t('name_ar'), t('category'), t('unit'), t('cost'), t('price'), t('stock'), t('expiry')],
+    products.map((p) => [esc(p.barcode || '—'), esc(state.lang === 'ar' ? p.name_ar : p.name_en || p.name_ar), esc(p.category || '—'), esc(p.unit || '—'), money(p.cost || 0), money(p.price || 0), String(p.stock), esc(p.expiry || '—')]));
+}
+
+async function loadSampleProducts() {
+  try {
+    const products = [
+      { barcode: '6281007000011', name_ar: 'قهوة عربية 250 جم', name_en: 'Arabic Coffee 250g', category: 'قهوة', unit: '250 جم', price: 1995, cost: 1450, stock: 42, low_stock: 8, expiry: '2027-05-01', note: 'منتج أساسي', discount: 0, tax: 15, active: true },
+      { barcode: '6281007000028', name_ar: 'حليب كامل الدسم 1 لتر', name_en: 'Full Cream Milk 1L', category: 'ألبان', unit: '1 لتر', price: 550, cost: 420, stock: 120, low_stock: 20, expiry: '2026-12-28', note: 'يباع بسرعة', discount: 0, tax: 15, active: true },
+      { barcode: '6281007000035', name_ar: 'بيض بلدي 30 حبة', name_en: 'Farm Eggs 30pcs', category: 'بيض', unit: '30 حبة', price: 1895, cost: 1550, stock: 36, low_stock: 10, expiry: '2027-01-15', note: '', discount: 0, tax: 15, active: true },
+      { barcode: '6281007000042', name_ar: 'أرز بسمتي 5 كجم', name_en: 'Basmati Rice 5kg', category: 'مواد غذائية', unit: '5 كجم', price: 3995, cost: 3250, stock: 18, low_stock: 6, expiry: '2027-08-20', note: 'عرض الجملة', discount: 5, tax: 15, active: true },
+      { barcode: '6281007000059', name_ar: 'زيت دوار الشمس 1.5 لتر', name_en: 'Sunflower Oil 1.5L', category: 'زيوت', unit: '1.5 لتر', price: 2295, cost: 1870, stock: 54, low_stock: 12, expiry: '2027-03-10', note: '', discount: 0, tax: 15, active: true },
+      { barcode: '6281007000066', name_ar: 'ماء معدني 600 مل', name_en: 'Mineral Water 600ml', category: 'مشروبات', unit: '600 مل', price: 150, cost: 80, stock: 240, low_stock: 40, expiry: '2027-06-01', note: '', discount: 0, tax: 15, active: true },
+      { barcode: '6281007000073', name_ar: 'شاي أخضر 100 كيس', name_en: 'Green Tea 100 bags', category: 'مشروبات', unit: '100 كيس', price: 1595, cost: 1120, stock: 27, low_stock: 8, expiry: '2027-09-12', note: '', discount: 0, tax: 15, active: true },
+      { barcode: '6281007000080', name_ar: 'تمر سكري 500 جم', name_en: 'Sukari Dates 500g', category: 'تمور', unit: '500 جم', price: 2495, cost: 1900, stock: 22, low_stock: 6, expiry: '2027-02-18', note: 'منتج محلي', discount: 0, tax: 15, active: true },
+      { barcode: '6281007000097', name_ar: 'دقيق فاخر 2 كجم', name_en: 'Premium Flour 2kg', category: 'مواد غذائية', unit: '2 كجم', price: 1250, cost: 920, stock: 63, low_stock: 15, expiry: '2027-04-05', note: '', discount: 0, tax: 15, active: true },
+      { barcode: '6281007000103', name_ar: 'عصير برتقال 1 لتر', name_en: 'Orange Juice 1L', category: 'مشروبات', unit: '1 لتر', price: 895, cost: 610, stock: 48, low_stock: 10, expiry: '2026-12-24', note: 'قريب الانتهاء', discount: 10, tax: 15, active: true },
+      { barcode: '6281007000110', name_ar: 'جبن شيدر 200 جم', name_en: 'Cheddar Cheese 200g', category: 'ألبان', unit: '200 جم', price: 1395, cost: 1050, stock: 31, low_stock: 8, expiry: '2027-01-30', note: '', discount: 0, tax: 15, active: true },
+      { barcode: '6281007000127', name_ar: 'مناديل ورقية 6 علب', name_en: 'Tissue Boxes 6pcs', category: 'منظفات', unit: '6 علب', price: 1795, cost: 1320, stock: 44, low_stock: 10, expiry: '', note: '', discount: 0, tax: 15, active: true },
+      { barcode: '6281007000134', name_ar: 'صابون غسيل 3 لتر', name_en: 'Laundry Detergent 3L', category: 'منظفات', unit: '3 لتر', price: 2195, cost: 1650, stock: 19, low_stock: 6, expiry: '', note: 'عرض عائلي', discount: 0, tax: 15, active: true },
+      { barcode: '6281007000141', name_ar: 'بطاطس مقلية 1 كجم', name_en: 'Frozen Fries 1kg', category: 'مجمدة', unit: '1 كجم', price: 1495, cost: 1080, stock: 0, low_stock: 8, expiry: '2027-07-19', note: 'نفذت الكمية', discount: 0, tax: 15, active: true },
+      { barcode: '6281007000158', name_ar: 'شوكولاتة داكنة 100 جم', name_en: 'Dark Chocolate 100g', category: 'حلويات', unit: '100 جم', price: 1195, cost: 780, stock: 12, low_stock: 4, expiry: '2027-03-22', note: 'إيقاف مؤقت', discount: 0, tax: 15, stop_sale: true, active: true },
+    ];
+    const res = await api('POST', '/api/products/import', { products });
+    alert(`${t('sample_catalog')} ✓  +${res.inserted}`);
+    await loadData();
+    render();
+  } catch (e) { alert(e.message || String(e)); }
+}
+
+function exportProductsCsv() {
+  const headers = ['barcode', 'name_ar', 'name_en', 'category', 'unit', 'price', 'cost', 'stock', 'low_stock', 'expiry', 'stop_sale', 'note', 'discount', 'tax', 'active'];
+  const cell = (value) => {
+    const text = String(value ?? '');
+    return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  };
+  const rows = state.products.map((p) => [
+    p.barcode || '', p.name_ar || '', p.name_en || '', p.category || '', p.unit || '',
+    money(p.price), money(p.cost || 0), p.stock, p.low_stock, p.expiry || '',
+    p.stop_sale ? 1 : 0, p.note || '', p.discount || 0, p.tax ?? 15, p.active ? 1 : 0,
+  ]);
+  const csv = '\uFEFF' + [headers, ...rows].map((row) => row.map(cell).join(',')).join('\r\n');
+  downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), `sns-products-${todayStr()}.csv`);
+}
+
+function parseCsv(text) {
+  const rows = [];
+  let row = [], cell = '', quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quoted) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') { cell += '"'; i++; }
+        else quoted = false;
+      } else cell += ch;
+    } else if (ch === '"') quoted = true;
+    else if (ch === ',') { row.push(cell); cell = ''; }
+    else if (ch === '\n') { row.push(cell); rows.push(row); row = []; cell = ''; }
+    else if (ch !== '\r') cell += ch;
+  }
+  if (cell.length || row.length) { row.push(cell); rows.push(row); }
+  return rows.filter((r) => r.some((c) => String(c).trim()));
+}
+
+async function importProductsCsv(file) {
+  try {
+    const rows = parseCsv(await file.text());
+    if (rows.length < 2) throw new Error(t('import_hint'));
+    const header = rows[0].map((h) => String(h).replace(/^\uFEFF/, '').trim().toLowerCase());
+    const col = (...names) => header.findIndex((h) => names.includes(h));
+    const iBarcode = col('barcode', 'الباركود');
+    const iAr = col('name_ar', 'arabic_name', 'الاسم بالعربية');
+    const iEn = col('name_en', 'english_name', 'الاسم بالإنجليزية');
+    const iCategory = col('category', 'القسم');
+    const iUnit = col('unit', 'الوحدة');
+    const iPrice = col('price', 'السعر');
+    const iCost = col('cost', 'سعر التكلفة');
+    const iStock = col('stock', 'المخزون');
+    const iLow = col('low_stock', 'low', 'حد التنبيه');
+    const iExpiry = col('expiry', 'تاريخ الانتهاء');
+    const iStop = col('stop_sale', 'إيقاف البيع');
+    const iNote = col('note', 'ملاحظة');
+    const iDiscount = col('discount', 'خصم');
+    const iTax = col('tax', 'vat', 'ضريبة');
+    const iActive = col('active', 'فعال');
+    if (iAr < 0 && iEn < 0) throw new Error(t('import_hint'));
+    const products = rows.slice(1).map((row) => {
+      const value = (index) => index >= 0 ? String(row[index] ?? '').trim() : '';
+      const active = value(iActive);
+      return {
+        barcode: value(iBarcode),
+        name_ar: value(iAr),
+        name_en: value(iEn),
+        category: value(iCategory),
+        unit: value(iUnit),
+        price: toHalalas(value(iPrice)),
+        cost: toHalalas(value(iCost)),
+        stock: Math.round(Number(value(iStock)) || 0),
+        low_stock: value(iLow) === '' ? 5 : Math.round(Number(value(iLow)) || 0),
+        expiry: value(iExpiry),
+        stop_sale: ['1', 'true', 'yes'].includes(value(iStop).toLowerCase()),
+        note: value(iNote),
+        discount: Math.round(Number(value(iDiscount)) || 0),
+        tax: value(iTax) === '' ? 15 : Math.round(Number(value(iTax)) || 0),
+        active: active === '' ? true : !['0', 'false', 'no', 'archived'].includes(active.toLowerCase()),
+      };
+    });
+    const res = await api('POST', '/api/products/import', { products });
+    alert(`${t('import_csv')} ✓  +${res.inserted}  ↻${res.updated}`);
+    await loadData();
+    render();
+  } catch (e) {
+    alert(e.message || String(e));
+  }
+}
+
+function makeBarcode() {
+  let body = '200';
+  for (let i = 0; i < 9; i++) body += Math.floor(Math.random() * 10);
+  let sum = 0;
+  for (let i = 0; i < 12; i++) sum += Number(body[i]) * (i % 2 === 0 ? 1 : 3);
+  return body + String((10 - (sum % 10)) % 10);
+}
+function productForm(product) {
+  const store = state.settings.store || {};
+  const vatIncluded = store.vat_included !== false;
+  const vatEnabled = store.vat_enabled !== false;
+  const p = product || { name_ar: '', name_en: '', category: '', barcode: '', unit: '', price: '', cost: 0, stock: 0, low_stock: 5, expiry: '', stop_sale: 0, note: '', discount: 0, tax: 15, active: 1 };
+  const taxOn = Number(p.tax ?? 15) > 0;
+  const shownPrice = (!vatIncluded && taxOn && p.id && p.price) ? Math.round(p.price / 1.15) : p.price;
+  $modal.innerHTML = `
+  <div class="modal-back"><div class="modal" style="max-width:680px">
+    <h2>${product ? t('edit') : t('add_product')}</h2>
+    <div class="err" id="pf-err" hidden></div>
+    <label class="field"><span>${t('barcode')}</span>
+      <div class="row">
+        <input class="grow" id="pf-barcode" dir="ltr" value="${esc(p.barcode || '')}" autocomplete="off" placeholder="${t('barcode_input')}">
+        <button type="button" class="btn line sm" id="pf-gen">${t('generate_barcode')}</button>
+      </div>
+    </label>
+    <div class="row">
+      <label class="field grow"><span class="req">${t('name_ar')}</span><input id="pf-ar" value="${esc(p.name_ar)}"></label>
+      <label class="field grow"><span class="req">${t('name_en')}</span><input id="pf-en" dir="ltr" value="${esc(p.name_en)}"></label>
+    </div>
+    <div class="row">
+      <label class="field grow"><span class="req">${t('price')}</span><input id="pf-price" type="number" min="0" step="0.01" value="${shownPrice ? money(shownPrice) : ''}"></label>
+      <label class="field grow"><span>${t('cost')}</span><input id="pf-cost" type="number" min="0" step="0.01" value="${p.cost ? money(p.cost) : ''}"></label>
+    </div>
+    <p class="muted" style="font-size:12px;margin:2px 0 6px">${vatIncluded ? t('price_includes_vat') : t('price_excludes_vat')}</p>
+    <div class="row">
+      <label class="field grow"><span>${t('stock')}</span><input id="pf-stock" type="number" min="0" value="${p.stock}"></label>
+      <label class="field grow"><span>${t('low_stock')}</span><input id="pf-low" type="number" min="0" value="${p.low_stock}"></label>
+    </div>
+    <label class="row" style="margin:8px 0"><input type="checkbox" id="pf-vat" ${taxOn ? 'checked' : ''} ${vatEnabled ? '' : 'disabled'}> <span>${t('apply_vat')}</span></label>
+    ${vatEnabled ? '' : `<p class="muted" style="font-size:12px;margin:0 0 6px">${t('vat_disabled_note')}</p>`}
+    <details class="advanced">
+      <summary>${t('more_details')}</summary>
+      <div class="row">
+        <label class="field grow"><span>${t('category')}</span><input id="pf-cat" value="${esc(p.category)}"></label>
+        <label class="field grow"><span>${t('unit')}</span><input id="pf-unit" value="${esc(p.unit || '')}" placeholder="1 kg / 250 ml"></label>
+      </div>
+      <div class="row">
+        <label class="field grow"><span>${t('wholesale')}</span><input id="pf-wholesale" type="number" min="0" step="0.5" value="${p.wholesale ? money(p.wholesale) : ''}"></label>
+        <label class="field grow"><span>SKU</span><input id="pf-sku" dir="ltr" value="${esc(p.sku || '')}"></label>
+        <label class="field grow"><span>${t('variant')}</span><input id="pf-variant" value="${esc(p.variant_label || '')}" placeholder="Size / colour"></label>
+      </div>
+      <div class="row">
+        <label class="field grow"><span>${t('expiry')}</span><input id="pf-expiry" type="date" value="${esc(p.expiry || '')}"></label>
+        <label class="field grow"><span>${t('discount_pct')}</span><input id="pf-discount" type="number" min="0" max="100" value="${Number(p.discount) || 0}"></label>
+      </div>
+      <label class="field"><span>${t('supplier')}</span><select id="pf-supplier"><option value="">—</option>${(state.suppliers || []).map((sp) =>
+        `<option value="${sp.id}"${sp.id === p.supplier_id ? ' selected' : ''}>${esc(sp.name)}</option>`).join('')}</select></label>
+      <label class="field"><span>${t('notes')}</span><input id="pf-note" value="${esc(p.note || '')}"></label>
+      <label class="field"><span>${t('description')}</span><input id="pf-desc" value="${esc(p.description || '')}"></label>
+      <div class="row">
+        <label class="row"><input type="checkbox" id="pf-stop" ${p.stop_sale ? 'checked' : ''}> <span>${t('stop_sale')}</span></label>
+        <label class="row"><input type="checkbox" id="pf-active" ${p.active ? 'checked' : ''}> <span>${t('active')}</span></label>
+      </div>
+    </details>
+    <div class="row" style="margin-top:14px">
+      <button class="btn grow" id="pf-save">${t('save')}</button>
+      <button class="btn line" id="pf-cancel">${t('cancel')}</button>
+    </div>
+  </div></div>`;
+  document.getElementById('pf-gen').addEventListener('click', () => {
+    document.getElementById('pf-barcode').value = makeBarcode();
+  });
+  document.getElementById('pf-cancel').addEventListener('click', () => { $modal.innerHTML = ''; });
+  document.getElementById('pf-save').addEventListener('click', async () => {
+    const barcodeBox = document.getElementById('pf-barcode');
+    if (!barcodeBox.value.trim()) barcodeBox.value = makeBarcode();
+    const taxChecked = document.getElementById('pf-vat').checked;
+    let price = toHalalas(document.getElementById('pf-price').value);
+    if (vatEnabled && !vatIncluded && taxChecked) price = Math.round(price * 1.15);
+    const body = {
+      name_ar: document.getElementById('pf-ar').value,
+      name_en: document.getElementById('pf-en').value,
+      category: document.getElementById('pf-cat').value,
+      barcode: barcodeBox.value.trim(),
+      unit: document.getElementById('pf-unit').value.trim(),
+      price,
+      cost: toHalalas(document.getElementById('pf-cost').value),
+      stock: Number(document.getElementById('pf-stock').value) || 0,
+      low_stock: Number(document.getElementById('pf-low').value) || 0,
+      expiry: document.getElementById('pf-expiry').value,
+      stop_sale: document.getElementById('pf-stop').checked,
+      note: document.getElementById('pf-note').value.trim(),
+      wholesale: toHalalas(document.getElementById('pf-wholesale').value),
+      sku: document.getElementById('pf-sku').value.trim(),
+      variant_label: document.getElementById('pf-variant').value.trim(),
+      supplier_id: Number(document.getElementById('pf-supplier').value) || null,
+      description: document.getElementById('pf-desc').value.trim(),
+      discount: Number(document.getElementById('pf-discount').value) || 0,
+      tax: vatEnabled ? (taxChecked ? 15 : 0) : (p.tax ?? 15),
+      active: document.getElementById('pf-active').checked,
+    };
+    try {
+      if (product) await api('PUT', `/api/products/${product.id}`, body);
+      else await api('POST', '/api/products', body);
+      $modal.innerHTML = '';
+      await loadData(); render();
+    } catch (e) {
+      const err = document.getElementById('pf-err');
+      err.textContent = e.message; err.hidden = false;
+    }
+  });
+}
+
+// ---------- sales ----------
+async function loadSales() {
+  const res = await api('GET', `/api/sales?from=${dayStart(state.range.from)}&to=${dayEnd(state.range.to)}&limit=200`);
+  state.sales = res.sales;
+}
+function viewSales() {
+  const rows = state.sales.map((s) => `
+    <tr class="${s.status === 'voided' ? 'voided' : ''}">
+      <td>${esc(s.number)}</td><td>${fmtTime(s.ts)}</td><td>${money(s.total)}</td>
+      <td>${payName(s.payment)}</td>
+      <td>${s.status === 'voided' ? `<span class="pill no">${t('voided')}</span>` : `<span class="pill">${t('completed')}</span>`}</td>
+      <td class="row" style="justify-content:flex-end">
+        <button class="btn sm" data-sale="${s.id}">${t('view_r')}</button>
+        ${s.status === 'completed' && can('sales.return') ? `<button class="btn line sm" data-return="${s.id}">${t('refund')}</button>` : ''}
+      </td>
+    </tr>`).join('');
+  return `
+  <div class="card">
+    <h2>${t('sales')}</h2>
+    <div class="row" style="margin-bottom:12px">
+      <label class="field grow"><span>${t('from')}</span><input type="date" id="sale-from" value="${state.range.from}"></label>
+      <label class="field grow"><span>${t('to')}</span><input type="date" id="sale-to" value="${state.range.to}"></label>
+      <button class="btn" id="sale-apply" style="margin-top:18px">${t('apply')}</button>
+    </div>
+    <div style="overflow:auto"><table class="list">
+      <thead><tr><th>${t('number')}</th><th>${t('time')}</th><th>${t('total')}</th><th>${t('payment')}</th><th>${t('status')}</th><th></th></tr></thead>
+      <tbody>${rows || `<tr><td colspan="6" class="muted">—</td></tr>`}</tbody></table></div>
+  </div>`;
+}
+async function wireSales() {
+  if (!state.salesLoaded) {
+    state.salesLoaded = true;
+    try { await loadSales(); render(); return; } catch { /* shown below */ }
+  }
+  const apply = async () => {
+    state.range.from = document.getElementById('sale-from').value || todayStr();
+    state.range.to = document.getElementById('sale-to').value || todayStr();
+    await loadSales(); render();
+  };
+  document.getElementById('sale-apply')?.addEventListener('click', apply);
+  $app.querySelectorAll('[data-sale]').forEach((b) => b.addEventListener('click', async () => {
+    const res = await api('GET', `/api/sales/${b.dataset.sale}`);
+    showReceipt(res.sale, res.items);
+  }));
+  $app.querySelectorAll('[data-return]').forEach((b) => b.addEventListener('click', () => returnForm(Number(b.dataset.return))));
+}
+
+async function returnForm(saleId) {
+  let res;
+  try { res = await api('GET', `/api/sales/${saleId}`); }
+  catch (e) { return toast(e.message, true); }
+  const items = res.items || [];
+  const nameOf = (i) => (state.lang === 'ar' ? i.name_ar : i.name_en || i.name_ar);
+  const rows = items.map((i, idx) => `<tr>
+      <td><input type="checkbox" class="ret-pick" data-idx="${idx}" checked></td>
+      <td>${esc(nameOf(i))}</td>
+      <td class="muted">${i.qty}</td>
+      <td><input class="ret-qty" data-idx="${idx}" type="number" min="1" max="${i.qty}" value="${i.qty}" style="width:74px"></td>
+      <td>${money(i.price)}</td>
+    </tr>`).join('');
+  openModal(`
+    <h2>${t('refund')} · ${esc(res.sale.number)}</h2>
+    <p class="muted" style="font-size:12.5px">${t('refund_hint')}</p>
+    <div class="err" id="ret-err" hidden></div>
+    <table class="list"><thead><tr><th></th><th>${t('product')}</th><th>${t('qty')}</th><th>${t('refund_qty')}</th><th>${t('price')}</th></tr></thead>
+      <tbody>${rows}</tbody></table>
+    <div class="row" style="margin-top:10px">
+      <label class="field grow"><span>${t('refund_method')}</span><select id="ret-method">
+        <option value="cash">${t('cash')}</option><option value="card">${t('card')}</option>
+        <option value="mada">${t('mada')}</option><option value="account">${t('credit')}</option></select></label>
+      <label class="field grow"><span>${t('reason')}</span><input id="ret-reason"></label>
+    </div>
+    <div class="ret-summary"><span>${t('refund_total')}</span><b id="ret-total">${money(0)}</b></div>
+    <div class="row" style="margin-top:14px">
+      <button class="btn grow" id="ret-save">${t('refund')}</button>
+      <button class="btn line" id="ret-cancel">${t('cancel')}</button>
+    </div>`);
+  const qtyInput = (idx) => document.querySelector(`.ret-qty[data-idx="${idx}"]`);
+  const pickedLines = () => items.reduce((lines, item, idx) => {
+    const box = document.querySelector(`.ret-pick[data-idx="${idx}"]`);
+    if (!box || !box.checked) return lines;
+    const qty = Math.min(item.qty, Math.max(1, Number(qtyInput(idx).value) || 1));
+    lines.push({ product_id: Number(item.product_id), qty });
+    return lines;
+  }, []);
+  const totalOf = () => items.reduce((sum, item, idx) => {
+    const box = document.querySelector(`.ret-pick[data-idx="${idx}"]`);
+    if (!box || !box.checked) return sum;
+    const qty = Math.min(item.qty, Math.max(1, Number(qtyInput(idx).value) || 1));
+    return sum + item.price * qty;
+  }, 0);
+  const paint = () => {
+    const total = totalOf();
+    document.getElementById('ret-total').textContent = money(total);
+    const save = document.getElementById('ret-save');
+    save.textContent = `${t('refund')} ${money(total)}`;
+    save.disabled = total === 0;
+  };
+  document.querySelectorAll('.ret-pick, .ret-qty').forEach((el) => {
+    el.addEventListener('change', paint);
+    el.addEventListener('input', paint);
+  });
+  paint();
+  document.getElementById('ret-cancel').addEventListener('click', closeModal);
+  document.getElementById('ret-save').addEventListener('click', async () => {
+    const lines = pickedLines();
+    if (!lines.length) return modalError('ret-err', new Error(t('return_items')));
+    const save = document.getElementById('ret-save');
+    save.disabled = true;
+    try {
+      await api('POST', '/api/returns', {
+        sale_id: saleId, items: lines,
+        refund_method: document.getElementById('ret-method').value,
+        reason: document.getElementById('ret-reason').value.trim(),
+        branch_id: state.branchId,
+      });
+      closeModal();
+      state.report = null; state.dashboard = null; state.loaded = {};
+      await loadData();
+      await loadSales();
+      render();
+      toast(t('refund'));
+    } catch (e) { modalError('ret-err', e); save.disabled = false; }
+  });
+}
+
+// ---------- reports ----------
+function viewReports() {
+  const r = state.report;
+  const sellerName = state.settings?.seller?.name || '';
+  const low = state.products
+    .filter((p) => p.active && p.stock <= p.low_stock)
+    .sort((a, b) => a.stock - b.stock)
+    .slice(0, 8);
+  const lowRows = low.map((p) => `<tr><td><b>${esc(state.lang === 'ar' ? p.name_ar : p.name_en || p.name_ar)}</b></td><td><span class="badge${p.stock <= 0 ? ' out' : ' low'}">${p.stock}</span></td><td>${p.low_stock}</td></tr>`).join('');
+  const head = `
+    <div class="card dash-head">
+      <div class="grow"><h2>${t('dashboard')}</h2><p class="muted">${esc(sellerName)}</p></div>
+      <div class="row">
+        <input type="date" id="rep-from" value="${state.range.from}">
+        <input type="date" id="rep-to" value="${state.range.to}">
+        <button class="btn line" id="rep-apply">${t('apply')}</button>
+        <button class="btn brass" id="dash-sell">${t('start_selling')}</button>
+      </div>
+    </div>`;
+  if (!r) return `${head}<div class="card"><p class="muted">…</p></div>`;
+  const stats = [
+    [t('gross_t'), money(r.totals.gross)], [t('sales_count'), r.totals.count],
+    [t('avg_t'), money(r.totals.count ? Math.round(r.totals.total / r.totals.count) : 0)],
+    [t('net_t'), money(r.totals.net)], [t('vat_t'), money(r.totals.vat)],
+  ].map(([k, v]) => `<div class="stat"><div class="v">${v}</div><div class="k">${k}</div></div>`).join('');
+  const payments = Object.entries(r.byPayment).map(([k, v]) => `<tr><td>${t(k)}</td><td>${money(v)}</td></tr>`).join('');
+  const top = r.top.map((p) => `<tr><td>${esc(p.name)}</td><td>${p.qty}</td><td>${money(p.total)}</td></tr>`).join('');
+  return `${head}
+    <div class="stats">${stats}</div>
+    <div class="dash-cols">
+      <div class="card"><h3>${t('by_payment')}</h3>
+        <table class="list"><tbody>${payments || '<tr><td class="muted">—</td></tr>'}</tbody></table></div>
+      <div class="card"><h3>${t('top_products')}</h3>
+        <table class="list"><tbody>${top || '<tr><td class="muted">—</td></tr>'}</tbody></table></div>
+    </div>
+    <div class="card"><h3>${t('low_stock_alerts')}</h3>
+      <table class="list"><thead><tr><th>${t('inventory')}</th><th>${t('stock')}</th><th>${t('low_stock')}</th></tr></thead>
+      <tbody>${lowRows || `<tr><td class="muted" colspan="3">${t('no_alerts')}</td></tr>`}</tbody></table>
+    </div>`;
+}
+function wireReports() {
+  if (!state.reportLoaded) {
+    state.reportLoaded = true;
+    api('GET', `/api/report?from=${dayStart(state.range.from)}&to=${dayEnd(state.range.to)}`)
+      .then((r) => { state.report = r; render(); }).catch(() => {});
+  }
+  document.getElementById('dash-sell')?.addEventListener('click', () => { state.view = 'pos'; render(); });
+  document.getElementById('rep-apply')?.addEventListener('click', async () => {
+    state.range.from = document.getElementById('rep-from').value || todayStr();
+    state.range.to = document.getElementById('rep-to').value || todayStr();
+    state.report = await api('GET', `/api/report?from=${dayStart(state.range.from)}&to=${dayEnd(state.range.to)}`);
+    render();
+  });
+}
+
+// ---------- settings ----------
+function viewSettings() {
+  const s = state.settings;
+  const seller = s.seller || {};
+  const st = s.store || {};
+  const r = s.receipt || {};
+  const sectionHead = (num, title, hint) => `<div class="settings-block-head">
+    <span class="settings-num">${num}</span>
+    <div><h2>${title}</h2><p>${hint}</p></div>
+  </div>`;
+  return `
+  <div class="settings-page">
+    <header class="settings-head">
+      <div>
+        <span class="settings-eyebrow">${t('app')}</span>
+        <h1>${t('settings')}</h1>
+        <p>${t('settings_intro')}</p>
+      </div>
+      <nav class="settings-nav" aria-label="${t('settings')}">
+        <a href="#settings-business">${t('settings_group_business')}</a>
+        <a href="#settings-store">${t('settings_group_store')}</a>
+        ${can('settings.manage') ? `<a href="#settings-receipt">${t('settings_group_receipt')}</a>` : ''}
+        <a href="#settings-system">${t('settings_group_system')}</a>
+      </nav>
+    </header>
+
+    <section class="settings-block" id="settings-business">
+      ${sectionHead('01', t('settings_group_business'), t('settings_group_business_hint'))}
+      <div class="card">
+        <div class="err" id="set-err" hidden></div>
+        <div class="settings-subhead">${t('business_identity')}</div>
+        <label class="field"><span class="req">${t('seller_name')}</span><input id="se-name" value="${esc(seller.name || '')}"></label>
+        <label class="field"><span>${t('store_logo')}</span><input id="se-logo" type="file" accept="image/png,image/jpeg,image/webp"></label>
+        <p class="muted" style="font-size:12px;margin:2px 0 8px">${t('logo_hint')}</p>
+        <input type="hidden" id="se-logo-value" value="${esc(seller.logo || '')}">
+        <div class="row" id="se-logo-row" style="margin-bottom:8px" ${seller.logo ? '' : 'hidden'}>
+          <img id="se-logo-img" ${seller.logo ? `src="${esc(seller.logo)}"` : ''} alt="" style="max-width:180px;max-height:72px;object-fit:contain;border:1px solid var(--line);padding:4px;background:#fff">
+          <button type="button" class="btn line sm" id="se-logo-remove">${t('remove_logo')}</button>
+        </div>
+        <div class="settings-form-grid">
+          <label class="field"><span>${t('vat_no')}</span><input id="se-vat" dir="ltr" value="${esc(seller.vat || '')}" placeholder="3xxxxxxxxxxxxx3"></label>
+        </div>
+        <div class="settings-subhead">${t('business_address')}</div>
+        <div class="settings-form-grid">
+          <label class="field span-2"><span>${t('address')}</span><input id="se-addr" value="${esc(seller.address || '')}"></label>
+          <label class="field"><span>${t('street_name')}</span><input id="se-street" value="${esc(seller.street || '')}"></label>
+          <label class="field"><span>${t('building_no')}</span><input id="se-building" dir="ltr" value="${esc(seller.building || '')}" placeholder="0000"></label>
+          <label class="field"><span>${t('district')}</span><input id="se-district" value="${esc(seller.district || '')}"></label>
+          <label class="field"><span>${t('city')}</span><input id="se-city" value="${esc(seller.city || '')}"></label>
+          <label class="field"><span>${t('postal')}</span><input id="se-postal" dir="ltr" value="${esc(seller.postal || '')}" placeholder="00000"></label>
+        </div>
+        <div class="settings-subhead">${t('invoice_numbering')}</div>
+        <div class="settings-form-grid">
+          <label class="field"><span>${t('prefix')}</span><input id="se-prefix" dir="ltr" value="${esc(s.prefix || 'SNS')}"></label>
+        </div>
+        <button class="btn" id="se-save">${t('save')}</button>
+      </div>
+    </section>
+
+    <section class="settings-block" id="settings-store">
+      ${sectionHead('02', t('settings_group_store'), t('settings_group_store_hint'))}
+      <div class="card">
+        <h2>${t('branch_settings')}</h2>
+        <div class="err" id="store-err" hidden></div>
+        <div class="settings-subhead">${t('store_contact')}</div>
+        <div class="settings-form-grid">
+          <label class="field"><span>${t('phone')}</span><input id="st-phone" dir="ltr" value="${esc(st.phone || '')}"></label>
+          <label class="field"><span>${t('email')}</span><input id="st-email" type="email" dir="ltr" value="${esc(st.email || '')}"></label>
+        </div>
+        <div class="settings-subhead">${t('currency_precision')}</div>
+        <div class="settings-form-grid settings-form-grid-3">
+          <label class="field"><span>${t('currency_name')}</span><input id="st-currency" value="${esc(st.currency || 'SAR')}"></label>
+          <label class="field"><span>${t('decimal_currency')}</span><select id="st-cur-dec">${[0,2,3].map((n) => `<option value="${n}" ${Number(st.currency_decimals ?? 2) === n ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+          <label class="field"><span>${t('decimal_quantity')}</span><select id="st-qty-dec">${[0,2,3].map((n) => `<option value="${n}" ${Number(st.quantity_decimals ?? 2) === n ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+        </div>
+        <div class="settings-subhead">${t('tax_settings')}</div>
+        <label class="row" style="margin:4px 0"><input type="checkbox" id="st-vat-enabled" ${st.vat_enabled !== false ? 'checked' : ''}> <span>${t('vat_enabled_label')}</span></label>
+        <label class="row" style="margin:4px 0"><input type="checkbox" id="st-vat-included" ${st.vat_included !== false ? 'checked' : ''}> <span>${t('vat_included_label')}</span></label>
+        <p class="muted" style="font-size:12px;margin:0 0 6px">${st.vat_included !== false ? t('price_includes_vat') : t('price_excludes_vat')}</p>
+        <div class="settings-subhead">${t('sales_behavior')}</div>
+        <label class="row" style="margin:4px 0"><input type="checkbox" id="st-negative" ${st.allow_negative ? 'checked' : ''}> <span>${t('allow_negative')}</span></label>
+        <label class="row" style="margin:4px 0"><input type="checkbox" id="st-expiry" ${st.expiry_alert !== false ? 'checked' : ''}> <span>${t('expiry_alert')}</span></label>
+        <label class="row" style="margin:4px 0"><input type="checkbox" id="st-loss" ${st.allow_loss ? 'checked' : ''}> <span>${t('allow_loss')}</span></label>
+        <label class="row" style="margin:4px 0"><input type="checkbox" id="st-profit" ${st.show_profit ? 'checked' : ''}> <span>${t('show_profit')}</span></label>
+        <label class="row" style="margin:4px 0"><input type="checkbox" id="st-merge" ${st.merge_returns ? 'checked' : ''}> <span>${t('merge_returns')}</span></label>
+        <button class="btn" id="store-save" style="margin-top:10px">${t('save')}</button>
+      </div>
+      <div class="card" id="zatca-card" ${state.features?.includes('zatca') ? '' : 'hidden'}>
+        <h2>${t('zatca_title')}</h2>
+        <div class="err" id="zatca-err" hidden></div>
+        <div id="zatca-body"><p>…</p></div>
+      </div>
+    </section>
+
+    ${can('settings.manage') ? `<section class="settings-block" id="settings-receipt">
+      ${sectionHead('03', t('settings_group_receipt'), t('settings_group_receipt_hint'))}
+      ${designerCard()}
+    </section>` : ''}
+
+    <section class="settings-block" id="settings-system">
+      ${sectionHead('04', t('settings_group_system'), t('settings_group_system_hint'))}
+      <div class="settings-two-col">
+        <div class="card">
+          <h2>${t('data_tools')}</h2>
+          <p class="muted" style="font-size:12px">${t('backup_hint')}</p>
+          <button class="btn" id="backup-btn">${t('backup')}</button>
+          <button class="btn line" id="restore-btn" style="margin-inline-start:8px">${t('restore')}</button>
+          <input type="file" id="restore-file" accept="application/json,.json" hidden>
+          <p class="muted" style="font-size:12px;margin-top:8px">${t('restore_hint')}</p>
+        </div>
+        <div class="card">
+          <h2>${t('change_pass')}</h2>
+          <div class="err" id="pw-err" hidden></div>
+          <label class="field"><span>${t('current_pass')}</span><input type="password" id="pw-cur"></label>
+          <label class="field"><span>${t('new_pass')}</span><input type="password" id="pw-new"></label>
+          <button class="btn" id="pw-save">${t('change_pass')}</button>
+        </div>
+      </div>
+      <div class="card brand-about" style="margin-top:12px">
+        <img src="/brand/social/sns-pos-marketing-1200x628.png" alt="SnS POS. Every sale, clearly managed." width="1200" height="628" loading="lazy">
+        <div>
+          <h2>SnS POS</h2>
+          <p class="muted">${t('about_tagline')}</p>
+        </div>
+      </div>
+      <div class="card" style="margin-top:12px">${contactCard()}</div>
+    </section>
+  </div>`;
+}
+function previewReceipt() {
+  const host = document.getElementById('receipt-preview');
+  if (!host) return;
+  const r = state.settings.receipt || {};
+  const sample = {
+    number: 'SNS-000001', iso: '2026-11-08T14:03:21+03:00', hijri: '٢٤ جمادى الآخرة ١٤٤٨',
+    cashier: '—', payment: 'cash', gross: 2100, discount: 0, net: 1826, vat: 274, total: 2100,
+    qr: 'DQpMTUlUIENBRkUH', hash: 'a1b2c3d4e5f6',
+  };
+  const items = [
+    { name_ar: 'قهوة اليوم', name_en: 'Coffee of the Day', qty: 1, price: 1000, line_total: 1000, line_vat: 130, line_net: 870 },
+    { name_ar: 'كروسان', name_en: 'Croissant', qty: 1, price: 1100, line_total: 1100, line_vat: 143, line_net: 957 },
+  ];
+  host.innerHTML = receiptHtml(sample, items, state.settings);
+  void r;
+}
+function wireSettings() {
+  document.getElementById('se-save')?.addEventListener('click', async () => {
+    try {
+      const logo = document.getElementById('se-logo-value').value;
+      if (logo) localStorage.setItem(logoKey, logo);
+      else localStorage.removeItem(logoKey);
+      const res = await api('PUT', '/api/settings', {
+        seller: {
+          name: document.getElementById('se-name').value,
+          vat: document.getElementById('se-vat').value.trim(),
+          address: document.getElementById('se-addr').value,
+          street: document.getElementById('se-street').value,
+          building: document.getElementById('se-building').value.trim(),
+          district: document.getElementById('se-district').value,
+          city: document.getElementById('se-city').value,
+          postal: document.getElementById('se-postal').value.trim(),
+          ...(logo ? {} : { logo: '' }),
+        },
+        prefix: document.getElementById('se-prefix').value.trim() || 'SNS',
+      });
+      state.settings = applyLocalLogo(res.settings); render();
+    } catch (e) { settingsError(e); }
+  });
+  document.getElementById('se-logo')?.addEventListener('change', (event) => {
+    const input = event.target;
+    const file = input.files?.[0];
+    if (!file) return;
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+      alert(t('logo_type')); input.value = ''; return;
+    }
+    if (file.size > 102_400) {
+      alert(t('logo_size')); input.value = ''; return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      document.getElementById('se-logo-value').value = String(reader.result || '');
+      document.getElementById('se-logo-img').src = String(reader.result || '');
+      document.getElementById('se-logo-row').hidden = false;
+    };
+    reader.onerror = () => alert(t('logo_type'));
+    reader.readAsDataURL(file);
+  });
+  document.getElementById('se-logo-remove')?.addEventListener('click', () => {
+    document.getElementById('se-logo-value').value = '';
+    document.getElementById('se-logo-img').removeAttribute('src');
+    document.getElementById('se-logo-row').hidden = true;
+    const input = document.getElementById('se-logo');
+    if (input) input.value = '';
+  });
+  document.getElementById('store-save')?.addEventListener('click', async () => {
+    try {
+      const res = await api('PUT', '/api/settings', {
+        store: {
+          phone: document.getElementById('st-phone').value.trim(),
+          email: document.getElementById('st-email').value.trim(),
+          currency: document.getElementById('st-currency').value.trim() || 'SAR',
+          currency_decimals: Number(document.getElementById('st-cur-dec').value),
+          quantity_decimals: Number(document.getElementById('st-qty-dec').value),
+          allow_negative: document.getElementById('st-negative').checked,
+          expiry_alert: document.getElementById('st-expiry').checked,
+          allow_loss: document.getElementById('st-loss').checked,
+          show_profit: document.getElementById('st-profit').checked,
+          merge_returns: document.getElementById('st-merge').checked,
+          vat_included: document.getElementById('st-vat-included').checked,
+          vat_enabled: document.getElementById('st-vat-enabled').checked,
+        },
+      });
+      state.settings = applyLocalLogo(res.settings); render();
+    } catch (e) { storeError(e); }
+  });
+  document.getElementById('rc-save')?.addEventListener('click', async () => {
+    try {
+      const res = await api('PUT', '/api/settings', {
+        receipt: {
+          header_ar: document.getElementById('rc-har').value,
+          header_en: document.getElementById('rc-hen').value,
+          footer_ar: document.getElementById('rc-far').value,
+          footer_en: document.getElementById('rc-fen').value,
+          width: document.getElementById('rc-width').value,
+          font: document.getElementById('rc-font').value,
+          lang: document.getElementById('rc-lang').value,
+          show_logo: document.getElementById('rc-logo').checked,
+          show_hijri: document.getElementById('rc-hijri').checked,
+          show_vat_lines: document.getElementById('rc-vat').checked,
+          auto_print: document.getElementById('rc-auto').checked,
+        },
+      });
+      state.settings = applyLocalLogo(res.settings); render();
+    } catch (e) { settingsError(e); }
+  });
+  document.getElementById('restore-btn')?.addEventListener('click', () => document.getElementById('restore-file')?.click());
+  document.getElementById('restore-file')?.addEventListener('change', async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    let data;
+    try { data = JSON.parse(await file.text()); } catch { return toast(t('restore_bad'), true); }
+    if (!data || typeof data !== 'object') return toast(t('restore_bad'), true);
+    openModal(`
+      <h2>${t('restore_title')}</h2>
+      <p class="muted" style="font-size:13px">${t('restore_warn')}</p>
+      <div class="err" id="restore-err" hidden></div>
+      <div class="row" style="margin-top:14px">
+        <button class="btn grow" id="restore-do">${t('restore_do')}</button>
+        <button class="btn line" id="restore-cancel">${t('cancel')}</button>
+      </div>`);
+    document.getElementById('restore-cancel').addEventListener('click', closeModal);
+    document.getElementById('restore-do').addEventListener('click', async () => {
+      const button = document.getElementById('restore-do');
+      button.disabled = true;
+      try {
+        await api('POST', '/api/backup', { backup: data });
+        closeModal();
+        state.report = null; state.dashboard = null; state.loaded = {}; state.sales = [];
+        await loadData();
+        render();
+        toast(t('restore_done'));
+      } catch (e) { modalError('restore-err', e); button.disabled = false; }
+    });
+  });
+  document.getElementById('backup-btn')?.addEventListener('click', async () => {
+    try {
+      const data = await api('GET', '/api/backup');
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      downloadBlob(blob, `sns-backup-${todayStr()}.json`);
+    } catch (e) { settingsError(e); }
+  });
+  document.getElementById('pw-save')?.addEventListener('click', async () => {
+    try {
+      await api('POST', '/api/password', {
+        current: document.getElementById('pw-cur').value,
+        next: document.getElementById('pw-new').value,
+      });
+      alert(t('saved'));
+      state.authed = false; state.csrf = null; localStorage.removeItem(csrfKey);
+      location.reload();
+    } catch (e) {
+      const err = document.getElementById('pw-err');
+      err.textContent = e.message; err.hidden = false;
+    }
+  });
+  previewReceipt();
+  loadZatca();
+  // Live preview refresh as design fields change
+  for (const id of ['rc-har', 'rc-hen', 'rc-far', 'rc-fen', 'rc-width', 'rc-font', 'rc-lang', 'rc-logo', 'rc-hijri', 'rc-vat'])
+    document.getElementById(id)?.addEventListener('input', () => {
+      const r = { ...(state.settings.receipt || {}) };
+      r.header_ar = document.getElementById('rc-har').value;
+      r.header_en = document.getElementById('rc-hen').value;
+      r.footer_ar = document.getElementById('rc-far').value;
+      r.footer_en = document.getElementById('rc-fen').value;
+      r.width = document.getElementById('rc-width').value;
+      r.font = document.getElementById('rc-font').value;
+      r.lang = document.getElementById('rc-lang').value;
+      r.show_logo = document.getElementById('rc-logo').checked;
+      r.show_hijri = document.getElementById('rc-hijri').checked;
+      r.show_vat_lines = document.getElementById('rc-vat').checked;
+      state.settings = { ...state.settings, receipt: r };
+      previewReceipt();
+    });
+}
+function settingsError(e) {
+  const err = document.getElementById('set-err');
+  if (err) { err.textContent = e.message; err.hidden = false; }
+}
+function storeError(e) {
+  const err = document.getElementById('store-err');
+  if (err) { err.textContent = e.message; err.hidden = false; }
+}
+
+// ---------- ZATCA onboarding ----------
+async function loadZatca() {
+  if (!state.features?.includes('zatca')) return;
+  const body = document.getElementById('zatca-body');
+  if (!body) return;
+  try {
+    const res = await api('GET', '/api/zatca');
+    state.zatca = res.zatca;
+  } catch { state.zatca = null; }
+  renderZatcaCard();
+}
+function zatcaErr(e) {
+  const err = document.getElementById('zatca-err');
+  if (err) { err.textContent = e.message || String(e); err.hidden = false; }
+}
+function renderZatcaCard() {
+  const body = document.getElementById('zatca-body');
+  if (!body) return;
+  const z = state.zatca || { step: 'idle', env: 'sandbox' };
+  const steps = { idle: 1, prepared: 2, ccsid: 3, checked: 4, active: 5 };
+  const step = steps[z.step] || 1;
+  const busy = state.zatcaBusy;
+  const envOpts = [['sandbox', t('zatca_env_sandbox')], ['simulation', t('zatca_env_simulation')], ['production', t('zatca_env_production')]]
+    .map(([v, l]) => `<option value="${v}" ${z.env === v ? 'selected' : ''}>${esc(l)}</option>`).join('');
+  // visual step tracker: 1 prepare, 2 pair with OTP, 3 sample checks, 4 go live
+  const labels = [t('zatca_s1'), t('zatca_s2'), t('zatca_s3'), t('zatca_s4')];
+  let html = `<div style="display:flex;gap:6px;flex-wrap:wrap;margin:4px 0 12px">${labels.map((l, i) => {
+    const n = i + 1;
+    const done = step >= n + 1;
+    const cur = step === n && !done;
+    return `<span style="flex:1;min-width:110px;text-align:center;padding:6px 4px;border-radius:8px;font-size:12px;${done ? 'background:#1d3a2a;color:#7ee2a8' : cur ? 'background:#caa64a22;color:#e8c875;border:1px solid #caa64a55' : 'background:#8882;color:#aaa'}">${done ? '✓ ' : ''}${n}. ${esc(l)}</span>`;
+  }).join('')}</div>`;
+  if (z.env === 'sandbox' && state.settings.seller?.vat !== '399999999900003')
+    html += `<p class="err">${t('zatca_sandbox_vat')}</p>`;
+  if (z.step === 'idle' || z.step === 'prepared') {
+    const egs = z.egs || {};
+    html += `
+      <label class="field"><span>${t('zatca_unit')}</span><input id="zt-unit" dir="ltr" value="${esc(egs.commonName || 'SNS-POS')}"></label>
+      <label class="field"><span>${t('zatca_branch')}</span><input id="zt-branch" value="${esc(egs.orgUnit || state.settings.seller?.name || '')}"></label>
+      <label class="field"><span>${t('zatca_location')}</span><input id="zt-location" value="${esc(egs.location || state.settings.seller?.address || '')}"></label>
+      <label class="field"><span>${t('zatca_industry')}</span><input id="zt-industry" value="${esc(egs.industry || 'Coffee shop')}"></label>
+      <details style="margin:6px 0"><summary style="font-size:12px;color:#aaa">${t('zatca_advanced')}</summary>
+        <label class="field"><span>${t('zatca_env')}</span><select id="zt-env">${envOpts}</select></label>
+        <label class="field"><span>${t('zatca_serial')}</span><input id="zt-serial" dir="ltr" value="${esc(egs.serial || `1-SNSPOS|2-1.0|3-${(crypto.randomUUID().slice(0, 8))}`)}" placeholder="1-SNSPOS|2-1.0|3-xxxxxxxx"></label>
+      </details>
+      <button class="btn" id="zt-prepare" ${busy ? 'disabled' : ''}>${z.step === 'prepared' ? t('zatca_prepared') + ' ✓ — ' + t('zatca_prepare') : t('zatca_prepare')}</button>`;
+  }
+  if (z.step === 'prepared')
+    html += `
+      <hr style="margin:14px 0">
+      <label class="field"><span>${t('zatca_otp')}</span><input id="zt-otp" dir="ltr" inputmode="numeric" placeholder="123345" autocomplete="one-time-code"></label>
+      <p class="muted" style="font-size:12px">${esc(z.envOtpHint || t('zatca_otp_hint'))}</p>
+      <button class="btn" id="zt-onboard" ${busy ? 'disabled' : ''}>${t('zatca_onboard')}</button>`;
+  if (z.step === 'ccsid')
+    html += `
+      <p class="ok">✓ ${t('zatca_csid_ok')}</p>
+      <button class="btn" id="zt-checks" ${busy ? 'disabled' : ''}>${t('zatca_checks')}</button>`;
+  if (z.step === 'checked')
+    html += `
+      <p class="ok">✓ ${t('zatca_checked_ok')}</p>
+      <p class="muted" style="font-size:12px">${t('zatca_prod_hint')}</p>
+      <button class="btn" id="zt-production" ${busy ? 'disabled' : ''}>${t('zatca_prod')}</button>`;
+  if (z.step === 'active')
+    html += `
+      <p class="ok">✓ ${t('zatca_active')}</p>
+      <p class="muted">${t('zatca_icv')}: ${z.icv || 0}${z.pcsid?.notAfter ? ' — ' + t('zatca_cert_exp') + ': ' + esc(z.pcsid.notAfter.slice(0, 10)) : ''}</p>
+      <p class="muted">${t('zatca_pending')}: ${z.pending || 0}</p>
+      ${(z.pending || 0) > 0 ? `<button class="btn" id="zt-retry" ${busy ? 'disabled' : ''}>${t('zatca_retry')}</button>` : ''}`;
+  if (Array.isArray(z.compliance) && z.compliance.length)
+    html += `<details style="margin-top:8px"><summary>${t('zatca_checks')}</summary>${
+      z.compliance.map((c) => `<p class="${c.ok ? 'ok' : 'err'}" style="font-size:12px">${c.ok ? '✓' : '✗'} ${esc(c.label)} — ${esc(c.status)}${(c.messages || []).length ? '<br>' + esc(c.messages.join(' · ')).slice(0, 400) : ''}</p>`).join('')
+    }</details>`;
+  body.innerHTML = html;
+  wireZatca();
+}
+async function zatcaAction(fn) {
+  const err = document.getElementById('zatca-err');
+  if (err) err.hidden = true;
+  state.zatcaBusy = true;
+  renderZatcaCard();
+  try { await fn(); }
+  catch (e) { zatcaErr(e); }
+  finally { state.zatcaBusy = false; renderZatcaCard(); }
+}
+function wireZatca() {
+  // capture input values BEFORE zatcaAction re-renders the card (the
+  // re-render would wipe the OTP / form fields the handler still needs).
+  document.getElementById('zt-prepare')?.addEventListener('click', () => {
+    const form = {
+      env: document.getElementById('zt-env')?.value || 'sandbox',
+      serial: document.getElementById('zt-serial')?.value.trim(),
+      commonName: document.getElementById('zt-unit')?.value.trim(),
+      orgUnit: document.getElementById('zt-branch')?.value.trim(),
+      location: document.getElementById('zt-location')?.value.trim(),
+      industry: document.getElementById('zt-industry')?.value.trim(),
+    };
+    zatcaAction(async () => {
+      const res = await api('PUT', '/api/zatca', {
+        env: form.env,
+        egs: { ...form, vat: state.settings.seller?.vat },
+      });
+      state.zatca = res.zatca;
+    });
+  });
+  document.getElementById('zt-onboard')?.addEventListener('click', () => {
+    const otp = document.getElementById('zt-otp')?.value.trim() || '';
+    zatcaAction(async () => {
+      const res = await api('POST', '/api/zatca/onboard', { otp });
+      if (res.ok === false) throw new Error(res.error || 'Rejected');
+      state.zatca = res.zatca;
+    });
+  });
+  document.getElementById('zt-checks')?.addEventListener('click', () => zatcaAction(async () => {
+    const res = await api('POST', '/api/zatca/compliance-checks');
+    state.zatca = res.zatca;
+  }));
+  document.getElementById('zt-production')?.addEventListener('click', () => zatcaAction(async () => {
+    const res = await api('POST', '/api/zatca/production');
+    if (res.ok === false) throw new Error(res.error || 'Rejected');
+    state.zatca = res.zatca;
+  }));
+  document.getElementById('zt-retry')?.addEventListener('click', () => zatcaAction(async () => {
+    await api('POST', '/api/zatca/queue');
+    await loadZatca();
+  }));
+}
+
+// ---------- shared management helpers ----------
+const PAY_LABELS = {
+  ar: { cash: 'نقداً', card: 'بطاقة', mada: 'مدى', transfer: 'تحويل بنكي', credit: 'آجل', split: 'دفع مقسم', other: 'أخرى', account: 'على الحساب' },
+  en: { cash: 'Cash', card: 'Card', mada: 'Mada', transfer: 'Bank transfer', credit: 'On account', split: 'Split', other: 'Other', account: 'On account' },
+};
+const payName = (method, lang = state.lang) => PAY_LABELS[lang === 'ar' ? 'ar' : 'en'][method] || String(method || '');
+const can = (perm) => !state.user?.permissions || state.user.permissions.includes(perm);
+const todayMs = () => [dayStart(todayStr()), dayEnd(todayStr())];
+
+function toast(message, bad) {
+  const el = document.createElement('div');
+  el.className = `toast${bad ? ' bad' : ''}`;
+  el.textContent = message;
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 3200);
+}
+
+function closeModal() { $modal.innerHTML = ''; }
+function openModal(html, extraClass = '') {
+  $modal.innerHTML = `<div class="modal-back"><div class="modal ${extraClass}">${html}</div></div>`;
+  const back = $modal.querySelector('.modal-back');
+  back.addEventListener('click', (e) => { if (e.target === back) closeModal(); });
+}
+function modalError(id, e) {
+  const box = document.getElementById(id);
+  if (!box) return toast(e.message, true);
+  box.textContent = e.message;
+  box.hidden = false;
+}
+function pageHead(title, actions = '') {
+  return `<div class="page-head"><h1>${esc(title)}</h1><div class="row">${actions}</div></div>`;
+}
+function methodOptions(selected) {
+  return ['cash', 'card', 'mada', 'transfer'].map((m) =>
+    `<option value="${m}"${m === selected ? ' selected' : ''}>${payName(m)}</option>`).join('');
+}
+function branchOptions(selected) {
+  return state.branches.map((b) => `<option value="${b.id}"${b.id === Number(selected) ? ' selected' : ''}>${esc(b.name)}</option>`).join('');
+}
+function emptyRow(cols) {
+  return `<tr><td colspan="${cols}" class="muted" style="text-align:center;padding:26px">${t('no_data')}</td></tr>`;
+}
+function when(ts) {
+  return ts ? `${new Date(ts).toLocaleDateString(state.lang === 'ar' ? 'ar-SA' : 'en-GB')} ${fmtTime(ts)}` : '';
+}
+
+// ---------- dashboard ----------
+async function loadDashboard() {
+  const [from, to] = [dayStart(state.range.from), dayEnd(state.range.to)];
+  const q = `?branch=${state.branchId}&from=${from}&to=${to}`;
+  state.dashboard = await api('GET', `/api/dashboard${q}`);
+}
+
+function viewDashboard() {
+  const d = state.dashboard;
+  if (!d) return `<div class="card muted">${t('loading') || '...'}</div>`;
+  const T2 = d.totals;
+  const kpi = (label, value, sub = '') => `<div class="stat"><div class="k">${esc(label)}</div><div class="v">${value}</div>${sub ? `<div class="k">${sub}</div>` : ''}</div>`;
+  const max = Math.max(1, ...d.days.map((x) => x.total));
+  const bars = d.days.map((x) => `<div class="bar-col" title="${esc(x.date)} · ${money(x.total)}">
+      <div class="bar" style="height:${Math.max(3, Math.round((x.total / max) * 100))}%"></div>
+      <span>${esc(String(x.date || '').slice(5))}</span></div>`).join('');
+  const sessionCard = d.session
+    ? `<div class="stat"><div class="k">${t('register_status')}</div><div class="v" style="font-size:16px">${t('session_open')} · ${esc(d.session.register || '')}</div>
+        <div class="k">${t('expected_cash')}: ${sar(d.session.expectedCash ?? 0)}</div></div>`
+    : `<div class="stat"><div class="k">${t('register_status')}</div><div class="v" style="font-size:16px">${t('session_closed')}</div>
+        <button class="btn sm" id="dash-open-reg">${t('open_register')}</button></div>`;
+  return `
+    ${pageHead(t('dashboard'), `
+      <input type="date" id="dash-from" value="${esc(state.range.from)}">
+      <input type="date" id="dash-to" value="${esc(state.range.to)}">
+      <button class="btn line sm" id="dash-apply">${t('apply') || t('show')}</button>`) }
+    <div class="stats">
+      ${kpi(t('today_sales'), sar(T2.total), `${T2.count} ${t('transactions')}`)}
+      ${kpi(t('net_sales'), sar(T2.netSales))}
+      ${kpi(t('gross_profit'), sar(T2.profit))}
+      ${kpi(t('returns_t'), sar(T2.returns), `${T2.returnCount || 0}`)}
+      ${kpi(t('expenses_t'), sar(T2.expenses))}
+      ${kpi(t('cash_t'), sar(T2.cash))}
+      ${kpi(t('card_t'), sar(T2.card))}
+      ${kpi(t('outstanding'), sar(d.customerBalance))}
+      ${sessionCard}
+    </div>
+    <div class="dash-grid">
+      <section class="card">
+        <h2>${t('recent')}</h2>
+        <table class="list"><thead><tr><th>${t('number')}</th><th>${t('time')}</th><th>${t('total')}</th><th>${t('payment')}</th></tr></thead><tbody>
+        ${d.recent.length ? d.recent.map((s) => `<tr><td>${esc(s.number)}</td><td>${fmtTime(s.ts)}</td><td>${sar(s.total)}</td><td>${payName(s.payment)}</td></tr>`).join('') : emptyRow(4)}
+        </tbody></table>
+      </section>
+      <section class="card">
+        <h2>${t('sales')} · 7</h2>
+        <div class="bars">${bars}</div>
+      </section>
+      <section class="card">
+        <h2>${t('top_products') || t('products')}</h2>
+        <table class="list"><thead><tr><th>${t('product')}</th><th>${t('qty')}</th><th>${t('total')}</th></tr></thead><tbody>
+        ${d.top.length ? d.top.map((p) => `<tr><td>${esc(p.name)}</td><td>${p.qty}</td><td>${sar(p.total)}</td></tr>`).join('') : emptyRow(3)}
+        </tbody></table>
+      </section>
+      <section class="card">
+        <h2>${t('low_stock_items')}</h2>
+        <table class="list"><thead><tr><th>${t('product')}</th><th>${t('stock')}</th></tr></thead><tbody>
+        ${d.lowStock.length ? d.lowStock.map((p) => `<tr><td>${esc(state.lang === 'ar' ? p.name_ar : p.name_en)}</td><td>${p.stock}</td></tr>`).join('') : emptyRow(2)}
+        </tbody></table>
+      </section>
+    </div>`;
+}
+
+function wireDashboard() {
+  const load = async () => { await loadDashboard(); render(); };
+  if (!state.dashboard) { load().catch((e) => toast(e.message, true)); return; }
+  document.getElementById('dash-apply')?.addEventListener('click', async () => {
+    state.range.from = document.getElementById('dash-from').value || todayStr();
+    state.range.to = document.getElementById('dash-to').value || todayStr();
+    state.dashboard = null; await load();
+  });
+  document.getElementById('dash-open-reg')?.addEventListener('click', async () => {
+    try { await api('POST', '/api/cash/open', { opening: 0, register: 'main', branch_id: state.branchId });
+      state.dashboard = null; await load(); toast(t('open_register'));
+    } catch (e) { toast(e.message, true); }
+  });
+}
+
+// ---------- customers and suppliers ----------
+function partyForm(kind, row) {
+  const c = row || { name: '', phone: '', email: '', address: '', tax_no: '', note: '', credit_limit: 0, active: 1 };
+  const credit = kind === 'customers';
+  openModal(`
+    <h2>${row ? t('edit') : t(credit ? 'add_customer' : 'add_supplier')}</h2>
+    <div class="err" id="party-err" hidden></div>
+    <div class="row">
+      <label class="field grow"><span class="req">${t('name')}</span><input id="pt-name" value="${esc(c.name)}"></label>
+      <label class="field grow"><span>${t('phone')}</span><input id="pt-phone" dir="ltr" value="${esc(c.phone || '')}"></label>
+    </div>
+    <div class="row">
+      <label class="field grow"><span>${t('email')}</span><input id="pt-email" dir="ltr" value="${esc(c.email || '')}"></label>
+      <label class="field grow"><span>${t('tax_no')}</span><input id="pt-tax" dir="ltr" value="${esc(c.tax_no || '')}"></label>
+    </div>
+    <label class="field"><span>${t('address')}</span><input id="pt-address" value="${esc(c.address || '')}"></label>
+    ${credit ? `<label class="field"><span>${t('credit_limit')}</span><input id="pt-credit" type="number" min="0" step="0.5" value="${c.credit_limit ? money(c.credit_limit) : ''}"></label>` : ''}
+    <label class="field"><span>${t('notes')}</span><input id="pt-note" value="${esc(c.note || '')}"></label>
+    ${row ? `<label class="row"><input type="checkbox" id="pt-active" ${c.active ? 'checked' : ''}> <span>${t('active')}</span></label>` : ''}
+    <div class="row" style="margin-top:14px">
+      <button class="btn grow" id="pt-save">${t('save')}</button>
+      <button class="btn line" id="pt-cancel">${t('cancel')}</button>
+    </div>`);
+  document.getElementById('pt-cancel').addEventListener('click', closeModal);
+  document.getElementById('pt-save').addEventListener('click', async () => {
+    const body = {
+      name: document.getElementById('pt-name').value.trim(),
+      phone: document.getElementById('pt-phone').value.trim(),
+      email: document.getElementById('pt-email').value.trim(),
+      tax_no: document.getElementById('pt-tax').value.trim(),
+      address: document.getElementById('pt-address').value.trim(),
+      note: document.getElementById('pt-note').value.trim(),
+    };
+    if (credit) body.credit_limit = toHalalas(document.getElementById('pt-credit').value);
+    if (row) body.active = document.getElementById('pt-active').checked;
+    try {
+      if (row) await api('PUT', `/api/${kind}/${row.id}`, body);
+      else await api('POST', `/api/${kind}`, body);
+      closeModal();
+      state.loaded[kind] = false; render();
+    } catch (e) { modalError('party-err', e); }
+  });
+}
+
+async function partyStatement(kind, row) {
+  try {
+    const data = await api('GET', `/api/${kind}/${row.id}`);
+    const docs = data.sales || data.purchases || [];
+    openModal(`
+      <h2>${esc(row.name)} · ${t('statement')}</h2>
+      <div class="stats">
+        <div class="stat"><div class="k">${t('balance')}</div><div class="v">${sar(row.balance || 0)}</div></div>
+        <div class="stat"><div class="k">${t('phone')}</div><div class="v" style="font-size:15px">${esc(row.phone || '—')}</div></div>
+      </div>
+      <table class="list"><thead><tr><th>${t('number')}</th><th>${t('date')}</th><th>${t('total')}</th><th>${t('status')}</th></tr></thead><tbody>
+      ${docs.length ? docs.map((s) => `<tr><td>${esc(s.number || s.id)}</td><td>${when(s.ts)}</td><td>${sar(s.total)}</td><td>${esc(s.status || '')}</td></tr>`).join('') : emptyRow(4)}
+      </tbody></table>
+      <div class="row" style="margin-top:14px"><button class="btn line grow" id="st-close">${t('close')}</button></div>`);
+    document.getElementById('st-close').addEventListener('click', closeModal);
+  } catch (e) { toast(e.message, true); }
+}
+
+function partyPayment(kind, row) {
+  openModal(`
+    <h2>${t('pay')} · ${esc(row.name)}</h2>
+    <div class="err" id="pay-err" hidden></div>
+    <div class="stat" style="margin-bottom:12px"><div class="k">${t('balance')}</div><div class="v">${sar(row.balance || 0)}</div></div>
+    <div class="row">
+      <label class="field grow"><span class="req">${t('amount')}</span><input id="pay-amount" type="number" min="0" step="0.5"></label>
+      <label class="field grow"><span>${t('method')}</span><select id="pay-method">${methodOptions('cash')}</select></label>
+    </div>
+    <div class="row" style="margin-top:14px">
+      <button class="btn grow" id="pay-save">${t('save')}</button>
+      <button class="btn line" id="pay-cancel">${t('cancel')}</button>
+    </div>`);
+  document.getElementById('pay-cancel').addEventListener('click', closeModal);
+  document.getElementById('pay-save').addEventListener('click', async () => {
+    try {
+      await api('POST', `/api/${kind}/${row.id}/payments`, {
+        amount: toHalalas(document.getElementById('pay-amount').value),
+        method: document.getElementById('pay-method').value,
+      });
+      closeModal(); state.loaded[kind] = false; render(); toast(t('pay'));
+    } catch (e) { modalError('pay-err', e); }
+  });
+}
+
+function partyView(kind) {
+  const credit = kind === 'customers';
+  const rows = state[kind] || [];
+  const q = state.partyQuery || '';
+  const list = rows.filter((r) => !q || `${r.name} ${r.phone || ''}`.toLowerCase().includes(q.toLowerCase()));
+  return `
+    ${pageHead(t(kind), can(credit ? 'customers.balance' : 'purchases.manage') || can('products.manage')
+      ? `<button class="btn sm" id="party-add">${t(credit ? 'add_customer' : 'add_supplier')}</button>` : '')}
+    <div class="card">
+      <div class="row" style="margin-bottom:12px">
+        <input class="grow" id="party-search" placeholder="${t('search')}" value="${esc(q)}">
+      </div>
+      <table class="list">
+        <thead><tr><th>${t('name')}</th><th>${t('phone')}</th><th>${t('balance')}</th>
+        ${credit ? `<th>${t('credit_limit')}</th>` : ''}<th></th></tr></thead>
+        <tbody>${list.length ? list.map((r) => {
+          const archived = r.active ? '' : ` <span class="pill">${t('archive')}</span>`;
+          return `<tr>
+          <td>${esc(r.name)}${archived}</td>
+          <td dir="ltr">${esc(r.phone || '')}</td>
+          <td>${sar(r.balance || 0)}</td>
+          ${credit ? `<td>${sar(r.credit_limit || 0)}</td>` : ''}
+          <td class="row" style="justify-content:flex-end">
+            <button class="btn line sm" data-st="${r.id}">${t('statement')}</button>
+            ${can(credit ? 'customers.balance' : 'purchases.manage') ? `<button class="btn line sm" data-pay="${r.id}">${t('pay')}</button>` : ''}
+            <button class="btn line sm" data-edit="${r.id}">${t('edit')}</button>
+          </td></tr>`; }).join('') : emptyRow(credit ? 5 : 4)}</tbody>
+      </table>
+    </div>`;
+}
+
+function wireParty(kind) {
+  const load = async () => {
+    const res = await api('GET', `/api/${kind}`);
+    state[kind] = res.customers || res.suppliers;
+    state.loaded[kind] = true;
+    render();
+  };
+  if (!state.loaded[kind]) { load().catch((e) => toast(e.message, true)); return; }
+  const val = () => document.getElementById('party-search')?.value || '';
+  document.getElementById('party-search')?.addEventListener('input', (e) => {
+    state.partyQuery = e.target.value;
+    const pos = e.target.selectionStart;
+    render();
+    const box = document.getElementById('party-search');
+    if (box) { box.focus(); box.setSelectionRange(pos, pos); }
+  });
+  document.getElementById('party-add')?.addEventListener('click', () => partyForm(kind));
+  $app.querySelectorAll('[data-edit]').forEach((b) => b.addEventListener('click', () => {
+    const row = state[kind].find((r) => r.id === Number(b.dataset.edit));
+    partyForm(kind, row);
+  }));
+  $app.querySelectorAll('[data-st]').forEach((b) => b.addEventListener('click', () => {
+    partyStatement(kind, state[kind].find((r) => r.id === Number(b.dataset.st)));
+  }));
+  $app.querySelectorAll('[data-pay]').forEach((b) => b.addEventListener('click', () => {
+    partyPayment(kind, state[kind].find((r) => r.id === Number(b.dataset.pay)));
+  }));
+}
+
+const viewCustomers = () => partyView('customers');
+const viewSuppliers = () => partyView('suppliers');
+
+// ---------- purchases ----------
+async function loadPurchases() {
+  const [res, sup] = await Promise.all([api('GET', '/api/purchases?limit=100'), api('GET', '/api/suppliers')]);
+  state.purchases = res.purchases;
+  state.suppliers = sup.suppliers;
+  state.loaded.purchases = true;
+  state.loaded.suppliers = true;
+}
+const supplierName = (id) => state.suppliers.find((s) => s.id === id)?.name || '—';
+
+function viewPurchases() {
+  const rows = state.purchases || [];
+  return `
+    ${pageHead(t('purchases'), can('purchases.manage') ? `<button class="btn sm" id="pur-add">${t('add_purchase')}</button>` : '')}
+    <div class="card"><table class="list">
+      <thead><tr><th>${t('purchase_no')}</th><th>${t('supplier')}</th><th>${t('date')}</th><th>${t('total')}</th><th>${t('paid')}</th><th>${t('status')}</th><th></th></tr></thead>
+      <tbody>${rows.length ? rows.map((p) => `<tr>
+        <td>${esc(p.number)}</td><td>${esc(supplierName(p.supplier_id))}</td><td>${when(p.ts)}</td>
+        <td>${sar(p.total)}</td><td>${sar(p.paid)}</td><td>${t(p.status)}</td>
+        <td style="text-align:end"><button class="btn line sm" data-pur="${p.id}">${t('view')}</button></td>
+      </tr>`).join('') : emptyRow(7)}</tbody>
+    </table></div>`;
+}
+
+function wirePurchases() {
+  if (!state.loaded.purchases) { loadPurchases().then(() => render()).catch((e) => toast(e.message, true)); return; }
+  document.getElementById('pur-add')?.addEventListener('click', purchaseForm);
+  $app.querySelectorAll('[data-pur]').forEach((b) => b.addEventListener('click', () => purchaseDetail(Number(b.dataset.pur))));
+}
+
+function purchaseForm() {
+  const productOpts = state.products.map((p) => `<option value="${p.id}" data-cost="${p.cost}">${esc(p.name_en || p.name_ar)}</option>`).join('');
+  const lineHtml = () => `<div class="row pur-line" style="align-items:flex-end;margin-bottom:8px">
+      <label class="field grow"><span class="req">${t('product')}</span><select class="pl-product">${productOpts}</select></label>
+      <label class="field" style="width:90px"><span class="req">${t('qty')}</span><input class="pl-qty" type="number" min="1" value="1"></label>
+      <label class="field" style="width:110px"><span class="req">${t('cost')}</span><input class="pl-cost" type="number" min="0" step="0.5"></label>
+      <button class="btn line sm pl-del" type="button">${t('remove')}</button>
+    </div>`;
+  openModal(`
+    <h2>${t('add_purchase')}</h2>
+    <div class="err" id="pur-err" hidden></div>
+    <div class="row">
+      <label class="field grow"><span class="req">${t('supplier')}</span><select id="pur-supplier">
+        <option value="">—</option>${state.suppliers.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}
+      </select></label>
+      <label class="field grow"><span>${t('payment')}</span><select id="pur-method">${methodOptions('cash')}</select></label>
+    </div>
+    <div id="pur-lines">${lineHtml()}</div>
+    <button class="btn line sm" id="pur-add-line" type="button">${t('add_line')}</button>
+    <div class="row" style="margin-top:10px">
+      <label class="field grow"><span>${t('discount')}</span><input id="pur-discount" type="number" min="0" step="0.5" value="0"></label>
+      <label class="field grow"><span>${t('paid')}</span><input id="pur-paid" type="number" min="0" step="0.5" value="0"></label>
+      <div class="stat grow"><div class="k">${t('total')}</div><div class="v" id="pur-total">0.00</div></div>
+    </div>
+    <label class="field"><span>${t('notes')}</span><input id="pur-note"></label>
+    <div class="row" style="margin-top:14px">
+      <button class="btn grow" id="pur-save">${t('save')}</button>
+      <button class="btn line" id="pur-cancel">${t('cancel')}</button>
+    </div>`);
+  const linesBox = document.getElementById('pur-lines');
+  const recalc = () => {
+    let gross = 0;
+    linesBox.querySelectorAll('.pur-line').forEach((row) => {
+      const opt = row.querySelector('.pl-product').selectedOptions[0];
+      const cost = row.querySelector('.pl-cost');
+      if (!cost.value) cost.value = opt ? money(Number(opt.dataset.cost) || 0) : '0';
+      gross += toHalalas(cost.value) * (Number(row.querySelector('.pl-qty').value) || 0);
+    });
+    const discount = toHalalas(document.getElementById('pur-discount').value);
+    const net = Math.max(0, gross - discount);
+    document.getElementById('pur-total').textContent = money(net + Math.round(net * 0.15));
+  };
+  const bindLine = (row) => {
+    row.querySelector('.pl-product').addEventListener('change', (e) => {
+      const cost = e.target.selectedOptions[0]?.dataset.cost;
+      row.querySelector('.pl-cost').value = money(Number(cost) || 0);
+      recalc();
+    });
+    row.querySelectorAll('input').forEach((i) => i.addEventListener('input', recalc));
+    row.querySelector('.pl-del').addEventListener('click', () => { row.remove(); recalc(); });
+    row.querySelector('.pl-product').dispatchEvent(new Event('change'));
+  };
+  linesBox.querySelectorAll('.pur-line').forEach(bindLine);
+  document.getElementById('pur-add-line').addEventListener('click', () => {
+    linesBox.insertAdjacentHTML('beforeend', lineHtml());
+    bindLine(linesBox.lastElementChild);
+  });
+  document.getElementById('pur-discount').addEventListener('input', recalc);
+  document.getElementById('pur-cancel').addEventListener('click', closeModal);
+  document.getElementById('pur-save').addEventListener('click', async () => {
+    const items = [...linesBox.querySelectorAll('.pur-line')].map((row) => ({
+      product_id: Number(row.querySelector('.pl-product').value),
+      qty: Number(row.querySelector('.pl-qty').value) || 1,
+      cost: toHalalas(row.querySelector('.pl-cost').value),
+    })).filter((l) => l.product_id && l.cost > 0);
+    try {
+      await api('POST', '/api/purchases', {
+        supplier_id: Number(document.getElementById('pur-supplier').value) || null,
+        payment: document.getElementById('pur-method').value,
+        items,
+        discount: toHalalas(document.getElementById('pur-discount').value),
+        paid: toHalalas(document.getElementById('pur-paid').value),
+        note: document.getElementById('pur-note').value.trim(),
+        branch_id: state.branchId,
+      });
+      closeModal(); state.loaded.purchases = false; state.products = [];
+      await loadData(); render(); toast(t('add_purchase'));
+    } catch (e) { modalError('pur-err', e); }
+  });
+}
+
+async function purchaseDetail(id) {
+  try {
+    const d = await api('GET', `/api/purchases/${id}`);
+    const p = d.purchase;
+    openModal(`
+      <h2>${esc(p.number)} · ${esc(supplierName(p.supplier_id))}</h2>
+      <div class="stats">
+        <div class="stat"><div class="k">${t('total')}</div><div class="v">${sar(p.total)}</div></div>
+        <div class="stat"><div class="k">${t('paid')}</div><div class="v">${sar(p.paid)}</div></div>
+        <div class="stat"><div class="k">${t('status')}</div><div class="v" style="font-size:16px">${t(p.status)}</div></div>
+      </div>
+      <table class="list"><thead><tr><th>${t('product')}</th><th>${t('qty')}</th><th>${t('cost')}</th><th>${t('total')}</th></tr></thead><tbody>
+      ${d.items.map((i) => `<tr><td>${esc(i.name)}</td><td>${i.qty}</td><td>${sar(i.cost)}</td><td>${sar(i.line_total)}</td></tr>`).join('')}
+      </tbody></table>
+      <div class="row" style="margin-top:14px">
+        ${p.total > p.paid ? `<button class="btn grow" id="pur-pay">${t('pay')}</button>` : ''}
+        <button class="btn line grow" id="pur-close">${t('close')}</button>
+      </div>`);
+    document.getElementById('pur-close').addEventListener('click', closeModal);
+    document.getElementById('pur-pay')?.addEventListener('click', async () => {
+      const amount = toHalalas(prompt(t('amount'), money(p.total - p.paid)) || '0');
+      if (!amount) return;
+      try { await api('POST', `/api/purchases/${id}/payments`, { amount, method: 'cash' });
+        closeModal(); state.loaded.purchases = false; render(); toast(t('pay'));
+      } catch (e) { toast(e.message, true); }
+    });
+  } catch (e) { toast(e.message, true); }
+}
+
+// ---------- expenses ----------
+async function loadExpenses() {
+  const res = await api('GET', `/api/expenses?from=${dayStart(state.range.from)}&to=${dayEnd(state.range.to)}`);
+  state.expenses = res.expenses;
+  state.loaded.expenses = true;
+}
+
+function viewExpenses() {
+  const rows = state.expenses || [];
+  const total = rows.reduce((s, e) => s + e.amount, 0);
+  return `
+    ${pageHead(t('expenses'), can('expenses.manage') ? `<button class="btn sm" id="exp-add">${t('add_expense')}</button>` : '')}
+    <div class="stats"><div class="stat"><div class="k">${t('expenses_t')}</div><div class="v">${sar(total)}</div></div></div>
+    <div class="card"><table class="list">
+      <thead><tr><th>${t('name')}</th><th>${t('category')}</th><th>${t('date')}</th><th>${t('payment')}</th><th>${t('amount')}</th><th></th></tr></thead>
+      <tbody>${rows.length ? rows.map((e) => `<tr>
+        <td>${esc(e.name)}</td><td>${esc(e.category || '')}</td><td>${when(e.ts)}</td><td>${payName(e.payment)}</td><td>${sar(e.amount)}</td>
+        <td style="text-align:end">${can('expenses.manage') ? `<button class="btn line sm" data-exp-del="${e.id}">${t('del')}</button>` : ''}</td>
+      </tr>`).join('') : emptyRow(6)}</tbody>
+    </table></div>`;
+}
+
+function wireExpenses() {
+  if (!state.loaded.expenses) { loadExpenses().then(() => render()).catch((e) => toast(e.message, true)); return; }
+  document.getElementById('exp-add')?.addEventListener('click', expenseForm);
+  $app.querySelectorAll('[data-exp-del]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm(t('confirm_delete'))) return;
+    try { await api('DELETE', `/api/expenses/${b.dataset.expDel}`); state.loaded.expenses = false; render(); }
+    catch (e) { toast(e.message, true); }
+  }));
+}
+
+function expenseForm() {
+  openModal(`
+    <h2>${t('add_expense')}</h2>
+    <div class="err" id="exp-err" hidden></div>
+    <div class="row">
+      <label class="field grow"><span class="req">${t('name')}</span><input id="exp-name"></label>
+      <label class="field grow"><span>${t('category')}</span><input id="exp-cat" placeholder="إيجار / كهرباء"></label>
+    </div>
+    <div class="row">
+      <label class="field grow"><span class="req">${t('amount')}</span><input id="exp-amount" type="number" min="0" step="0.5"></label>
+      <label class="field grow"><span>${t('payment')}</span><select id="exp-method">${methodOptions('cash')}</select></label>
+    </div>
+    <label class="field"><span>${t('notes')}</span><input id="exp-note"></label>
+    <div class="row" style="margin-top:14px">
+      <button class="btn grow" id="exp-save">${t('save')}</button>
+      <button class="btn line" id="exp-cancel">${t('cancel')}</button>
+    </div>`);
+  document.getElementById('exp-cancel').addEventListener('click', closeModal);
+  document.getElementById('exp-save').addEventListener('click', async () => {
+    try {
+      await api('POST', '/api/expenses', {
+        name: document.getElementById('exp-name').value.trim(),
+        category: document.getElementById('exp-cat').value.trim(),
+        amount: toHalalas(document.getElementById('exp-amount').value),
+        payment: document.getElementById('exp-method').value,
+        note: document.getElementById('exp-note').value.trim(),
+        branch_id: state.branchId,
+      });
+      closeModal(); state.loaded.expenses = false; render(); toast(t('add_expense'));
+    } catch (e) { modalError('exp-err', e); }
+  });
+}
+
+// ---------- cash register ----------
+async function loadCash() {
+  state.cash = await api('GET', `/api/cash?branch=${state.branchId}`);
+  state.loaded.cash = true;
+}
+
+function viewCash() {
+  const c = state.cash;
+  if (!c) return `<div class="card muted">${t('loading')}</div>`;
+  const s = c.session;
+  const closed = c.recent.filter((r) => r.status === 'closed');
+  return `
+    ${pageHead(t('cash_register'))}
+    ${s ? `<div class="card">
+      <div class="row" style="justify-content:space-between;flex-wrap:wrap">
+        <h2 style="margin:0">${t('register')} · ${esc(s.register)}</h2>
+        <div class="row">
+          <button class="btn line sm" id="cash-withdraw">${t('withdraw')}</button>
+          <button class="btn line sm" id="cash-deposit">${t('deposit')}</button>
+          <button class="btn sm" id="cash-close">${t('close_register')}</button>
+        </div>
+      </div>
+      <div class="stats" style="margin-top:12px">
+        <div class="stat"><div class="k">${t('opening')}</div><div class="v">${sar(s.opening)}</div></div>
+        <div class="stat"><div class="k">${t('cash_sales')}</div><div class="v">${sar(s.cashSales)}</div></div>
+        <div class="stat"><div class="k">${t('card_sales')}</div><div class="v">${sar(s.cardSales)}</div></div>
+        <div class="stat"><div class="k">${t('expenses_t')}</div><div class="v">${sar(s.expenses)}</div></div>
+        <div class="stat"><div class="k">${t('cash_refunds')}</div><div class="v">${sar(s.cashRefunds)}</div></div>
+        <div class="stat"><div class="k">${t('expected_cash')}</div><div class="v">${sar(s.expectedCash)}</div></div>
+      </div>
+      ${s.moves.length ? `<table class="list"><thead><tr><th>${t('time')}</th><th>${t('method')}</th><th>${t('reason')}</th><th>${t('amount')}</th></tr></thead><tbody>
+        ${s.moves.map((m) => `<tr><td>${fmtTime(m.ts)}</td><td>${esc(m.kind)}</td><td>${esc(m.reason)}</td><td>${sar(m.amount)}</td></tr>`).join('')}
+      </tbody></table>` : ''}
+    </div>` : `<div class="card">
+      <h2>${t('register_status')}</h2>
+      <p class="muted">${t('no_register')}</p>
+      <button class="btn" id="cash-open">${t('open_register')}</button>
+    </div>`}
+    <div class="card" style="margin-top:14px">
+      <h2>${t('session')}</h2>
+      <table class="list"><thead><tr><th>${t('register')}</th><th>${t('cashier')}</th><th>${t('opened')}</th><th>${t('closed')}</th><th>${t('expected_cash')}</th><th>${t('counted_cash')}</th><th>${t('cash_diff')}</th><th></th></tr></thead>
+      <tbody>${closed.length ? closed.map((r) => `<tr>
+        <td>${esc(r.register)}</td><td>${esc(r.employee || '')}</td><td>${when(r.opened_at)}</td><td>${when(r.closed_at)}</td>
+        <td>${sar(r.expected || 0)}</td><td>${sar(r.counted || 0)}</td><td>${sar(r.difference || 0)}</td>
+        <td style="text-align:end"><button class="btn line sm" data-closing="${r.id}">${t('closing_report')}</button></td>
+      </tr>`).join('') : emptyRow(8)}</tbody></table>
+    </div>`;
+}
+
+function wireCash() {
+  if (!state.loaded.cash) { loadCash().then(() => render()).catch((e) => toast(e.message, true)); return; }
+  const reload = async () => { state.loaded.cash = false; state.dashboard = null; await loadCash(); render(); };
+  document.getElementById('cash-open')?.addEventListener('click', async () => {
+    const opening = toHalalas(prompt(t('opening'), '0') || '0');
+    try { await api('POST', '/api/cash/open', { opening, register: 'main', branch_id: state.branchId }); await reload(); }
+    catch (e) { toast(e.message, true); }
+  });
+  document.getElementById('cash-withdraw')?.addEventListener('click', () => cashMoveForm('withdraw', reload));
+  document.getElementById('cash-deposit')?.addEventListener('click', () => cashMoveForm('deposit', reload));
+  document.getElementById('cash-close')?.addEventListener('click', () => closeRegisterForm(reload));
+  $app.querySelectorAll('[data-closing]').forEach((b) => b.addEventListener('click', () => {
+    const row = state.cash.recent.find((r) => r.id === Number(b.dataset.closing));
+    printClosing(row);
+  }));
+}
+
+function cashMoveForm(kind, done) {
+  openModal(`
+    <h2>${t(kind === 'withdraw' ? 'withdraw' : 'deposit')}</h2>
+    <div class="err" id="cm-err" hidden></div>
+    <label class="field"><span class="req">${t('amount')}</span><input id="cm-amount" type="number" min="0" step="0.5"></label>
+    <label class="field"><span>${t('reason')}</span><input id="cm-reason"></label>
+    <div class="row" style="margin-top:14px">
+      <button class="btn grow" id="cm-save">${t('save')}</button>
+      <button class="btn line" id="cm-cancel">${t('cancel')}</button>
+    </div>`);
+  document.getElementById('cm-cancel').addEventListener('click', closeModal);
+  document.getElementById('cm-save').addEventListener('click', async () => {
+    try {
+      await api('POST', '/api/cash/move', { kind, amount: toHalalas(document.getElementById('cm-amount').value),
+        reason: document.getElementById('cm-reason').value.trim(), branch_id: state.branchId });
+      closeModal(); await done();
+    } catch (e) { modalError('cm-err', e); }
+  });
+}
+
+function closeRegisterForm(done) {
+  const s = state.cash.session;
+  openModal(`
+    <h2>${t('close_register')}</h2>
+    <div class="err" id="cl-err" hidden></div>
+    <div class="stats">
+      <div class="stat"><div class="k">${t('expected_cash')}</div><div class="v">${sar(s.expectedCash)}</div></div>
+      <div class="stat"><div class="k">${t('cash_sales')}</div><div class="v">${sar(s.cashSales)}</div></div>
+    </div>
+    <label class="field"><span class="req">${t('counted_cash')}</span><input id="cl-counted" type="number" min="0" step="0.5" value="${money(s.expectedCash)}"></label>
+    <label class="field"><span>${t('notes')}</span><input id="cl-note"></label>
+    <div class="row" style="margin-top:14px">
+      <button class="btn grow" id="cl-save">${t('close_register')}</button>
+      <button class="btn line" id="cl-cancel">${t('cancel')}</button>
+    </div>`);
+  document.getElementById('cl-cancel').addEventListener('click', closeModal);
+  document.getElementById('cl-save').addEventListener('click', async () => {
+    try {
+      const res = await api('POST', '/api/cash/close', {
+        session_id: s.id, counted: toHalalas(document.getElementById('cl-counted').value),
+        note: document.getElementById('cl-note').value.trim(),
+      });
+      closeModal(); await done(); printClosing(res.session);
+    } catch (e) { modalError('cl-err', e); }
+  });
+}
+
+function printClosing(session) {
+  if (!session) return;
+  const settings = state.settings.seller || {};
+  const html = `<!doctype html><html dir="${state.lang === 'ar' ? 'rtl' : 'ltr'}"><head><meta charset="utf-8">
+    <title>${t('closing_report')}</title><style>
+      @page { size: A4; margin: 14mm; }
+      body { font-family: 'IBM Plex Sans Arabic', system-ui, sans-serif; color: #111; }
+      h1 { font-size: 18px; margin: 0 0 4px; } .muted { color: #666; font-size: 12px; }
+      table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 13px; }
+      td, th { padding: 7px; border-bottom: 1px solid #ddd; text-align: start; }
+      .tot { font-weight: 700; }
+    </style></head><body>
+    <h1>${esc(settings.name_ar || settings.name || '')} — ${t('closing_report')}</h1>
+    <div class="muted">${esc(session.register || '')} · ${when(session.opened_at)} → ${when(session.closed_at)}</div>
+    <table>
+      <tr><td>${t('opening')}</td><td>${money(session.opening)}</td></tr>
+      <tr><td>${t('cash_sales')}</td><td>${money(session.cashSales)}</td></tr>
+      <tr><td>${t('card_sales')}</td><td>${money(session.cardSales)}</td></tr>
+      <tr><td>${t('cash_refunds')}</td><td>${money(session.cashRefunds)}</td></tr>
+      <tr><td>${t('expenses_t')}</td><td>${money(session.expenses)}</td></tr>
+      <tr><td>${t('sales_total')}</td><td>${money(session.total)}</td></tr>
+      <tr><td>${t('vat_total')}</td><td>${money(session.vat)}</td></tr>
+      <tr class="tot"><td>${t('expected_cash')}</td><td>${money(session.expectedCash)}</td></tr>
+      <tr><td>${t('counted_cash')}</td><td>${money(session.counted || 0)}</td></tr>
+      <tr class="tot"><td>${t('cash_diff')}</td><td>${money(session.difference || 0)}</td></tr>
+    </table>
+    <script>window.onload=()=>window.print();</script></body></html>`;
+  const w = window.open('', '_blank');
+  if (w) { w.document.write(html); w.document.close(); }
+}
+
+// ---------- employees ----------
+async function loadEmployees() {
+  const [res, perms] = await Promise.all([api('GET', '/api/employees'), api('GET', '/api/permissions')]);
+  state.employees = res.employees;
+  state.roles = res.roles;
+  state.perms = perms.permissions;
+  state.loaded.employees = true;
+}
+
+function viewEmployees() {
+  const rows = state.employees || [];
+  return `
+    ${pageHead(t('employees'), `<button class="btn sm" id="emp-add">${t('add_employee')}</button>`)}
+    <div class="card"><table class="list">
+      <thead><tr><th>${t('name')}</th><th>${t('role')}</th><th>${t('branches')}</th><th>${t('status')}</th><th></th></tr></thead>
+      <tbody>${rows.length ? rows.map((e) => `<tr>
+        <td>${esc(e.name)}</td><td>${t(`role_${e.role}`)}</td>
+        <td>${esc(state.branches.find((b) => b.id === e.branch_id)?.name || '')}</td>
+        <td>${e.active ? t('active') : t('archive')}</td>
+        <td style="text-align:end"><button class="btn line sm" data-emp="${e.id}">${t('edit')}</button></td>
+      </tr>`).join('') : emptyRow(5)}</tbody></table></div>`;
+}
+
+function wireEmployees() {
+  if (!state.loaded.employees) { loadEmployees().then(() => render()).catch((e) => toast(e.message, true)); return; }
+  document.getElementById('emp-add')?.addEventListener('click', () => employeeForm());
+  $app.querySelectorAll('[data-emp]').forEach((b) => b.addEventListener('click', () => {
+    employeeForm(state.employees.find((e) => e.id === Number(b.dataset.emp)));
+  }));
+}
+
+function employeeForm(row) {
+  const e = row || { name: '', role: 'cashier', branch_id: state.branchId, active: 1, permissions: '' };
+  const current = (() => { try { return JSON.parse(e.permissions || '[]'); } catch { return []; } })();
+  openModal(`
+    <h2>${row ? t('edit') : t('add_employee')}</h2>
+    <div class="err" id="emp-err" hidden></div>
+    <div class="row">
+      <label class="field grow"><span class="req">${t('name')}</span><input id="emp-name" value="${esc(e.name)}"></label>
+      <label class="field grow"><span class="${row ? '' : 'req'}">${t('pin')}</span><input id="emp-pin" inputmode="numeric" placeholder="${row ? '••••' : '1234'}"></label>
+    </div>
+    <div class="row">
+      <label class="field grow"><span>${t('role')}</span><select id="emp-role">${Object.keys(state.roles || {}).map((r) =>
+        `<option value="${r}"${r === e.role ? ' selected' : ''}>${t(`role_${r}`)}</option>`).join('')}</select></label>
+      <label class="field grow"><span>${t('branches')}</span><select id="emp-branch">${branchOptions(e.branch_id)}</select></label>
+    </div>
+    <div class="card" style="margin:10px 0"><div class="muted" style="font-size:12px;margin-bottom:6px">${t('permissions')}</div>
+      <div class="perm-grid">${(state.perms || []).map((p) => `<label class="row" title="${esc(p)}"><input type="checkbox" class="emp-perm" value="${p}"${current.includes(p) ? ' checked' : ''}> <span>${esc(permLabel(p))}</span></label>`).join('')}</div>
+    </div>
+    ${row ? `<label class="row"><input type="checkbox" id="emp-active" ${e.active ? 'checked' : ''}> <span>${t('active')}</span></label>` : ''}
+    <div class="row" style="margin-top:14px">
+      <button class="btn grow" id="emp-save">${t('save')}</button>
+      <button class="btn line" id="emp-cancel">${t('cancel')}</button>
+    </div>`);
+  document.getElementById('emp-cancel').addEventListener('click', closeModal);
+  document.getElementById('emp-save').addEventListener('click', async () => {
+    const body = {
+      name: document.getElementById('emp-name').value.trim(),
+      role: document.getElementById('emp-role').value,
+      branch_id: Number(document.getElementById('emp-branch').value),
+      permissions: [...document.querySelectorAll('.emp-perm:checked')].map((i) => i.value),
+    };
+    const pin = document.getElementById('emp-pin').value.trim();
+    if (pin) body.pin = pin;
+    if (row) body.active = document.getElementById('emp-active').checked;
+    try {
+      if (row) await api('PUT', `/api/employees/${row.id}`, body);
+      else await api('POST', '/api/employees', body);
+      closeModal(); state.loaded.employees = false; render(); toast(t('save'));
+    } catch (err) { modalError('emp-err', err); }
+  });
+}
+
+// ---------- branches ----------
+async function loadBranches() {
+  const res = await api('GET', '/api/branches');
+  state.branches = res.branches;
+  state.loaded.branches = true;
+}
+
+function viewBranches() {
+  const rows = state.branches || [];
+  return `
+    ${pageHead(t('branches'), `<div class="row">
+      ${can('inventory.transfer') ? `<button class="btn line sm" id="br-transfer">${t('transfer')}</button>` : ''}
+      ${can('settings.manage') ? `<button class="btn sm" id="br-add">${t('new_branch')}</button>` : ''}
+    </div>`)}
+    <div class="card"><table class="list">
+      <thead><tr><th>${t('name')}</th><th>${t('phone')}</th><th>${t('address')}</th><th>${t('status')}</th><th></th></tr></thead>
+      <tbody>${rows.length ? rows.map((b) => `<tr>
+        <td>${esc(b.name)}</td><td dir="ltr">${esc(b.phone || '')}</td><td>${esc(b.address || '')}</td>
+        <td>${b.active ? t('active') : t('archive')}</td>
+        <td style="text-align:end">${can('settings.manage') ? `<button class="btn line sm" data-br="${b.id}">${t('edit')}</button>` : ''}</td>
+      </tr>`).join('') : emptyRow(5)}</tbody></table></div>`;
+}
+
+function wireBranches() {
+  if (!state.loaded.branches) { loadBranches().then(() => render()).catch((e) => toast(e.message, true)); return; }
+  document.getElementById('br-add')?.addEventListener('click', () => branchForm());
+  document.getElementById('br-transfer')?.addEventListener('click', transferForm);
+  $app.querySelectorAll('[data-br]').forEach((b) => b.addEventListener('click', () => {
+    branchForm(state.branches.find((x) => x.id === Number(b.dataset.br)));
+  }));
+}
+
+function branchForm(row) {
+  const b = row || { name: '', phone: '', address: '', active: 1 };
+  openModal(`
+    <h2>${row ? t('edit') : t('new_branch')}</h2>
+    <div class="err" id="br-err" hidden></div>
+    <label class="field"><span class="req">${t('name')}</span><input id="br-name" value="${esc(b.name)}"></label>
+    <div class="row">
+      <label class="field grow"><span>${t('phone')}</span><input id="br-phone" dir="ltr" value="${esc(b.phone || '')}"></label>
+      <label class="field grow"><span>${t('address')}</span><input id="br-address" value="${esc(b.address || '')}"></label>
+    </div>
+    ${row ? `<label class="row"><input type="checkbox" id="br-active" ${b.active ? 'checked' : ''}> <span>${t('active')}</span></label>` : ''}
+    <div class="row" style="margin-top:14px">
+      <button class="btn grow" id="br-save">${t('save')}</button>
+      <button class="btn line" id="br-cancel">${t('cancel')}</button>
+    </div>`);
+  document.getElementById('br-cancel').addEventListener('click', closeModal);
+  document.getElementById('br-save').addEventListener('click', async () => {
+    const body = { name: document.getElementById('br-name').value.trim(),
+      phone: document.getElementById('br-phone').value.trim(), address: document.getElementById('br-address').value.trim() };
+    if (row) body.active = document.getElementById('br-active').checked;
+    try {
+      if (row) await api('PUT', `/api/branches/${row.id}`, body);
+      else await api('POST', '/api/branches', body);
+      closeModal(); state.loaded.branches = false; render(); toast(t('save'));
+    } catch (e) { modalError('br-err', e); }
+  });
+}
+
+function transferForm() {
+  openModal(`
+    <h2>${t('transfer')}</h2>
+    <div class="err" id="tr-err" hidden></div>
+    <label class="field"><span class="req">${t('product')}</span><select id="tr-product">${state.products.map((p) =>
+      `<option value="${p.id}">${esc(p.name_en || p.name_ar)} (${p.stock})</option>`).join('')}</select></label>
+    <div class="row">
+      <label class="field grow"><span>${t('from_branch')}</span><select id="tr-from">${branchOptions(state.branchId)}</select></label>
+      <label class="field grow"><span>${t('to_branch')}</span><select id="tr-to">${branchOptions(state.branches.find((b) => b.id !== state.branchId)?.id)}</select></label>
+    </div>
+    <div class="row">
+      <label class="field grow"><span class="req">${t('qty')}</span><input id="tr-qty" type="number" min="1" value="1"></label>
+      <label class="field grow"><span>${t('notes')}</span><input id="tr-note"></label>
+    </div>
+    <div class="row" style="margin-top:14px">
+      <button class="btn grow" id="tr-save">${t('transfer')}</button>
+      <button class="btn line" id="tr-cancel">${t('cancel')}</button>
+    </div>`);
+  document.getElementById('tr-cancel').addEventListener('click', closeModal);
+  document.getElementById('tr-save').addEventListener('click', async () => {
+    try {
+      await api('POST', '/api/stock/transfer', {
+        product_id: Number(document.getElementById('tr-product').value),
+        from_branch: Number(document.getElementById('tr-from').value),
+        to_branch: Number(document.getElementById('tr-to').value),
+        qty: Number(document.getElementById('tr-qty').value) || 1,
+        note: document.getElementById('tr-note').value.trim(),
+      });
+      closeModal(); state.products = []; await loadData(); render(); toast(t('transfer'));
+    } catch (e) { modalError('tr-err', e); }
+  });
+}
+
+// ---------- reports suite ----------
+const REPORT_KINDS = ['sales_daily', 'products', 'categories', 'employees', 'branches', 'payments', 'profit',
+  'expenses', 'vat', 'inventory', 'stock', 'customers', 'suppliers', 'returns', 'cash', 'closing'];
+const REPORT_LABELS = {
+  sales_daily: ['المبيعات اليومية', 'Daily sales'], products: ['المبيعات حسب الصنف', 'Sales by product'],
+  categories: ['المبيعات حسب التصنيف', 'Sales by category'], employees: ['أداء الموظفين', 'Employee performance'],
+  branches: ['أداء الفروع', 'Branch performance'], payments: ['طرق الدفع', 'Payment methods'],
+  profit: ['الأرباح', 'Profit'], expenses: ['المصروفات', 'Expenses'], vat: ['ضريبة القيمة المضافة', 'VAT'],
+  inventory: ['قيمة المخزون', 'Inventory valuation'], stock: ['حركة المخزون', 'Stock movements'],
+  customers: ['العملاء', 'Customers'], suppliers: ['الموردون', 'Suppliers'], returns: ['المرتجعات', 'Returns'],
+  cash: ['جلسات الصندوق', 'Cash sessions'], closing: ['الإغلاق اليومي', 'Daily closing'],
+};
+const MONEY_COLS = new Set(['total', 'net', 'vat', 'discount', 'profit', 'cost', 'cost_value', 'retail_value', 'amount',
+  'opening', 'counted', 'expected', 'difference', 'sales_total', 'balance', 'price', 'line_net', 'gross']);
+const DATE_COLS = new Set(['ts', 'opened_at', 'closed_at', 'created_at']);
+const COL_LABELS = {
+  day: ['اليوم', 'Day'], count: ['العدد', 'Count'], name: ['الاسم', 'Name'], qty: ['الكمية', 'Qty'],
+  method: ['الطريقة', 'Method'], category: ['التصنيف', 'Category'], stock: ['المخزون', 'Stock'],
+  barcode: ['الباركود', 'Barcode'], phone: ['الهاتف', 'Phone'], number: ['الرقم', 'Number'],
+  reason: ['السبب', 'Reason'], register: ['الصندوق', 'Register'], status: ['الحالة', 'Status'],
+  employee: ['الموظف', 'Employee'], kind: ['النوع', 'Kind'], ref: ['المرجع', 'Ref'], note: ['ملاحظة', 'Note'],
+  balance: ['الرصيد', 'Balance'], product: ['المنتج', 'Product'], low_stock: ['حد التنبيه', 'Low stock'],
+  expiry: ['الانتهاء', 'Expiry'], cost: ['التكلفة', 'Cost'], price: ['السعر', 'Price'],
+  cost_value: ['قيمة التكلفة', 'Cost value'], retail_value: ['قيمة البيع', 'Retail value'],
+  refund_method: ['طريقة الاسترداد', 'Refund method'], sales_count: ['الفواتير', 'Sales'],
+  iso: ['التاريخ', 'Date'], date: ['التاريخ', 'Date'], ts: ['الوقت', 'Time'], sale: ['الفاتورة', 'Sale'],
+  supplier: ['المورد', 'Supplier'], branch: ['الفرع', 'Branch'], username: ['المستخدم', 'Username'],
+  role: ['الدور', 'Role'], email: ['البريد', 'Email'], address: ['العنوان', 'Address'],
+  website: ['الموقع', 'Website'], amount: ['المبلغ', 'Amount'], opening: ['الافتتاحي', 'Opening'],
+  counted: ['المعدود', 'Counted'], difference: ['الفرق', 'Difference'], expected: ['المتوقع', 'Expected'],
+  gross: ['الإجمالي', 'Gross'], discount: ['الخصم', 'Discount'], vat: ['الضريبة', 'VAT'],
+  net: ['الصافي', 'Net'], paid: ['المدفوع', 'Paid'], value: ['القيمة', 'Value'],
+};
+function reportLabel(kind) {
+  const pair = REPORT_LABELS[kind] || [kind, kind];
+  return pair[state.lang === 'ar' ? 0 : 1];
+}
+function colLabel(key) {
+  if (COL_LABELS[key]) return COL_LABELS[key][state.lang === 'ar' ? 0 : 1];
+  const translated = t(key);
+  if (translated !== key) return translated;
+  return key.replace(/_/g, ' ');
+}
+function reportCell(key, value) {
+  if (value === null || value === undefined || value === '') return '';
+  if (DATE_COLS.has(key)) return when(Number(value));
+  if (MONEY_COLS.has(key) && !isNaN(Number(value))) return money(Number(value));
+  if (['payment', 'refund_method'].includes(key)) return esc(payName(String(value)));
+  return esc(value);
+}
+async function loadReport() {
+  const from = dayStart(state.reportRange.from), to = dayEnd(state.reportRange.to);
+  state.reportRows = await api('GET', `/api/reports?kind=${state.reportKind}&from=${from}&to=${to}&branch=${state.branchId}`);
+}
+function viewReportsPro() {
+  const data = state.reportRows;
+  const rows = data?.rows || [];
+  const cols = rows.length ? Object.keys(rows[0]) : [];
+  return `
+    ${pageHead(t('reports'), `<button class="btn line sm" id="rep-csv">${t('export_excel')}</button>
+      <button class="btn line sm" id="rep-print">${t('print_report')}</button>`)}
+    <div class="card">
+      <div class="row" style="margin-bottom:12px;flex-wrap:wrap">
+        <label class="field grow"><span>${t('report_kind')}</span><select id="rep-kind">
+          ${REPORT_KINDS.map((k) => `<option value="${k}"${k === state.reportKind ? ' selected' : ''}>${reportLabel(k)}</option>`).join('')}
+        </select></label>
+        <label class="field"><span>${t('from')}</span><input type="date" id="rep-from" value="${state.reportRange.from}"></label>
+        <label class="field"><span>${t('to')}</span><input type="date" id="rep-to" value="${state.reportRange.to}"></label>
+        <button class="btn" id="rep-apply" style="margin-top:18px">${t('apply')}</button>
+      </div>
+      <div class="stats">
+        <div class="stat"><div class="k">${t('report_kind')}</div><div class="v" style="font-size:15px">${reportLabel(state.reportKind)}</div></div>
+        <div class="stat"><div class="k">${t('transactions')}</div><div class="v">${rows.length}</div></div>
+        <div class="stat"><div class="k">${t('total')}</div><div class="v">${data ? sar(data.total || 0) : '—'}</div></div>
+      </div>
+      <div style="overflow:auto"><table class="list">
+        <thead><tr>${cols.map((c) => `<th>${esc(colLabel(c))}</th>`).join('')}</tr></thead>
+        <tbody>${rows.length ? rows.map((r) => `<tr>${cols.map((c) => `<td>${reportCell(c, r[c])}</td>`).join('')}</tr>`).join('') : emptyRow(Math.max(1, cols.length))}</tbody>
+      </table></div>
+    </div>`;
+}
+function wireReportsPro() {
+  if (!state.reportRows) { loadReport().then(() => render()).catch((e) => toast(e.message, true)); return; }
+  document.getElementById('rep-apply')?.addEventListener('click', async () => {
+    state.reportKind = document.getElementById('rep-kind').value;
+    state.reportRange = { from: document.getElementById('rep-from').value || todayStr(), to: document.getElementById('rep-to').value || todayStr() };
+    state.reportRows = null; await loadReport().catch((e) => toast(e.message, true)); render();
+  });
+  document.getElementById('rep-kind')?.addEventListener('change', (e) => { state.reportKind = e.target.value; state.reportRows = null; render(); });
+  document.getElementById('rep-csv')?.addEventListener('click', () => exportReportCsv());
+  document.getElementById('rep-print')?.addEventListener('click', () => printReport());
+}
+function exportReportCsv() {
+  const rows = state.reportRows?.rows || [];
+  if (!rows.length) return toast(t('no_data'), true);
+  const cols = Object.keys(rows[0]);
+  const head = cols.map((c) => colLabel(c));
+  const body = rows.map((r) => cols.map((c) => {
+    const v = r[c];
+    if (DATE_COLS.has(c) && v) return when(Number(v));
+    if (MONEY_COLS.has(c) && v !== null && v !== '') return money(Number(v));
+    return String(v ?? '');
+  }));
+  const csv = [head, ...body].map((line) => line.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(',')).join('\r\n');
+  downloadBlob(new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' }), `${state.reportKind}.csv`);
+}
+function printReport() {
+  const rows = state.reportRows?.rows || [];
+  const cols = rows.length ? Object.keys(rows[0]) : [];
+  const seller = state.settings.seller || {};
+  const html = `<!doctype html><html dir="${state.lang === 'ar' ? 'rtl' : 'ltr'}"><head><meta charset="utf-8"><title>${reportLabel(state.reportKind)}</title>
+    <style>@page{size:A4;margin:12mm}body{font-family:'IBM Plex Sans Arabic',system-ui,sans-serif;color:#111;font-size:12px}
+    h1{font-size:17px;margin:0 0 2px}.muted{color:#666;font-size:11px}
+    table{width:100%;border-collapse:collapse;margin-top:10px}th,td{border-bottom:1px solid #ddd;padding:6px;text-align:start}
+    th{background:#f4f1ea}</style></head><body>
+    <h1>${esc(seller.name || seller.name_ar || '')} — ${reportLabel(state.reportKind)}</h1>
+    <div class="muted">${state.reportRange.from} → ${state.reportRange.to}</div>
+    <table><thead><tr>${cols.map((c) => `<th>${esc(colLabel(c))}</th>`).join('')}</tr></thead><tbody>
+    ${rows.map((r) => `<tr>${cols.map((c) => `<td>${reportCell(c, r[c])}</td>`).join('')}</tr>`).join('')}</tbody></table>
+    <script>window.onload=()=>window.print();</script></body></html>`;
+  const w = window.open('', '_blank');
+  if (w) { w.document.write(html); w.document.close(); }
+}
+
+// ---------- receipt designer ----------
+function receiptDraft() {
+  if (!state.designerDraft) {
+    state.designerDraft = JSON.parse(JSON.stringify(state.settings.receipt || {}));
+    state.designerSeller = { crn: '', website: '', branch_name: '', ...(state.settings.seller || {}) };
+  }
+  return state.designerDraft;
+}
+function sampleSale() {
+  return {
+    number: 'SNS-000123', iso: '2026-12-18T14:03:21+03:00', hijri: '٢٨ جمادى الآخرة ١٤٤٨',
+    cashier: state.user?.name || 'Cashier', gross: 11500, discount: 500, net: 9565, vat: 1435, total: 11000,
+    payment: 'cash', paid: 12000, change_due: 1000, qr: 'AQYxMDEwMDAwMDAwMDAwMDAzAxYxMDEwMTIzNDU2Nzg5', hash: 'sample-hash-for-preview-only', status: 'completed',
+  };
+}
+function sampleItems() {
+  return [{ name_ar: 'قهوة عربية', name_en: 'Arabic coffee', qty: 2, price: 2500, line_total: 5000, line_net: 4348, line_vat: 652, sku: 'SKU-1' },
+    { name_ar: 'تمر سكري', name_en: 'Sukkari dates', qty: 1, price: 6500, line_total: 6500, line_net: 5652, line_vat: 848, sku: 'SKU-2' }];
+}
+function designerPreview() {
+  const lang = state.designerLang || 'ar';
+  const draft = { ...receiptDraft(), lang };
+  const settings = { ...state.settings, receipt: draft, seller: { ...(state.settings.seller || {}), ...(state.designerSeller || {}) } };
+  return receiptHtml(sampleSale(), sampleItems(), settings);
+}
+const RD_GROUPS = [
+  ['receipt_details', [['show_logo', 'show_logo'], ['show_cashier', 'show_cashier'], ['show_customer', 'show_customer'],
+    ['show_branch', 'show_branch'], ['show_item_sku', 'show_item_sku']]],
+  ['receipt_tax', [['show_vat_no', 'show_vat_no'], ['show_crn', 'show_crn'], ['show_address', 'show_address'],
+    ['show_phone', 'show_phone'], ['show_email', 'show_email'], ['show_vat_lines', 'vat'], ['show_hijri', 'show_hijri']]],
+  ['receipt_output', [['show_payment', 'show_payment'], ['show_barcode', 'show_barcode'], ['auto_print', 'print']]],
+];
+function printerSetupSteps(d) {
+  const a4 = d.width === 'a4';
+  return t('printer_setup_steps').replace('{paper}', a4 ? 'A4' : '80mm')
+    .replace('{margins}', t(a4 ? 'default_margins' : 'no_margins'));
+}
+function designerCard() {
+  if (!can('settings.manage')) return '';
+  const d = receiptDraft();
+  const paper = d.width === 'a4' ? 'A4' : '80mm';
+  const sel = (key, options) => `<select data-rd="${key}">${options.map(([v, label]) =>
+    `<option value="${v}"${String(d[key]) === String(v) ? ' selected' : ''}>${esc(label)}</option>`).join('')}</select>`;
+  const toggle = (key, label) => `<label class="toggle-item"><input type="checkbox" data-rd="${key}" ${d[key] ? 'checked' : ''}> <span>${t(label) === label ? label : t(label)}</span></label>`;
+  return `<div class="card receipt-designer" id="designer-card">
+    <div class="designer-head">
+      <div>
+        <h2>${t('receipt_designer')}</h2>
+        <p class="muted">${t('design_hint')}</p>
+      </div>
+      <div class="row designer-actions">
+        <button class="btn line sm" id="rd-test">${t('test_print')}</button>
+        <button class="btn line sm" id="rd-reset">${t('reset_design')}</button>
+        <button class="btn sm" id="rd-save">${t('save_design')}</button>
+      </div>
+    </div>
+    <div class="designer">
+      <div class="designer-controls">
+        <section class="designer-block">
+          <h3>${t('receipt_layout')}</h3>
+          <div class="settings-form-grid settings-form-grid-3">
+            <label class="field"><span>${t('width')}</span>${sel('width', [['80', '80mm'], ['a4', 'A4']])}</label>
+            <label class="field"><span>${t('font')}</span>${sel('font', [['s', 'S'], ['m', 'M'], ['l', 'L']])}</label>
+            <label class="field"><span>${t('layout')}</span>${sel('layout', [['classic', 'Classic'], ['modern', 'Modern']])}</label>
+            <label class="field"><span>${t('logo_pos')}</span>${sel('logo_pos', [['center', 'Center'], ['start', 'Start'], ['end', 'End']])}</label>
+            <label class="field"><span>${t('align')}</span>${sel('align', [['center', 'Center'], ['start', 'Start'], ['end', 'End']])}</label>
+            <label class="field"><span>${t('spacing')}</span>${sel('spacing', [['tight', 'Compact'], ['normal', 'Normal'], ['wide', 'Wide']])}</label>
+            <label class="field"><span>${t('receipt_language')}</span>${sel('lang', [['auto', t('lang_auto')], ['ar', 'العربية'], ['en', 'English']])}</label>
+          </div>
+        </section>
+        <section class="designer-block">
+          <h3>${t('receipt_content')}</h3>
+          <div class="settings-form-grid">
+            <label class="field"><span>${t('header_ar')}</span><input data-rd="header_ar" value="${esc(d.header_ar || '')}"></label>
+            <label class="field"><span>${t('header_en')}</span><input data-rd="header_en" dir="ltr" value="${esc(d.header_en || '')}"></label>
+            <label class="field"><span>${t('thank_you')}</span><input data-rd="thank_you_ar" value="${esc(d.thank_you_ar || '')}" placeholder="${esc(d.footer_ar || '')}"></label>
+            <label class="field"><span>${t('thank_you')} EN</span><input data-rd="thank_you_en" dir="ltr" value="${esc(d.thank_you_en || '')}" placeholder="${esc(d.footer_en || '')}"></label>
+          </div>
+        </section>
+        <section class="designer-block">
+          <h3>${t('receipt_details')}</h3>
+          <div class="toggle-grid">${RD_GROUPS[0][1].map(([key, label]) => toggle(key, label)).join('')}</div>
+        </section>
+        <section class="designer-block">
+          <h3>${t('receipt_tax')}</h3>
+          <div class="toggle-grid">${RD_GROUPS[1][1].map(([key, label]) => toggle(key, label)).join('')}</div>
+          <div class="settings-form-grid" style="margin-top:10px">
+            <label class="field span-2"><span>${t('receipt_phone')}</span><input data-rd="phone" dir="ltr" inputmode="tel" value="${esc(d.phone || '')}" placeholder="${esc(state.settings.seller?.phone || state.settings.store?.phone || '')}"></label>
+          </div>
+          <p class="designer-note">${t('receipt_phone_hint')}</p>
+          <div class="settings-form-grid" style="margin-top:10px">
+            <label class="field"><span>${t('crn')}</span><input data-sd="crn" dir="ltr" value="${esc(state.designerSeller?.crn || '')}"></label>
+            <label class="field"><span>${t('branch_name')}</span><input data-sd="branch_name" value="${esc(state.designerSeller?.branch_name || '')}"></label>
+            <label class="field span-2"><span>${t('website')}</span><input data-sd="website" dir="ltr" value="${esc(state.designerSeller?.website || '')}"></label>
+          </div>
+        </section>
+        <section class="designer-block">
+          <h3>${t('receipt_output')}</h3>
+          <div class="toggle-grid">${RD_GROUPS[2][1].map(([key, label]) => toggle(key, label)).join('')}</div>
+          <p class="designer-note">${t('barcode_optional_hint')}</p>
+        </section>
+      </div>
+      <div class="designer-side">
+        <div class="designer-preview-head">
+          <div class="row" id="rd-lang-tabs">
+            <button type="button" class="btn sm ${(state.designerLang || 'ar') === 'ar' ? '' : 'line'}" data-rd-lang="ar">عربي ${paper}</button>
+            <button type="button" class="btn sm ${(state.designerLang || 'ar') === 'en' ? '' : 'line'}" data-rd-lang="en">English ${paper}</button>
+          </div>
+          <p class="muted">${t('preview_language')}</p>
+        </div>
+        <div class="designer-preview" id="rd-preview">${designerPreview()}</div>
+        <details class="printer-setup">
+          <summary>${t('printer_setup')}</summary>
+          <p>${t('printer_setup_hint')}</p>
+          <p id="printer-steps">${printerSetupSteps(d)}</p>
+        </details>
+      </div>
+    </div>
+  </div>`;
+}
+function wireDesigner() {
+  const draft = receiptDraft();
+  const repaint = () => {
+    const box = document.getElementById('rd-preview');
+    if (box) box.innerHTML = designerPreview();
+    document.querySelectorAll('[data-rd-lang]').forEach((b) => {
+      b.className = `btn sm ${b.dataset.rdLang === (state.designerLang || 'ar') ? '' : 'line'}`;
+      b.textContent = `${b.dataset.rdLang === 'ar' ? 'عربي' : 'English'} ${draft.width === 'a4' ? 'A4' : '80mm'}`;
+    });
+    const steps = document.getElementById('printer-steps');
+    if (steps) steps.textContent = printerSetupSteps(draft);
+  };
+  document.querySelectorAll('[data-rd-lang]').forEach((b) => b.addEventListener('click', () => {
+    state.designerLang = b.dataset.rdLang;
+    repaint();
+  }));
+  document.querySelectorAll('[data-rd]').forEach((el) => el.addEventListener('change', () => {
+    const key = el.dataset.rd;
+    if (el.type === 'checkbox') draft[key] = el.checked;
+    else if (key === 'width' || key === 'font') draft[key] = el.value;
+    else draft[key] = el.value;
+    repaint();
+  }));
+  document.querySelectorAll('[data-sd]').forEach((el) => el.addEventListener('input', () => {
+    state.designerSeller = state.designerSeller || {};
+    state.designerSeller[el.dataset.sd] = el.value;
+    repaint();
+  }));
+  document.getElementById('rd-reset')?.addEventListener('click', () => {
+    state.designerDraft = null; state.designerSeller = null; render();
+  });
+  document.getElementById('rd-test')?.addEventListener('click', () => {
+    const testDraft = { ...draft, lang: state.designerLang || 'ar' };
+    const settings = { ...state.settings, receipt: testDraft, seller: { ...(state.settings.seller || {}), ...(state.designerSeller || {}) } };
+    showReceipt(sampleSale(), sampleItems(), false, settings);
+  });
+  document.getElementById('rd-save')?.addEventListener('click', async () => {
+    try {
+      const res = await api('PUT', '/api/settings', {
+        receipt: draft,
+        seller: { crn: state.designerSeller?.crn || '', branch_name: state.designerSeller?.branch_name || '', website: state.designerSeller?.website || '' },
+      });
+      if (res.settings) state.settings = applyLocalLogo(res.settings);
+      state.designerDraft = null; state.designerSeller = null;
+      await loadData(); render(); toast(t('save_design'));
+    } catch (e) { toast(e.message, true); }
+  });
+}
+
+// wire the consolidated receipt designer on the settings screen
+const baseWireSettings = wireSettings;
+wireSettings = function () { baseWireSettings(); wireDesigner(); };
+
+// ---------- router wiring ----------
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && $modal.innerHTML) { $modal.innerHTML = ''; return; }
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k' && state.authed) {
+    event.preventDefault(); openQuickPalette(); return;
+  }
+  if (state.view !== 'pos' || !state.authed || $modal.innerHTML) return;
+  const target = event.target;
+  const typing = target instanceof HTMLElement && (target.matches('input,textarea,select') || target.isContentEditable);
+  const fkeys = {
+    F1: openCashPanel, F2: f2Action, F3: holdAndNew, F4: pendingInvoicesModal,
+    F6: closePosScreen, F7: customerPicker, F8: () => editLineValue('qty'), F9: () => editLineValue('price'),
+    F11: previousInvoicesModal,
+  };
+  if (fkeys[event.key]) { event.preventDefault(); fkeys[event.key](); return; }
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
+    event.preventDefault(); document.getElementById('pos-search')?.focus(); return;
+  }
+  if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+    event.preventDefault(); checkout(); return;
+  }
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'b') {
+    event.preventDefault(); togglePosSidebar(); return;
+  }
+  if (typing) return;
+  if (event.key.length === 1 && /[A-Za-z0-9\u0600-\u06FF_-]/.test(event.key)) {
+    const scan = document.getElementById('scan-input');
+    if (scan) { scan.focus(); return; }
+  }
+  if (event.key === 'Delete' && state.posActive >= 0) {
+    event.preventDefault();
+    if (!confirm(t('pos_remove_confirm'))) return;
+    state.cart.splice(state.posActive, 1); state.posActive = -1; refreshPos(); return;
+  }
+  if (event.key === '?' ) { event.preventDefault(); shortcutsModal(); }
+});
+window.addEventListener('beforeunload', (event) => {
+  if (state.view === 'pos' && state.cart.length) { event.preventDefault(); event.returnValue = ''; }
+});
+const oldRender = render;
+render = function () {
+  oldRender();
+  // Wire handlers only when the app shell is actually on screen.
+  if (!state.authed || state.needsOnboarding || !state.dataReady) return;
+  document.querySelector('.workspace')?.classList.toggle('pos-wide', state.view === 'pos');
+  if (state.view === 'pos') wirePos();
+  else if (state.view === 'inventory') wireInventory();
+  else if (state.view === 'sales') wireSales();
+  else if (state.view === 'reports') wireReportsPro();
+  else if (state.view === 'dashboard') wireDashboard();
+  else if (state.view === 'customers') wireParty('customers');
+  else if (state.view === 'suppliers') wireParty('suppliers');
+  else if (state.view === 'purchases') wirePurchases();
+  else if (state.view === 'expenses') wireExpenses();
+  else if (state.view === 'cash') wireCash();
+  else if (state.view === 'employees') wireEmployees();
+  else if (state.view === 'branches') wireBranches();
+  else if (state.view === 'settings') wireSettings();
+};
+boot();
+

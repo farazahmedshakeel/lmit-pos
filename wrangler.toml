@@ -1,0 +1,29 @@
+name = "sns-pos"
+main = "worker.js"
+compatibility_date = "2026-11-06"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = ["/api/*"]
+
+[durable_objects]
+code_update_strategy = { mode = "immediate" }
+
+[[durable_objects.bindings]]
+name = "POS"
+class_name = "Pos"
+
+[[durable_objects.bindings]]
+name = "PLATFORM"
+class_name = "Platform"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Pos"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["Platform"]

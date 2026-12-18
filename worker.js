@@ -1,0 +1,2473 @@
+// SnS POS worker. A point-of-sale with ZATCA phase 2 simplified tax invoices,
+// inventory, sales history, reports and an editable receipt.
+// With an onboarded EGS unit (Settings > ZATCA) every checkout produces a
+// signed UBL 2.1 document, a 9-tag QR, and is reported to Fatoora.
+import { DurableObject } from 'cloudflare:workers';
+import { vatOf, money, tlvQr, invoiceNumber, canonicalInvoice, invoiceHash, uuid, riyadhIso } from './lib/pos-core.js';
+import { generateKey } from './lib/zatca/ec.js';
+import { buildCsr, parseCertificate, certBytesFromToken } from './lib/zatca/csr.js';
+import { ENVIRONMENTS } from './lib/zatca/fatoora.js';
+import { bytesToB64, bytesToHex } from './lib/zatca/util.js';
+import { PIH_SEED } from './lib/zatca/xades.js';
+import {
+  signSale, buildComplianceSamples, complianceCsid, complianceInvoice,
+  productionCsid, reportInvoice, flattenValidation,
+} from './lib/zatca/service.js';
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS products(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name_ar TEXT NOT NULL, name_en TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT '', barcode TEXT NOT NULL DEFAULT '', unit TEXT NOT NULL DEFAULT '',
+  price INTEGER NOT NULL, cost INTEGER NOT NULL DEFAULT 0, stock INTEGER NOT NULL DEFAULT 0,
+  low_stock INTEGER NOT NULL DEFAULT 5, expiry TEXT NOT NULL DEFAULT '', stop_sale INTEGER NOT NULL DEFAULT 0,
+  note TEXT NOT NULL DEFAULT '', discount INTEGER NOT NULL DEFAULT 0, tax INTEGER NOT NULL DEFAULT 15,
+  active INTEGER NOT NULL DEFAULT 1, sort INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS sales(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, number TEXT NOT NULL UNIQUE, uuid TEXT NOT NULL,
+  ts INTEGER NOT NULL, iso TEXT NOT NULL, hijri TEXT NOT NULL, cashier TEXT NOT NULL DEFAULT '',
+  payment TEXT NOT NULL, gross INTEGER NOT NULL, discount INTEGER NOT NULL DEFAULT 0,
+  total INTEGER NOT NULL, net INTEGER NOT NULL, vat INTEGER NOT NULL,
+  prev_hash TEXT NOT NULL, hash TEXT NOT NULL, qr TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'completed', voided_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS sale_items(
+  sale_id INTEGER NOT NULL, product_id INTEGER, name_ar TEXT, name_en TEXT,
+  qty INTEGER NOT NULL, price INTEGER NOT NULL, line_total INTEGER NOT NULL,
+  line_vat INTEGER NOT NULL, line_net INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY, csrf TEXT NOT NULL, expires_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS rate_limits(key TEXT PRIMARY KEY, n INTEGER NOT NULL, reset INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS branches(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, phone TEXT NOT NULL DEFAULT '',
+  address TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS stock_levels(
+  product_id INTEGER NOT NULL, branch_id INTEGER NOT NULL, qty INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(product_id, branch_id)
+);
+CREATE TABLE IF NOT EXISTS stock_moves(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, product_id INTEGER NOT NULL,
+  branch_id INTEGER NOT NULL DEFAULT 1, qty INTEGER NOT NULL, kind TEXT NOT NULL,
+  ref TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '', employee TEXT NOT NULL DEFAULT '',
+  balance INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS customers(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, phone TEXT NOT NULL DEFAULT '',
+  email TEXT NOT NULL DEFAULT '', address TEXT NOT NULL DEFAULT '', tax_no TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '', balance INTEGER NOT NULL DEFAULT 0, credit_limit INTEGER NOT NULL DEFAULT 0,
+  active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS suppliers(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, phone TEXT NOT NULL DEFAULT '',
+  email TEXT NOT NULL DEFAULT '', address TEXT NOT NULL DEFAULT '', tax_no TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '', balance INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS purchases(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, number TEXT NOT NULL, supplier_id INTEGER, ts INTEGER NOT NULL,
+  total INTEGER NOT NULL, vat INTEGER NOT NULL DEFAULT 0, net INTEGER NOT NULL DEFAULT 0,
+  paid INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'received', note TEXT NOT NULL DEFAULT '',
+  branch_id INTEGER NOT NULL DEFAULT 1, employee TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS purchase_items(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, purchase_id INTEGER NOT NULL, product_id INTEGER,
+  name TEXT NOT NULL DEFAULT '', qty INTEGER NOT NULL, cost INTEGER NOT NULL, line_total INTEGER NOT NULL,
+  line_vat INTEGER NOT NULL DEFAULT 0, line_net INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS purchase_payments(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, purchase_id INTEGER NOT NULL, ts INTEGER NOT NULL,
+  amount INTEGER NOT NULL, method TEXT NOT NULL DEFAULT 'cash', note TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS expenses(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, category TEXT NOT NULL DEFAULT '',
+  name TEXT NOT NULL, amount INTEGER NOT NULL, vat INTEGER NOT NULL DEFAULT 0,
+  payment TEXT NOT NULL DEFAULT 'cash', branch_id INTEGER NOT NULL DEFAULT 1,
+  employee TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '', attachment TEXT NOT NULL DEFAULT '',
+  session_id INTEGER
+);
+CREATE TABLE IF NOT EXISTS cash_sessions(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, register TEXT NOT NULL DEFAULT 'main', branch_id INTEGER NOT NULL DEFAULT 1,
+  employee TEXT NOT NULL DEFAULT '', opened_at INTEGER NOT NULL, closed_at INTEGER,
+  opening INTEGER NOT NULL DEFAULT 0, counted INTEGER, expected INTEGER, difference INTEGER,
+  status TEXT NOT NULL DEFAULT 'open', note TEXT NOT NULL DEFAULT '', closed_by TEXT NOT NULL DEFAULT '',
+  reopened_at INTEGER, reopen_reason TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS cash_moves(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER, ts INTEGER NOT NULL, kind TEXT NOT NULL,
+  amount INTEGER NOT NULL, reason TEXT NOT NULL DEFAULT '', employee TEXT NOT NULL DEFAULT '',
+  ref TEXT NOT NULL DEFAULT '', branch_id INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS payments(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, sale_id INTEGER NOT NULL, method TEXT NOT NULL,
+  amount INTEGER NOT NULL, ref TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS returns(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, number TEXT NOT NULL, sale_id INTEGER, ts INTEGER NOT NULL,
+  customer_id INTEGER, total INTEGER NOT NULL, vat INTEGER NOT NULL DEFAULT 0, net INTEGER NOT NULL DEFAULT 0,
+  refund_method TEXT NOT NULL DEFAULT 'cash', reason TEXT NOT NULL DEFAULT '',
+  employee TEXT NOT NULL DEFAULT '', branch_id INTEGER NOT NULL DEFAULT 1, session_id INTEGER
+);
+CREATE TABLE IF NOT EXISTS return_items(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, return_id INTEGER NOT NULL, product_id INTEGER,
+  name_ar TEXT NOT NULL DEFAULT '', name_en TEXT NOT NULL DEFAULT '', qty INTEGER NOT NULL,
+  price INTEGER NOT NULL, line_total INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS employees(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'cashier',
+  pin_hash TEXT NOT NULL DEFAULT '', permissions TEXT NOT NULL DEFAULT '', branch_id INTEGER NOT NULL DEFAULT 1,
+  active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS audit_log(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, actor TEXT NOT NULL DEFAULT '',
+  action TEXT NOT NULL, entity TEXT NOT NULL DEFAULT '', entity_id TEXT NOT NULL DEFAULT '',
+  detail TEXT NOT NULL DEFAULT '', branch_id INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS held_carts(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, employee TEXT NOT NULL DEFAULT '',
+  label TEXT NOT NULL DEFAULT '', payload TEXT NOT NULL, branch_id INTEGER NOT NULL DEFAULT 1
+);
+`;
+
+const DEFAULT_SETTINGS = {
+  seller: {
+    name: 'SnS POS', vat: '', address: '', street: '', building: '', district: '', city: '', postal: '', logo: '',
+    crn: '', branch_name: '', website: '',
+  },
+  store: {
+    phone: '', email: '', currency: 'SAR', currency_decimals: 2, quantity_decimals: 2,
+    allow_negative: false, expiry_alert: true, allow_loss: false, show_profit: false, merge_returns: false,
+    vat_included: true, vat_enabled: true, vat_rate: 15, timezone: 'Asia/Riyadh', credit_sales: true, receipts_per_sale: 1,
+  },
+  receipt: {
+    header_ar: 'أهلاً بكم', header_en: 'Welcome',
+    footer_ar: 'شكراً لزيارتكم', footer_en: 'Thank you for visiting',
+    show_logo: true, width: '80', font: 'm', lang: 'auto', show_hijri: true, show_vat_lines: true, auto_print: true,
+    layout: 'classic', logo_pos: 'center', align: 'center', spacing: 'normal', show_cashier: true,
+    show_customer: false, show_branch: true, show_vat_no: true, show_crn: false, show_address: true,
+    show_phone: true, show_email: false, show_item_sku: false, show_payment: true, show_barcode: false,
+    phone: '', thank_you_ar: '', thank_you_en: '',
+  },
+  prefix: 'SNS',
+};
+
+const DEFAULT_TENANT = 'sns';
+const FEATURE_DEFS = [
+  { key: 'dashboard', label: 'Dashboard' },
+  { key: 'pos', label: 'Point of sale' },
+  { key: 'inventory', label: 'Products and inventory' },
+  { key: 'sales', label: 'Sales and returns' },
+  { key: 'settings', label: 'Settings and receipts' },
+  { key: 'zatca', label: 'ZATCA Phase 2 (e-invoicing)', defaultOff: true },
+];
+const FEATURE_KEYS = FEATURE_DEFS.map((f) => f.key);
+const DEFAULT_FEATURE_KEYS = FEATURE_DEFS.filter((f) => !f.defaultOff).map((f) => f.key);
+
+// Permissions are additive per employee. Roles are presets the owner can adjust.
+const PERMISSIONS = [
+  'pos.use', 'sales.discount', 'sales.return', 'sales.void', 'customers.balance', 'products.manage',
+  'inventory.adjust', 'inventory.transfer', 'purchases.manage', 'expenses.manage', 'cash.withdraw',
+  'reports.view', 'register.close', 'register.reopen', 'settings.manage', 'employees.manage', 'audit.view',
+];
+const ROLE_DEFS = {
+  owner: PERMISSIONS.slice(),
+  admin: PERMISSIONS.filter((p) => p !== 'settings.manage'),
+  manager: ['pos.use', 'sales.discount', 'sales.return', 'sales.void', 'customers.balance', 'products.manage',
+    'inventory.adjust', 'inventory.transfer', 'purchases.manage', 'expenses.manage', 'cash.withdraw',
+    'reports.view', 'register.close', 'register.reopen', 'audit.view'],
+  cashier: ['pos.use', 'reports.view'],
+  inventory: ['pos.use', 'products.manage', 'inventory.adjust', 'inventory.transfer', 'reports.view'],
+  accountant: ['reports.view', 'purchases.manage', 'expenses.manage', 'customers.balance', 'audit.view'],
+};
+
+function cleanPermissions(role, raw) {
+  if (raw === undefined || raw === null || raw === '') return ROLE_DEFS[role] || ROLE_DEFS.cashier;
+  const list = Array.isArray(raw) ? raw : [];
+  return [...new Set(list.filter((p) => PERMISSIONS.includes(p)))];
+}
+
+function tenantFeatures(raw) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  try {
+    const list = JSON.parse(raw);
+    if (!Array.isArray(list)) return null;
+    return list.filter((key) => FEATURE_KEYS.includes(key));
+  } catch { return null; }
+}
+
+function cleanFeatureList(value) {
+  if (value === undefined) return DEFAULT_FEATURE_KEYS.slice();
+  const list = Array.isArray(value) ? value : [];
+  return [...new Set(list.filter((key) => FEATURE_KEYS.includes(key)))];
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    if (path === '/healthz') return new Response('ok', { headers: { 'content-type': 'text/plain' } });
+
+    if (path === '/admin' || path === '/admin/') {
+      const asset = new URL('/admin.html', url);
+      return env.ASSETS.fetch(new Request(asset.toString(), request));
+    }
+    if (path.startsWith('/api/admin/')) {
+      const stub = env.PLATFORM.get(env.PLATFORM.idFromName('platform'));
+      return stub.fetch(request);
+    }
+
+    const tenantApi = /^\/api\/s\/([a-z0-9][a-z0-9-]{1,40})(\/.*)?$/.exec(path);
+    if (tenantApi) {
+      return tenantRequest(env, request, url, tenantApi[1], `/api${tenantApi[2] || ''}`);
+    }
+    if (path.startsWith('/api/')) {
+      return tenantRequest(env, request, url, DEFAULT_TENANT, path);
+    }
+    const tenantPage = /^\/s\/([a-z0-9][a-z0-9-]{1,40})(\/.*)?$/.exec(path);
+    if (tenantPage) {
+      const platform = env.PLATFORM.get(env.PLATFORM.idFromName('platform'));
+      const tenant = await platform.resolveTenant(tenantPage[1]);
+      if (!tenant) return new Response('Store not found.', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' } });
+      if (!tenant.active || subscriptionExpired(tenant))
+        return new Response('This store subscription has ended. Contact the platform owner.', { status: 403, headers: { 'content-type': 'text/plain; charset=utf-8' } });
+      const asset = new URL('/index.html', url);
+      return env.ASSETS.fetch(new Request(asset.toString(), request));
+    }
+    return env.ASSETS.fetch(request);
+  },
+};
+
+function apiFeature(method, path) {
+  if (path === '/api/state' || path === '/api/login' || path === '/api/logout' || path === '/api/setup' || path === '/api/reset') return null;
+  if (path.startsWith('/api/products')) {
+    if (method === 'GET') return null;
+    return 'inventory';
+  }
+  if (path === '/api/sales' && method === 'POST') return 'pos';
+  if (path.startsWith('/api/sales')) return 'sales';
+  if (path === '/api/report') return 'dashboard';
+  if (path.startsWith('/api/settings')) return method === 'GET' ? null : 'settings';
+  if (path === '/api/password' || path === '/api/backup') return 'settings';
+  if (path.startsWith('/api/zatca')) return 'zatca';
+  return null;
+}
+
+async function tenantRequest(env, request, url, slug, apiPath) {
+  const platform = env.PLATFORM.get(env.PLATFORM.idFromName('platform'));
+  const tenant = await platform.resolveTenant(slug);
+  if (!tenant) return json({ error: { code: 'not_found', message: 'Store not found.' } }, 404);
+  if (!tenant.active) return json({ error: { code: 'store_inactive', message: 'This store is not active. Contact the platform owner.' } }, 403);
+  if (subscriptionExpired(tenant)) return json({ error: { code: 'subscription_expired', message: 'This store subscription has ended. Contact the platform owner.' } }, 403);
+  const features = tenantFeatures(tenant.features) ?? DEFAULT_FEATURE_KEYS.slice();
+  const need = apiFeature(request.method, apiPath);
+  if (need && !features.includes(need))
+    return json({ error: { code: 'feature_disabled', message: 'This feature is not enabled for this store.' } }, 403);
+  const target = new URL(request.url);
+  target.pathname = apiPath;
+  const headers = new Headers(request.headers);
+  headers.set('x-tenant-features', features.join(','));
+  const stub = env.POS.get(env.POS.idFromName(tenant.do_name));
+  return stub.fetch(new Request(target.toString(), { method: request.method, headers, body: request.body }));
+}
+
+const json = (data, status = 200, headers = {}) =>
+  new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', ...headers } });
+const b64ToBytes = (b64) => {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+};
+const b64Utf8 = (text) => {
+  const bytes = new TextEncoder().encode(text);
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin);
+};
+const bad = (status, code, message) => json({ error: { code, message } }, status);
+const sha = async (text) => {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(text)));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+};
+const same = (a, b) => {
+  const x = new TextEncoder().encode(String(a)), y = new TextEncoder().encode(String(b));
+  if (x.length !== y.length) return false;
+  let diff = 0;
+  for (let i = 0; i < x.length; i++) diff |= x[i] ^ y[i];
+  return diff === 0;
+};
+
+export class Pos extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    this.ctx = ctx;
+    ctx.blockConcurrencyWhile(() => {
+      this.sql.exec(SCHEMA);
+      const cols = this.sql.exec('PRAGMA table_info(sales)').toArray().map((c) => c.name);
+      for (const [col, type] of [
+        ['zatca_icv', 'INTEGER'], ['zatca_pih', 'TEXT'], ['zatca_hash', 'TEXT'],
+        ['zatca_xml', 'TEXT'], ['zatca_status', 'TEXT'], ['zatca_reported_at', 'INTEGER'], ['zatca_report', 'TEXT'],
+      ]) if (!cols.includes(col)) this.sql.exec(`ALTER TABLE sales ADD COLUMN ${col} ${type}`);
+      const pcols = this.sql.exec('PRAGMA table_info(products)').toArray().map((c) => c.name);
+      if (!pcols.includes('cafe_id')) this.sql.exec('ALTER TABLE products ADD COLUMN cafe_id INTEGER');
+      if (!pcols.includes('image')) this.sql.exec("ALTER TABLE products ADD COLUMN image TEXT NOT NULL DEFAULT ''");
+      if (!pcols.includes('barcode')) this.sql.exec("ALTER TABLE products ADD COLUMN barcode TEXT NOT NULL DEFAULT ''");
+      if (!pcols.includes('unit')) this.sql.exec("ALTER TABLE products ADD COLUMN unit TEXT NOT NULL DEFAULT ''");
+      if (!pcols.includes('cost')) this.sql.exec('ALTER TABLE products ADD COLUMN cost INTEGER NOT NULL DEFAULT 0');
+      if (!pcols.includes('expiry')) this.sql.exec("ALTER TABLE products ADD COLUMN expiry TEXT NOT NULL DEFAULT ''");
+      if (!pcols.includes('stop_sale')) this.sql.exec('ALTER TABLE products ADD COLUMN stop_sale INTEGER NOT NULL DEFAULT 0');
+      if (!pcols.includes('note')) this.sql.exec("ALTER TABLE products ADD COLUMN note TEXT NOT NULL DEFAULT ''");
+      if (!pcols.includes('discount')) this.sql.exec('ALTER TABLE products ADD COLUMN discount INTEGER NOT NULL DEFAULT 0');
+      if (!pcols.includes('tax')) this.sql.exec('ALTER TABLE products ADD COLUMN tax INTEGER NOT NULL DEFAULT 15');
+      for (const [col, type] of [
+        ['wholesale', 'INTEGER NOT NULL DEFAULT 0'], ['description', "TEXT NOT NULL DEFAULT ''"],
+        ['supplier_id', 'INTEGER'], ['parent_id', 'INTEGER'], ['variant_label', "TEXT NOT NULL DEFAULT ''"],
+        ['sku', "TEXT NOT NULL DEFAULT ''"],
+      ]) if (!pcols.includes(col)) this.sql.exec(`ALTER TABLE products ADD COLUMN ${col} ${type}`);
+      const scols = this.sql.exec('PRAGMA table_info(sales)').toArray().map((c) => c.name);
+      for (const [col, type] of [
+        ['kind', "TEXT NOT NULL DEFAULT 'sale'"], ['customer_id', 'INTEGER'], ['branch_id', 'INTEGER NOT NULL DEFAULT 1'],
+        ['session_id', 'INTEGER'], ['employee', "TEXT NOT NULL DEFAULT ''"], ['paid', 'INTEGER NOT NULL DEFAULT 0'],
+        ['change_due', 'INTEGER NOT NULL DEFAULT 0'], ['note', "TEXT NOT NULL DEFAULT ''"],
+      ]) if (!scols.includes(col)) this.sql.exec(`ALTER TABLE sales ADD COLUMN ${col} ${type}`);
+      const sic = this.sql.exec('PRAGMA table_info(sale_items)').toArray().map((c) => c.name);
+      if (!sic.includes('cost')) this.sql.exec('ALTER TABLE sale_items ADD COLUMN cost INTEGER NOT NULL DEFAULT 0');
+      if (!sic.includes('note')) this.sql.exec("ALTER TABLE sale_items ADD COLUMN note TEXT NOT NULL DEFAULT ''");
+      const secols = this.sql.exec('PRAGMA table_info(sessions)').toArray().map((c) => c.name);
+      for (const [col, type] of [['employee_id', 'INTEGER'], ['role', "TEXT NOT NULL DEFAULT 'owner'"]])
+        if (!secols.includes(col)) this.sql.exec(`ALTER TABLE sessions ADD COLUMN ${col} ${type}`);
+      for (const [key, value] of Object.entries(DEFAULT_SETTINGS))
+        this.sql.exec('INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)', key, JSON.stringify(value));
+      // The invoice barcode is opt-in. Existing tenants created by older builds
+      // inherited an enabled default, so turn it off once and preserve later choices.
+      if (!this.getSetting('receipt_barcode_defaulted')) {
+        const savedReceipt = this.getSetting('receipt');
+        if (savedReceipt && savedReceipt.show_barcode !== false)
+          this.setSetting('receipt', { ...savedReceipt, show_barcode: false });
+        this.setSetting('receipt_barcode_defaulted', true);
+      }
+      if (!this.one('SELECT id FROM branches LIMIT 1')) {
+        const seller = { ...DEFAULT_SETTINGS.seller, ...this.getSetting('seller') };
+        this.sql.exec('INSERT INTO branches(name,phone,address,active,created_at) VALUES(?,?,?,1,?)',
+          seller.branch_name || seller.name || 'Main branch', seller.phone || '', seller.address || '', Date.now());
+      }
+      const branchId = this.one('SELECT id FROM branches ORDER BY id LIMIT 1').id;
+      this.sql.exec('INSERT OR IGNORE INTO stock_levels(product_id,branch_id,qty) SELECT id,?,stock FROM products', branchId);
+      this.scrubLegacyBranding();
+    });
+  }
+  scrubLegacyBranding() {
+    const legacy = /farfalli|lmit/i;
+    const seller = this.getSetting('seller');
+    if (seller && legacy.test(String(seller.name || ''))) {
+      this.setSetting('seller', { ...seller, name: DEFAULT_SETTINGS.seller.name });
+    }
+    const receipt = this.getSetting('receipt');
+    if (receipt) {
+      const next = { ...receipt };
+      for (const key of ['header_ar', 'header_en', 'footer_ar', 'footer_en']) {
+        if (legacy.test(String(next[key] || ''))) next[key] = DEFAULT_SETTINGS.receipt[key];
+      }
+      if (JSON.stringify(next) !== JSON.stringify(receipt)) this.setSetting('receipt', next);
+    }
+    const prefix = this.getSetting('prefix');
+    if (legacy.test(String(prefix || ''))) this.setSetting('prefix', DEFAULT_SETTINGS.prefix);
+  }
+  one(query, ...params) { return this.sql.exec(query, ...params).toArray()[0]; }
+  all(query, ...params) { return this.sql.exec(query, ...params).toArray(); }
+  run(query, ...params) {
+    this.sql.exec(query, ...params).toArray();
+    return this.one('SELECT last_insert_rowid() AS id').id;
+  }
+  // Insert backup rows into a table, using only the columns the table has.
+  restoreRows(table, rows) {
+    if (!Array.isArray(rows) || !rows.length) return 0;
+    const columns = this.all(`PRAGMA table_info(${table})`).map((c) => c.name);
+    let inserted = 0;
+    for (const row of rows) {
+      if (!row || typeof row !== 'object') continue;
+      const use = columns.filter((c) => row[c] !== undefined && row[c] !== null);
+      if (!use.length) continue;
+      this.sql.exec(`INSERT INTO ${table}(${use.join(',')}) VALUES(${use.map(() => '?').join(',')})`,
+        ...use.map((c) => row[c]));
+      inserted++;
+    }
+    return inserted;
+  }
+  getSetting(key) {
+    const row = this.one('SELECT value FROM settings WHERE key=?', key);
+    try { return row ? JSON.parse(row.value) : null; } catch { return null; }
+  }
+  setSetting(key, value) {
+    this.sql.exec('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', key, JSON.stringify(value));
+  }
+  receiptSettings() {
+    const receipt = { ...DEFAULT_SETTINGS.receipt, ...this.getSetting('receipt') };
+    if (!['80', 'a4'].includes(receipt.width)) receipt.width = '80';
+    if (!['auto', 'ar', 'en'].includes(receipt.lang)) receipt.lang = 'auto';
+    return receipt;
+  }
+  parseJson(text, fallback = null) {
+    if (text === null || text === undefined || text === '') return fallback;
+    try { return JSON.parse(text); } catch { return fallback; }
+  }
+
+  // ---------- branches, stock ledger and audit ----------
+  defaultBranch() {
+    return this.one('SELECT * FROM branches WHERE active=1 ORDER BY id LIMIT 1') || this.one('SELECT * FROM branches ORDER BY id LIMIT 1');
+  }
+  branchFor(user, requested) {
+    const id = Number(requested) || user?.branchId || 0;
+    if (id) {
+      const branch = this.one('SELECT * FROM branches WHERE id=?', id);
+      if (branch) return branch;
+    }
+    return this.defaultBranch();
+  }
+  stockAt(productId, branchId) {
+    const row = this.one('SELECT qty FROM stock_levels WHERE product_id=? AND branch_id=?', productId, branchId);
+    if (row) return Number(row.qty);
+    const product = this.one('SELECT stock FROM products WHERE id=?', productId);
+    return Number(product?.stock || 0);
+  }
+  syncStock(productId) {
+    const total = Number(this.one('SELECT COALESCE(SUM(qty),0) AS n FROM stock_levels WHERE product_id=?', productId)?.n || 0);
+    this.sql.exec('UPDATE products SET stock=? WHERE id=?', total, productId);
+    return total;
+  }
+  setStock(productId, branchId, qty, { kind = 'adjust', ref = '', note = '', employee = '' } = {}) {
+    const before = this.stockAt(productId, branchId);
+    const next = Math.round(qty);
+    this.sql.exec(`INSERT INTO stock_levels(product_id,branch_id,qty) VALUES(?,?,?)
+      ON CONFLICT(product_id,branch_id) DO UPDATE SET qty=excluded.qty`, productId, branchId, next);
+    this.sql.exec('INSERT INTO stock_moves(ts,product_id,branch_id,qty,kind,ref,note,employee,balance) VALUES(?,?,?,?,?,?,?,?,?)',
+      Date.now(), productId, branchId, next - before, kind, ref, note, employee, next);
+    this.syncStock(productId);
+    return next;
+  }
+  adjustStock(productId, branchId, delta, meta = {}) {
+    return this.setStock(productId, branchId, this.stockAt(productId, branchId) + Math.round(delta), meta);
+  }
+  audit(user, action, entity, entityId, detail, branchId = 1) {
+    const actor = user?.name || (user ? 'owner' : 'system');
+    this.sql.exec('INSERT INTO audit_log(ts,actor,action,entity,entity_id,detail,branch_id) VALUES(?,?,?,?,?,?,?)',
+      Date.now(), actor, action, entity, String(entityId ?? ''), typeof detail === 'string' ? detail : JSON.stringify(detail ?? ''), branchId);
+  }
+
+  // Platform-owned administration calls. These are Durable Object RPC methods,
+  // reachable only from inside this Worker, never from a public route.
+  async adminInit({ password, name }) {
+    if (typeof password !== 'string' || password.length < 8) throw new Error('Password too short.');
+    this.setSetting('account', { pass: await this.hashPassword(password) });
+    if (name) {
+      const seller = { ...DEFAULT_SETTINGS.seller, ...this.getSetting('seller') };
+      this.setSetting('seller', { ...seller, name: String(name).slice(0, 120) });
+    }
+    this.sql.exec('DELETE FROM sessions');
+    return { ok: true };
+  }
+  async adminSetPassword(password) {
+    if (typeof password !== 'string' || password.length < 8) throw new Error('Password too short.');
+    this.setSetting('account', { pass: await this.hashPassword(password) });
+    this.sql.exec('DELETE FROM sessions');
+    return { ok: true };
+  }
+  async adminBackup() {
+    return {
+      version: 1,
+      exported_at: new Date().toISOString(),
+      products: this.all('SELECT * FROM products ORDER BY id'),
+      sales: this.all('SELECT * FROM sales ORDER BY id'),
+      sale_items: this.all('SELECT * FROM sale_items ORDER BY sale_id, rowid'),
+      settings: {
+        seller: { ...DEFAULT_SETTINGS.seller, ...this.getSetting('seller') },
+        store: { ...DEFAULT_SETTINGS.store, ...this.getSetting('store') },
+        receipt: this.receiptSettings(),
+        prefix: this.getSetting('prefix') || 'SNS',
+      },
+    };
+  }
+
+  async hashPassword(password) {
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
+    const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256' }, key, 256);
+    return `pbkdf2$${btoa(String.fromCharCode(...salt))}$${btoa(String.fromCharCode(...new Uint8Array(bits)))}`;
+  }
+  async verifyPassword(password, stored) {
+    const [kind, salt, hash] = String(stored).split('$');
+    if (kind !== 'pbkdf2') return false;
+    const saltBytes = Uint8Array.from(atob(salt), (c) => c.charCodeAt(0));
+    const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
+    const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: saltBytes, iterations: 100000, hash: 'SHA-256' }, key, 256);
+    return same(btoa(String.fromCharCode(...new Uint8Array(bits))), hash);
+  }
+  rateLimit(key, max, windowMs) {
+    const now = Date.now();
+    const row = this.one('SELECT * FROM rate_limits WHERE key=?', key);
+    if (row && row.reset > now) {
+      if (row.n >= max) return false;
+      this.sql.exec('UPDATE rate_limits SET n=n+1 WHERE key=?', key);
+    } else {
+      this.sql.exec('INSERT INTO rate_limits(key,n,reset) VALUES(?,1,?) ON CONFLICT(key) DO UPDATE SET n=1,reset=excluded.reset', key, now + windowMs);
+    }
+    return true;
+  }
+  clientIp(request) { return request.headers.get('cf-connecting-ip') || 'local'; }
+
+  async sessionUser(request) {
+    const cookie = request.headers.get('cookie') || '';
+    const token = /pos_sid=([a-f0-9]{64})/.exec(cookie)?.[1];
+    if (!token) return null;
+    const row = this.one('SELECT * FROM sessions WHERE token_hash=? AND expires_at>?', await sha(token), Date.now());
+    if (!row) return null;
+    let employee = null;
+    if (row.employee_id) {
+      employee = this.one('SELECT * FROM employees WHERE id=? AND active=1', row.employee_id) || null;
+      if (!employee) return null;
+    }
+    let perms;
+    if (!employee) perms = PERMISSIONS.slice();
+    else perms = cleanPermissions(employee.role, this.parseJson(employee.permissions, null));
+    return {
+      csrf: row.csrf, employeeId: employee?.id || null, role: employee?.role || row.role || 'owner',
+      name: employee?.name || '', branchId: employee?.branch_id || null, permissions: perms,
+      employee,
+    };
+  }
+  sameOrigin(request) {
+    const origin = request.headers.get('origin');
+    if (!origin) return true;
+    try { return new URL(origin).host === new URL(request.url).host; } catch { return false; }
+  }
+  async requireUser(request, permission) {
+    const user = await this.sessionUser(request);
+    if (!user) throw { status: 401, code: 'unauthorized', message: 'Sign in first.' };
+    if (!this.sameOrigin(request)) throw { status: 403, code: 'forbidden', message: 'Bad origin.' };
+    const csrf = request.headers.get('x-csrf-token') || '';
+    if (request.method !== 'GET' && !(await same(csrf, user.csrf)))
+      throw { status: 403, code: 'csrf', message: 'Session check failed. Reload.' };
+    if (permission && !user.permissions.includes(permission))
+      throw { status: 403, code: 'permission', message: 'You do not have permission for this action.' };
+    return user;
+  }
+  hasAccount() { return !!this.one('SELECT key FROM settings WHERE key=?', 'account'); }
+
+  async fetch(request) {
+    const url = new URL(request.url);
+    const path = url.pathname.replace(/\/+$/, '') || '/';
+    try {
+      return await this.route(request, url, path);
+    } catch (error) {
+      if (error && typeof error.status === 'number') return bad(error.status, error.code, error.message);
+      console.error('Request failed', request.method, path, error);
+      return bad(500, 'server_error', 'Something went wrong. Try again.');
+    }
+  }
+
+  async readBody(request) {
+    try { return await request.json(); } catch { throw { status: 400, code: 'invalid', message: 'Send JSON.' }; }
+  }
+  vStr(value, field, { max = 200, req = false } = {}) {
+    const text = typeof value === 'string' ? value.trim() : '';
+    if (!text && req) throw { status: 400, code: 'invalid', message: `${field} is required.` };
+    if (text.length > max) throw { status: 400, code: 'invalid', message: `${field} is too long.` };
+    return text;
+  }
+  vInt(value, field, { min = 0, max = 10_000_000 } = {}) {
+    const n = Number(value);
+    if (!Number.isInteger(n) || n < min || n > max) throw { status: 400, code: 'invalid', message: `${field} is out of range.` };
+    return n;
+  }
+
+  async route(request, url, path) {
+    const method = request.method;
+    if (method === 'POST' && path === '/api/setup') {
+      if (this.hasAccount()) throw { status: 409, code: 'already_setup', message: 'An account exists. Sign in.' };
+      if (!this.rateLimit(`setup:${this.clientIp(request)}`, 5, 15 * 60000)) throw { status: 429, code: 'slow_down', message: 'Too many tries. Wait a bit.' };
+      const body = await this.readBody(request);
+      const password = this.vStr(body.password, 'password', { max: 200, req: true });
+      if (password.length < 6) throw { status: 400, code: 'weak_password', message: 'Use at least 6 characters.' };
+      this.setSetting('account', { pass: await this.hashPassword(password) });
+      return json({ ok: true });
+    }
+    // Break-glass password reset. Only exists while a RESET_KEY secret is set on the Worker.
+    if (method === 'POST' && path === '/api/reset') {
+      const expected = this.env.RESET_KEY;
+      if (!expected || expected.length < 32) throw { status: 404, code: 'not_found', message: 'Not found.' };
+      if (!(await same(await sha(request.headers.get('x-reset-key') || ''), await sha(expected))))
+        throw { status: 403, code: 'forbidden', message: 'Reset is not authorized.' };
+      const body = await this.readBody(request);
+      const password = this.vStr(body.password, 'password', { max: 200, req: true });
+      if (password.length < 6) throw { status: 400, code: 'weak_password', message: 'Use at least 6 characters.' };
+      this.setSetting('account', { pass: await this.hashPassword(password) });
+      this.sql.exec('DELETE FROM sessions');
+      return json({ ok: true });
+    }
+    if (method === 'POST' && path === '/api/login') {
+      if (!this.rateLimit(`login:${this.clientIp(request)}`, 10, 15 * 60000)) throw { status: 429, code: 'slow_down', message: 'Too many tries. Wait a bit.' };
+      const body = await this.readBody(request);
+      let employee = null;
+      let ok = false;
+      if (body.employee !== undefined && body.employee !== null && body.employee !== '') {
+        employee = this.one('SELECT * FROM employees WHERE active=1 AND (id=? OR name=?)', Number(body.employee) || -1, String(body.employee));
+        ok = !!employee && !!employee.pin_hash && (await this.verifyPassword(String(body.pin ?? ''), employee.pin_hash));
+      } else {
+        const password = typeof body.password === 'string' ? body.password : '';
+        const account = this.getSetting('account');
+        ok = !!account && (await this.verifyPassword(password, account.pass));
+      }
+      if (!ok) throw {
+        status: 401, code: 'bad_credentials',
+        message: body.employee ? 'Employee not found or PIN is wrong.' : 'Password is not correct.',
+      };
+      const token = [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, '0')).join('');
+      const csrf = [...crypto.getRandomValues(new Uint8Array(24))].map((b) => b.toString(16).padStart(2, '0')).join('');
+      this.sql.exec('INSERT INTO sessions(token_hash,csrf,expires_at,employee_id,role) VALUES(?,?,?,?,?)',
+        await sha(token), csrf, Date.now() + 12 * 3600_000, employee?.id || null, employee?.role || 'owner');
+      this.sql.exec('DELETE FROM sessions WHERE expires_at<?', Date.now());
+      const secure = url.protocol === 'https:' ? ' Secure;' : '';
+      return json({ ok: true, csrf, employee: employee ? { id: employee.id, name: employee.name, role: employee.role } : null },
+        200, { 'set-cookie': `pos_sid=${token}; Path=/; HttpOnly;${secure} SameSite=Lax; Max-Age=43200` });
+    }
+    if (method === 'POST' && path === '/api/logout') {
+      const cookie = request.headers.get('cookie') || '';
+      const token = /pos_sid=([a-f0-9]{64})/.exec(cookie)?.[1];
+      if (token) this.sql.exec('DELETE FROM sessions WHERE token_hash=?', await sha(token));
+      return json({ ok: true }, 200, { 'set-cookie': 'pos_sid=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0' });
+    }
+    if (method === 'GET' && path === '/api/state') {
+      const raw = request.headers.get('x-tenant-features');
+      const user = await this.sessionUser(request);
+      // A store that has never recorded a product or a sale is still being set up.
+      const fresh = !!user && !this.getSetting('onboarding_done')
+        && !this.one('SELECT COUNT(*) AS n FROM products').n
+        && !this.one('SELECT COUNT(*) AS n FROM sales').n;
+      return json({
+        needsSetup: !this.hasAccount(),
+        needsOnboarding: fresh,
+        authed: !!user,
+        features: raw === null ? null : raw.split(',').filter(Boolean),
+        user: user ? {
+          name: user.name, role: user.role, permissions: user.permissions,
+          employeeId: user.employeeId, branchId: user.branchId,
+        } : null,
+        branches: user ? this.all('SELECT id,name,active FROM branches ORDER BY id') : [],
+        employees: user ? this.all('SELECT id,name,role,branch_id FROM employees WHERE active=1 ORDER BY name') : [],
+      });
+    }
+
+    if (path === '/api/products/import' && method === 'POST') {
+      const importer = await this.requireUser(request, 'products.manage');
+      const body = await this.readBody(request);
+      if (!Array.isArray(body.products) || !body.products.length || body.products.length > 5000)
+        throw { status: 400, code: 'invalid', message: 'Send between 1 and 5000 products.' };
+      const result = this.ctx.storage.transactionSync(() => {
+        let inserted = 0, updated = 0;
+        for (const [index, raw] of body.products.entries()) {
+          const row = index + 1;
+          const nameAr = this.vStr(raw.name_ar ?? raw.nameAr ?? '', `row ${row} name_ar`, { max: 120 });
+          const nameEn = this.vStr(raw.name_en ?? raw.nameEn ?? '', `row ${row} name_en`, { max: 120 });
+          if (!nameAr && !nameEn) throw { status: 400, code: 'invalid', message: `Row ${row} needs a product name.` };
+          const barcode = this.vStr(raw.barcode ?? '', `row ${row} barcode`, { max: 64 });
+          const product = {
+            name_ar: nameAr || nameEn, name_en: nameEn || nameAr,
+            category: this.vStr(raw.category ?? '', `row ${row} category`, { max: 60 }),
+            barcode,
+            unit: this.vStr(raw.unit ?? '', `row ${row} unit`, { max: 30 }),
+            price: this.vInt(raw.price ?? 0, `row ${row} price`, { max: 100_000_000 }),
+            cost: this.vInt(raw.cost ?? 0, `row ${row} cost`, { max: 100_000_000 }),
+            stock: this.vInt(raw.stock ?? 0, `row ${row} stock`, { min: -1_000_000, max: 1_000_000 }),
+            low_stock: this.vInt(raw.low_stock ?? 5, `row ${row} low_stock`, { min: 0, max: 1_000_000 }),
+            expiry: this.vStr(raw.expiry ?? '', `row ${row} expiry`, { max: 20 }),
+            stop_sale: raw.stop_sale === true || raw.stop_sale === 1 || ['1', 'true', 'yes'].includes(String(raw.stop_sale).toLowerCase()) ? 1 : 0,
+            note: this.vStr(raw.note ?? '', `row ${row} note`, { max: 200 }),
+            discount: this.vInt(raw.discount ?? 0, `row ${row} discount`, { min: 0, max: 100 }),
+            tax: this.vInt(raw.tax ?? 15, `row ${row} tax`, { min: 0, max: 100 }),
+            active: raw.active === false || raw.active === 0 || ['0', 'false', 'no', 'archived'].includes(String(raw.active).toLowerCase()) ? 0 : 1,
+            sort: this.vInt(raw.sort ?? 0, `row ${row} sort`, { min: -100000, max: 100000 }),
+          };
+          const existing = barcode ? this.one('SELECT * FROM products WHERE barcode=?', barcode) : null;
+          if (existing) {
+            this.sql.exec('UPDATE products SET name_ar=?,name_en=?,category=?,barcode=?,unit=?,price=?,cost=?,stock=?,low_stock=?,expiry=?,stop_sale=?,note=?,discount=?,tax=?,active=?,sort=? WHERE id=?',
+              product.name_ar, product.name_en, product.category, product.barcode, product.unit, product.price, product.cost, product.stock, product.low_stock, product.expiry, product.stop_sale, product.note, product.discount, product.tax, product.active, product.sort, existing.id);
+            this.setStock(existing.id, this.defaultBranch().id, product.stock, { kind: 'import', employee: importer.name });
+            updated++;
+          } else {
+            const newId = this.run('INSERT INTO products(name_ar,name_en,category,barcode,unit,price,cost,stock,low_stock,expiry,stop_sale,note,discount,tax,active,sort) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+              product.name_ar, product.name_en, product.category, product.barcode, product.unit, product.price, product.cost, product.stock, product.low_stock, product.expiry, product.stop_sale, product.note, product.discount, product.tax, product.active, product.sort);
+            this.setStock(newId, this.defaultBranch().id, product.stock, { kind: 'import', employee: importer.name });
+            inserted++;
+          }
+        }
+        return { inserted, updated };
+      });
+      return json({ ok: true, ...result });
+    }
+
+    if (path === '/api/products') {
+      const user = await this.requireUser(request);
+      if (method === 'GET') {
+        const branch = this.branchFor(user, url.searchParams.get('branch'));
+        const rows = this.all('SELECT * FROM products ORDER BY active DESC, sort, id');
+        return json({
+          branch, products: rows.map((p) => {
+            const level = this.one('SELECT qty FROM stock_levels WHERE product_id=? AND branch_id=?', p.id, branch.id);
+            return { ...p, stock_total: p.stock, stock: level ? level.qty : p.stock };
+          }),
+        });
+      }
+      if (method === 'POST') {
+        await this.requireUser(request, 'products.manage');
+        const body = await this.readBody(request);
+        const product = {
+          name_ar: this.vStr(body.name_ar, 'name_ar', { max: 120, req: true }),
+          name_en: this.vStr(body.name_en, 'name_en', { max: 120, req: true }),
+          category: this.vStr(body.category, 'category', { max: 60 }),
+          barcode: this.vStr(body.barcode ?? '', 'barcode', { max: 64 }),
+          sku: this.vStr(body.sku ?? '', 'sku', { max: 60 }),
+          unit: this.vStr(body.unit ?? '', 'unit', { max: 30 }),
+          price: this.vInt(body.price, 'price', { max: 100_000_000 }),
+          cost: this.vInt(body.cost ?? 0, 'cost', { max: 100_000_000 }),
+          wholesale: this.vInt(body.wholesale ?? 0, 'wholesale', { max: 100_000_000 }),
+          stock: this.vInt(body.stock ?? 0, 'stock', { min: -1_000_000, max: 1_000_000 }),
+          low_stock: this.vInt(body.low_stock ?? 5, 'low_stock', { min: 0, max: 1_000_000 }),
+          expiry: this.vStr(body.expiry ?? '', 'expiry', { max: 20 }),
+          stop_sale: body.stop_sale ? 1 : 0,
+          note: this.vStr(body.note ?? '', 'note', { max: 200 }),
+          description: this.vStr(body.description ?? '', 'description', { max: 400 }),
+          supplier_id: body.supplier_id ? Number(body.supplier_id) : null,
+          parent_id: body.parent_id ? Number(body.parent_id) : null,
+          variant_label: this.vStr(body.variant_label ?? '', 'variant', { max: 60 }),
+          discount: this.vInt(body.discount ?? 0, 'discount', { min: 0, max: 100 }),
+          tax: this.vInt(body.tax ?? 15, 'tax', { min: 0, max: 100 }),
+          active: body.active === false ? 0 : 1,
+          sort: this.vInt(body.sort ?? 0, 'sort', { max: 100000 }),
+        };
+        if (product.barcode && this.one('SELECT id FROM products WHERE barcode=?', product.barcode))
+          throw { status: 409, code: 'duplicate_barcode', message: 'That barcode is already used by another product.' };
+        const branch = this.branchFor(user, body.branch_id);
+        const id = this.ctx.storage.transactionSync(() => {
+          const productId = this.run(`INSERT INTO products(name_ar,name_en,category,barcode,sku,unit,price,cost,wholesale,stock,
+            low_stock,expiry,stop_sale,note,description,supplier_id,parent_id,variant_label,discount,tax,active,sort,image)
+            VALUES(?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?,?,?,?,?,'')`,
+            product.name_ar, product.name_en, product.category, product.barcode, product.sku, product.unit,
+            product.price, product.cost, product.wholesale, product.low_stock, product.expiry, product.stop_sale,
+            product.note, product.description, product.supplier_id, product.parent_id, product.variant_label,
+            product.discount, product.tax, product.active, product.sort);
+          if (product.stock) this.setStock(productId, branch.id, product.stock, { kind: 'opening', employee: user.name });
+          return productId;
+        });
+        this.audit(user, 'product.create', 'product', id, product.name_en, branch.id);
+        return json({ product: this.one('SELECT * FROM products WHERE id=?', id) }, 201);
+      }
+    }
+    const productMatch = /^\/api\/products\/(\d+)$/.exec(path);
+    if (productMatch) {
+      const id = Number(productMatch[1]);
+      const existing = this.one('SELECT * FROM products WHERE id=?', id);
+      if (!existing) throw { status: 404, code: 'not_found', message: 'Product not found.' };
+      if (method === 'PUT') {
+        const user = await this.requireUser(request, 'products.manage');
+        const body = await this.readBody(request);
+        const next = {
+          name_ar: this.vStr(body.name_ar ?? existing.name_ar, 'name_ar', { max: 120, req: true }),
+          name_en: this.vStr(body.name_en ?? existing.name_en, 'name_en', { max: 120, req: true }),
+          category: this.vStr(body.category ?? existing.category, 'category', { max: 60 }),
+          barcode: this.vStr(body.barcode ?? existing.barcode ?? '', 'barcode', { max: 64 }),
+          sku: this.vStr(body.sku ?? existing.sku ?? '', 'sku', { max: 60 }),
+          unit: this.vStr(body.unit ?? existing.unit ?? '', 'unit', { max: 30 }),
+          price: this.vInt(body.price ?? existing.price, 'price', { max: 100_000_000 }),
+          cost: this.vInt(body.cost ?? existing.cost ?? 0, 'cost', { max: 100_000_000 }),
+          wholesale: this.vInt(body.wholesale ?? existing.wholesale ?? 0, 'wholesale', { max: 100_000_000 }),
+          low_stock: this.vInt(body.low_stock ?? existing.low_stock, 'low_stock', { min: 0, max: 1_000_000 }),
+          expiry: this.vStr(body.expiry ?? existing.expiry ?? '', 'expiry', { max: 20 }),
+          stop_sale: body.stop_sale === undefined ? Number(existing.stop_sale || 0) : body.stop_sale ? 1 : 0,
+          note: this.vStr(body.note ?? existing.note ?? '', 'note', { max: 200 }),
+          description: this.vStr(body.description ?? existing.description ?? '', 'description', { max: 400 }),
+          supplier_id: body.supplier_id === undefined ? existing.supplier_id : (body.supplier_id ? Number(body.supplier_id) : null),
+          variant_label: this.vStr(body.variant_label ?? existing.variant_label ?? '', 'variant', { max: 60 }),
+          discount: this.vInt(body.discount ?? existing.discount ?? 0, 'discount', { min: 0, max: 100 }),
+          tax: this.vInt(body.tax ?? existing.tax ?? 15, 'tax', { min: 0, max: 100 }),
+          active: body.active === undefined ? existing.active : body.active ? 1 : 0,
+          sort: this.vInt(body.sort ?? existing.sort, 'sort', { max: 100000 }),
+        };
+        if (next.barcode && this.one('SELECT id FROM products WHERE barcode=? AND id<>?', next.barcode, id))
+          throw { status: 409, code: 'duplicate_barcode', message: 'That barcode is already used by another product.' };
+        const branch = this.branchFor(user, body.branch_id);
+        this.ctx.storage.transactionSync(() => {
+          this.sql.exec(`UPDATE products SET name_ar=?,name_en=?,category=?,barcode=?,sku=?,unit=?,price=?,cost=?,wholesale=?,
+            low_stock=?,expiry=?,stop_sale=?,note=?,description=?,supplier_id=?,variant_label=?,discount=?,tax=?,active=?,sort=? WHERE id=?`,
+            next.name_ar, next.name_en, next.category, next.barcode, next.sku, next.unit, next.price, next.cost, next.wholesale,
+            next.low_stock, next.expiry, next.stop_sale, next.note, next.description, next.supplier_id, next.variant_label,
+            next.discount, next.tax, next.active, next.sort, id);
+          if (body.stock !== undefined) {
+            const target = this.vInt(body.stock, 'stock', { min: -1_000_000, max: 1_000_000 });
+            this.setStock(id, branch.id, target, { kind: 'adjust', note: 'Product edit', employee: user.name });
+          }
+        });
+        this.audit(user, 'product.update', 'product', id, next.name_en, branch.id);
+        return json({ product: this.one('SELECT * FROM products WHERE id=?', id) });
+      }
+      if (method === 'DELETE') {
+        const user = await this.requireUser(request, 'products.manage');
+        const used = this.one('SELECT COUNT(*) AS n FROM sale_items WHERE product_id=?', id).n;
+        if (used) {
+          this.sql.exec('UPDATE products SET active=0 WHERE id=?', id);
+          this.audit(user, 'product.archive', 'product', id, existing.name_en);
+          return json({ ok: true, archived: true });
+        }
+        this.sql.exec('DELETE FROM products WHERE id=?', id);
+        this.sql.exec('DELETE FROM stock_levels WHERE product_id=?', id);
+        this.audit(user, 'product.delete', 'product', id, existing.name_en);
+        return json({ ok: true });
+      }
+    }
+    const stockMatch = /^\/api\/products\/(\d+)\/stock$/.exec(path);
+    if (stockMatch && method === 'POST') {
+      const user = await this.requireUser(request, 'inventory.adjust');
+      const id = Number(stockMatch[1]);
+      const existing = this.one('SELECT * FROM products WHERE id=?', id);
+      if (!existing) throw { status: 404, code: 'not_found', message: 'Product not found.' };
+      const body = await this.readBody(request);
+      const delta = this.vInt(body.delta, 'delta', { min: -1_000_000, max: 1_000_000 });
+      const branch = this.branchFor(user, body.branch_id);
+      const current = this.stockAt(id, branch.id);
+      const next = body.absolute ? delta : Math.max(0, current + delta);
+      this.setStock(id, branch.id, next, {
+        kind: body.reason === 'damaged' ? 'damaged' : 'adjust',
+        note: this.vStr(body.note ?? '', 'note', { max: 200 }), employee: user.name,
+      });
+      this.audit(user, 'stock.adjust', 'product', id, { delta: next - current, reason: body.reason || 'adjust' }, branch.id);
+      return json({ product: this.one('SELECT * FROM products WHERE id=?', id), stock: next });
+    }
+    if (path === '/api/settings') {
+      const user = await this.requireUser(request);
+      if (method === 'GET') {
+        const seller = { ...DEFAULT_SETTINGS.seller, ...this.getSetting('seller') };
+        const store = { ...DEFAULT_SETTINGS.store, ...this.getSetting('store') };
+        const receipt = this.receiptSettings();
+        return json({
+          settings: { seller, store, receipt, prefix: this.getSetting('prefix') || 'SNS' },
+          branches: this.all('SELECT id,name,phone,address,active FROM branches ORDER BY id'),
+        });
+      }
+      if (method === 'PUT') {
+        await this.requireUser(request, 'settings.manage');
+        const body = await this.readBody(request);
+        if (body.seller) {
+          const current = { ...DEFAULT_SETTINGS.seller, ...this.getSetting('seller') };
+          const logo = this.vStr(body.seller.logo ?? current.logo ?? '', 'seller.logo', { max: 160_000 });
+          if (logo && !/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(logo))
+            throw { status: 400, code: 'invalid', message: 'seller.logo must be a PNG, JPEG or WebP image.' };
+          this.setSetting('seller', {
+            name: this.vStr(body.seller.name ?? current.name, 'seller.name', { max: 120, req: true }),
+            vat: this.vStr(body.seller.vat ?? current.vat, 'seller.vat', { max: 20 }),
+            crn: this.vStr(body.seller.crn ?? current.crn ?? '', 'seller.crn', { max: 20 }),
+            branch_name: this.vStr(body.seller.branch_name ?? current.branch_name ?? '', 'seller.branch_name', { max: 80 }),
+            website: this.vStr(body.seller.website ?? current.website ?? '', 'seller.website', { max: 120 }),
+            address: this.vStr(body.seller.address ?? current.address, 'seller.address', { max: 200 }),
+            street: this.vStr(body.seller.street ?? current.street, 'seller.street', { max: 120 }),
+            building: this.vStr(body.seller.building ?? current.building, 'seller.building', { max: 10 }),
+            district: this.vStr(body.seller.district ?? current.district, 'seller.district', { max: 80 }),
+            city: this.vStr(body.seller.city ?? current.city, 'seller.city', { max: 80 }),
+            postal: this.vStr(body.seller.postal ?? current.postal, 'seller.postal', { max: 10 }),
+            logo,
+          });
+        }
+        if (body.store) {
+          const current = { ...DEFAULT_SETTINGS.store, ...this.getSetting('store') };
+          const st = body.store;
+          this.setSetting('store', {
+            phone: this.vStr(st.phone ?? current.phone, 'store.phone', { max: 30 }),
+            email: this.vStr(st.email ?? current.email, 'store.email', { max: 120 }),
+            currency: this.vStr(st.currency ?? current.currency, 'store.currency', { max: 12 }),
+            currency_decimals: this.vInt(st.currency_decimals ?? current.currency_decimals, 'store.currency_decimals', { min: 0, max: 3 }),
+            quantity_decimals: this.vInt(st.quantity_decimals ?? current.quantity_decimals, 'store.quantity_decimals', { min: 0, max: 3 }),
+            vat_rate: this.vInt(st.vat_rate ?? current.vat_rate, 'store.vat_rate', { min: 0, max: 100 }),
+            timezone: this.vStr(st.timezone ?? current.timezone, 'store.timezone', { max: 60 }),
+            receipts_per_sale: this.vInt(st.receipts_per_sale ?? current.receipts_per_sale, 'store.receipts_per_sale', { min: 1, max: 5 }),
+            allow_negative: st.allow_negative ?? current.allow_negative,
+            expiry_alert: st.expiry_alert ?? current.expiry_alert,
+            allow_loss: st.allow_loss ?? current.allow_loss,
+            show_profit: st.show_profit ?? current.show_profit,
+            merge_returns: st.merge_returns ?? current.merge_returns,
+            credit_sales: st.credit_sales ?? current.credit_sales,
+            vat_included: st.vat_included ?? current.vat_included,
+            vat_enabled: st.vat_enabled ?? current.vat_enabled,
+          });
+        }
+        if (body.receipt) {
+          const current = this.receiptSettings();
+          const r = body.receipt;
+          this.setSetting('receipt', {
+            header_ar: this.vStr(r.header_ar ?? current.header_ar, 'header_ar', { max: 120 }),
+            header_en: this.vStr(r.header_en ?? current.header_en, 'header_en', { max: 120 }),
+            footer_ar: this.vStr(r.footer_ar ?? current.footer_ar, 'footer_ar', { max: 160 }),
+            footer_en: this.vStr(r.footer_en ?? current.footer_en, 'footer_en', { max: 160 }),
+            thank_you_ar: this.vStr(r.thank_you_ar ?? current.thank_you_ar ?? '', 'thank_you_ar', { max: 160 }),
+            thank_you_en: this.vStr(r.thank_you_en ?? current.thank_you_en ?? '', 'thank_you_en', { max: 160 }),
+            show_logo: r.show_logo ?? current.show_logo,
+            width: ['80', 'a4'].includes(r.width) ? r.width : current.width,
+            font: ['s', 'm', 'l'].includes(r.font) ? r.font : current.font,
+            lang: ['auto', 'ar', 'en'].includes(r.lang) ? r.lang : current.lang,
+            layout: ['classic', 'compact', 'modern'].includes(r.layout) ? r.layout : current.layout,
+            logo_pos: ['center', 'start', 'end'].includes(r.logo_pos) ? r.logo_pos : current.logo_pos,
+            align: ['center', 'start', 'end'].includes(r.align) ? r.align : current.align,
+            spacing: ['tight', 'normal', 'wide'].includes(r.spacing) ? r.spacing : current.spacing,
+            show_hijri: r.show_hijri ?? current.show_hijri,
+            show_vat_lines: r.show_vat_lines ?? current.show_vat_lines,
+            auto_print: r.auto_print ?? current.auto_print,
+            show_cashier: r.show_cashier ?? current.show_cashier,
+            show_customer: r.show_customer ?? current.show_customer,
+            show_branch: r.show_branch ?? current.show_branch,
+            show_vat_no: r.show_vat_no ?? current.show_vat_no,
+            show_crn: r.show_crn ?? current.show_crn,
+            show_address: r.show_address ?? current.show_address,
+            phone: this.vStr(r.phone ?? current.phone ?? '', 'receipt.phone', { max: 30 }),
+            show_phone: r.show_phone ?? current.show_phone,
+            show_email: r.show_email ?? current.show_email,
+            show_item_sku: r.show_item_sku ?? current.show_item_sku,
+            show_payment: r.show_payment ?? current.show_payment,
+            show_barcode: r.show_barcode ?? current.show_barcode,
+          });
+        }
+        if (body.prefix !== undefined) this.setSetting('prefix', this.vStr(body.prefix, 'prefix', { max: 12, req: true }) || 'SNS');
+        void user;
+        const seller = { ...DEFAULT_SETTINGS.seller, ...this.getSetting('seller') };
+        const store = { ...DEFAULT_SETTINGS.store, ...this.getSetting('store') };
+        const receipt = this.receiptSettings();
+        return json({ settings: { seller, store, receipt, prefix: this.getSetting('prefix') || 'SNS' } });
+      }
+    }
+    if (method === 'POST' && path === '/api/password') {
+      await this.requireUser(request);
+      const body = await this.readBody(request);
+      const account = this.getSetting('account');
+      if (!(await this.verifyPassword(String(body.current ?? ''), account.pass)))
+        throw { status: 400, code: 'bad_credentials', message: 'Current password is not correct.' };
+      const next = String(body.next ?? '');
+      if (next.length < 6) throw { status: 400, code: 'weak_password', message: 'Use at least 6 characters.' };
+      this.setSetting('account', { pass: await this.hashPassword(next) });
+      this.sql.exec('DELETE FROM sessions');
+      return json({ ok: true });
+    }
+
+    if (path === '/api/sales') {
+      await this.requireUser(request);
+      if (method === 'GET') {
+        const limit = Math.min(Number(url.searchParams.get('limit')) || 50, 200);
+        const from = Number(url.searchParams.get('from')) || 0;
+        const to = Number(url.searchParams.get('to')) || 0;
+        const where = from && to ? 'WHERE ts BETWEEN ? AND ?' : '';
+        const params = from && to ? [from, to] : [];
+        const sales = this.all(`SELECT id, number, ts, total, payment, cashier, status FROM sales ${where} ORDER BY id DESC LIMIT ?`, ...params, limit);
+        return json({ sales });
+      }
+      if (method === 'POST') {
+        const user = await this.requireUser(request, 'pos.use');
+        return await this.checkout(request, user);
+      }
+    }
+    const saleMatch = /^\/api\/sales\/(\d+)$/.exec(path);
+    if (saleMatch && method === 'GET') {
+      await this.requireUser(request);
+      const sale = this.one('SELECT * FROM sales WHERE id=?', Number(saleMatch[1]));
+      if (!sale) throw { status: 404, code: 'not_found', message: 'Sale not found.' };
+      return json({
+        sale, items: this.all('SELECT * FROM sale_items WHERE sale_id=?', sale.id),
+        payments: this.all('SELECT * FROM payments WHERE sale_id=?', sale.id),
+        customer: sale.customer_id ? this.one('SELECT id,name,phone,tax_no FROM customers WHERE id=?', sale.customer_id) : null,
+      });
+    }
+    const voidMatch = /^\/api\/sales\/(\d+)\/void$/.exec(path);
+    if (voidMatch && method === 'POST') {
+      const user = await this.requireUser(request, 'sales.void');
+      const sale = this.one('SELECT * FROM sales WHERE id=?', Number(voidMatch[1]));
+      if (!sale) throw { status: 404, code: 'not_found', message: 'Sale not found.' };
+      if (sale.status === 'voided') throw { status: 409, code: 'already_void', message: 'Sale is already voided.' };
+      this.ctx.storage.transactionSync(() => {
+        this.sql.exec("UPDATE sales SET status='voided', voided_at=? WHERE id=?", Date.now(), sale.id);
+        for (const item of this.all('SELECT * FROM sale_items WHERE sale_id=?', sale.id))
+          if (item.product_id) this.adjustStock(item.product_id, sale.branch_id || 1, item.qty,
+            { kind: 'void', ref: sale.number, employee: user.name });
+        if (sale.payment === 'cash') this.cashMove(sale.session_id, 'void_refund', -sale.total, `Void ${sale.number}`, user, sale.branch_id || 1);
+        if (sale.customer_id && sale.payment === 'credit') this.sql.exec('UPDATE customers SET balance=balance-? WHERE id=?', sale.total, sale.customer_id);
+      });
+      this.audit(user, 'sale.void', 'sale', sale.id, { number: sale.number, total: sale.total }, sale.branch_id || 1);
+      return json({ sale: this.one('SELECT * FROM sales WHERE id=?', sale.id) });
+    }
+
+    if (path === '/api/report' && method === 'GET') {
+      await this.requireUser(request, 'reports.view');
+      const to = Number(url.searchParams.get('to')) || Date.now() + 1;
+      const from = Number(url.searchParams.get('from')) || to - 24 * 3600_000;
+      const sales = this.all("SELECT * FROM sales WHERE ts BETWEEN ? AND ? AND status='completed'", from, to);
+      const items = this.all(`SELECT si.* FROM sale_items si JOIN sales s ON s.id=si.sale_id
+        WHERE s.ts BETWEEN ? AND ? AND s.status='completed' ORDER BY si.qty DESC`, from, to);
+      const totals = sales.reduce((acc, s) => ({
+        count: acc.count + 1, gross: acc.gross + s.gross, discount: acc.discount + s.discount,
+        total: acc.total + s.total, net: acc.net + s.net, vat: acc.vat + s.vat,
+      }), { count: 0, gross: 0, discount: 0, total: 0, net: 0, vat: 0 });
+      const byPayment = {};
+      for (const s of sales) byPayment[s.payment] = (byPayment[s.payment] || 0) + s.total;
+      const byProduct = {};
+      for (const item of items) {
+        const key = item.name_en || item.name_ar;
+        byProduct[key] = byProduct[key] || { qty: 0, total: 0 };
+        byProduct[key].qty += item.qty;
+        byProduct[key].total += item.line_total;
+      }
+      const top = Object.entries(byProduct).map(([name, v]) => ({ name, ...v }))
+        .sort((a, b) => b.qty - a.qty).slice(0, 10);
+      return json({ from, to, totals, byPayment, top });
+    }
+
+    if (path === '/api/backup' && method === 'GET') {
+      await this.requireUser(request, 'settings.manage');
+      return json({
+        version: 1,
+        exported_at: new Date().toISOString(),
+        products: this.all('SELECT * FROM products ORDER BY id'),
+        sales: this.all('SELECT * FROM sales ORDER BY id'),
+        sale_items: this.all('SELECT * FROM sale_items ORDER BY sale_id, rowid'),
+        settings: {
+          seller: { ...DEFAULT_SETTINGS.seller, ...this.getSetting('seller') },
+          store: { ...DEFAULT_SETTINGS.store, ...this.getSetting('store') },
+          receipt: this.receiptSettings(),
+          prefix: this.getSetting('prefix') || 'SNS',
+        },
+      });
+    }
+
+    if (path === '/api/backup' && method === 'POST') {
+      const user = await this.requireUser(request, 'settings.manage');
+      const body = await this.readBody(request);
+      const data = body?.backup && typeof body.backup === 'object' ? body.backup : body;
+      if (!data || typeof data !== 'object') throw { status: 400, code: 'invalid', message: 'This file is not a backup.' };
+      const products = Array.isArray(data.products) ? data.products : [];
+      const sales = Array.isArray(data.sales) ? data.sales : [];
+      const saleItems = Array.isArray(data.sale_items) ? data.sale_items : [];
+      const settings = data.settings && typeof data.settings === 'object' ? data.settings : null;
+      if (!products.length && !sales.length && !settings)
+        throw { status: 400, code: 'empty', message: 'This backup has no products, sales or settings.' };
+      const counts = this.ctx.storage.transactionSync(() => {
+        let restored = { products: 0, sales: 0, sale_items: 0 };
+        if (products.length) {
+          this.sql.exec('DELETE FROM products');
+          restored.products = this.restoreRows('products', products);
+        }
+        if (sales.length || saleItems.length) {
+          this.sql.exec('DELETE FROM sale_items');
+          this.sql.exec('DELETE FROM sales');
+          restored.sales = this.restoreRows('sales', sales);
+          restored.sale_items = this.restoreRows('sale_items', saleItems);
+          const maxSeq = sales.reduce((max, s) => {
+            const digits = /(\d+)\s*$/.exec(String(s?.number || ''));
+            return digits ? Math.max(max, Number(digits[1])) : max;
+          }, 0);
+          if (maxSeq) this.setSetting('sequence', maxSeq);
+        }
+        if (settings) {
+          for (const key of ['seller', 'store', 'receipt']) {
+            if (settings[key] && typeof settings[key] === 'object')
+              this.setSetting(key, { ...(DEFAULT_SETTINGS[key] || {}), ...settings[key] });
+          }
+          if (typeof settings.prefix === 'string' && settings.prefix.trim())
+            this.setSetting('prefix', this.vStr(settings.prefix, 'prefix', { max: 12 }) || 'SNS');
+        }
+        return restored;
+      });
+      this.audit(user, 'settings.restore', 'backup', null, counts, null);
+      return json({ restored: counts });
+    }
+
+    if (path === '/api/zatca') {
+      await this.requireUser(request, 'settings.manage');
+      if (method === 'GET') return json({ zatca: this.zatcaStatus() });
+      if (method === 'PUT') {
+        const body = await this.readBody(request);
+        const zatca = this.getSetting('zatca') || this.freshZatca();
+        if (zatca.step === 'active')
+          throw { status: 409, code: 'locked', message: 'Unit is already onboarded. Renewal comes later.' };
+        const egs = body.egs || {};
+        const env = ['sandbox', 'simulation', 'production'].includes(body.env) ? body.env : 'sandbox';
+        const seller = { ...DEFAULT_SETTINGS.seller, ...this.getSetting('seller') };
+        const vat = this.vStr(egs.vat ?? seller.vat, 'VAT number', { max: 20, req: true });
+        if (!/^3\d{13}3$/.test(vat))
+          throw { status: 400, code: 'invalid', message: 'VAT number must be 15 digits starting and ending with 3.' };
+        if (env === 'sandbox' && vat !== ENVIRONMENTS.sandbox.testVat)
+          throw {
+            status: 400, code: 'test_vat',
+            message: `The sandbox only validates VAT ${ENVIRONMENTS.sandbox.testVat}. Set that VAT number first (Settings > Store, or the field below), then prepare.`,
+          };
+        const serial = this.vStr(egs.serial ?? '', 'EGS serial', { max: 100, req: true });
+        if (!/^1-\s*\S[^|]*\|2-\s*\S[^|]*\|3-\s*\S[^|]*$/.test(serial))
+          throw { status: 400, code: 'invalid', message: 'Serial must look like 1-Solution|2-Model|3-Serial.' };
+        const key = generateKey();
+        const csr = buildCsr({
+          countryName: 'SA',
+          organizationUnitName: this.vStr(egs.orgUnit ?? seller.name, 'Branch', { max: 100, req: true }),
+          organizationName: seller.name,
+          commonName: this.vStr(egs.commonName ?? 'SNS-POS', 'Unit name', { max: 100, req: true }),
+          serialNumber: serial,
+          organizationIdentifier: vat,
+          invoiceType: '0100',
+          locationAddress: this.vStr(egs.location ?? seller.address, 'Location', { max: 100, req: true }),
+          industryBusinessCategory: this.vStr(egs.industry ?? 'Coffee shop', 'Industry', { max: 100, req: true }),
+        }, key, env);
+        const next = {
+          ...zatca, env,
+          egs: { serial, commonName: egs.commonName || 'SNS-POS', orgUnit: egs.orgUnit || seller.name, location: egs.location || seller.address, industry: egs.industry || 'Retail', invoiceType: '0100' },
+          keyHex: bytesToHex(new Uint8Array(32).map((_, i) => Number((key.d >> BigInt((31 - i) * 8)) & 0xffn))),
+          csrPem: csr.csrPem, csrB64: csr.csrB64,
+          step: 'prepared', ccsid: null, compliance: null, pcsid: null,
+          samples: null, icv: 0, pih: PIH_SEED,
+        };
+        this.setSetting('zatca', next);
+        return json({ zatca: this.zatcaStatus(), csrPem: csr.csrPem });
+      }
+    }
+    if (method === 'POST' && path === '/api/zatca/onboard') {
+      await this.requireUser(request);
+      const zatca = this.getSetting('zatca');
+      if (!zatca || zatca.step !== 'prepared' || !zatca.csrB64)
+        throw { status: 400, code: 'no_csr', message: 'Prepare the unit first (step 1).' };
+      const body = await this.readBody(request);
+      const otp = this.vStr(body.otp, 'OTP', { max: 20, req: true });
+      const env = ENVIRONMENTS[zatca.env] || ENVIRONMENTS.sandbox;
+      const res = await complianceCsid(env.base, zatca.csrB64, otp);
+      if (!res.ok) {
+        const msg = res.network ? res.message
+          : `${res.status}: ${(flattenValidation(res.data).join(' | ') || res.text || 'Rejected').slice(0, 500)}`;
+        return json({ ok: false, error: msg }, 200);
+      }
+      const d = res.data || {};
+      const token = d.binarySecurityToken, secret = d.secret, requestId = d.requestID || d.requestId;
+      if (!token || !secret)
+        return json({ ok: false, error: `Unexpected response: ${JSON.stringify(d).slice(0, 400)}` }, 200);
+      const certInfo = parseCertificate(certBytesFromToken(token));
+      const next = {
+        ...zatca, step: 'ccsid',
+        // certB64: base64 of the actual cert DER (sandbox tokens are double-encoded)
+        ccsid: { token, secret, requestId, certB64: bytesToB64(certBytesFromToken(token)), notAfter: certInfo?.notAfter || null, issued: Date.now() },
+      };
+      this.setSetting('zatca', next);
+      return json({ zatca: this.zatcaStatus(), disposition: d.dispositionMessage || 'ISSUED' });
+    }
+    if (method === 'POST' && path === '/api/zatca/compliance-checks') {
+      await this.requireUser(request);
+      const zatca = this.getSetting('zatca');
+      if (!zatca || zatca.step !== 'ccsid')
+        throw { status: 400, code: 'no_ccsid', message: 'Onboard with the OTP first (step 2).' };
+      const seller = { ...DEFAULT_SETTINGS.seller, ...this.getSetting('seller') };
+      const env = ENVIRONMENTS[zatca.env] || ENVIRONMENTS.sandbox;
+      const { samples, next: samplesNext } = buildComplianceSamples({
+        zatca: { ...zatca, samples: zatca.samples || { icv: 0, pih: PIH_SEED } },
+        seller, numberPrefix: this.getSetting('prefix') || 'SNS',
+      });
+      const results = [];
+      let allOk = true;
+      for (const s of samples) {
+        const res = await complianceInvoice(env.base, {
+          csid: zatca.ccsid.token, secret: zatca.ccsid.secret,
+          invoiceHashB64: s.invoiceHashB64,
+          invoiceB64: b64Utf8(s.signedXml), uuid: s.uuid,
+        });
+        const msgs = res.ok ? flattenValidation(res.data) : [`HTTP ${res.status}: ${(res.text || '').slice(0, 300)}`];
+        const ok = res.ok && !/error/i.test(msgs.join(' '));
+        if (!res.ok) allOk = false;
+        results.push({ kind: s.kind, label: s.label, ok, status: res.data?.statusInfo?.status || (res.ok ? 'PASS' : 'FAIL'), messages: msgs.slice(0, 8) });
+      }
+      const next = { ...zatca, samples: samplesNext, compliance: results };
+      if (allOk) next.step = 'checked';
+      this.setSetting('zatca', next);
+      return json({ zatca: this.zatcaStatus(), results });
+    }
+    if (method === 'POST' && path === '/api/zatca/production') {
+      await this.requireUser(request);
+      const zatca = this.getSetting('zatca');
+      if (!zatca || zatca.step !== 'checked' || !zatca.ccsid?.requestId)
+        throw { status: 400, code: 'not_checked', message: 'Pass the compliance checks first (step 3).' };
+      const env = ENVIRONMENTS[zatca.env] || ENVIRONMENTS.sandbox;
+      const res = await productionCsid(env.base, {
+        csid: zatca.ccsid.token, secret: zatca.ccsid.secret, requestId: zatca.ccsid.requestId,
+      });
+      if (!res.ok) {
+        const msg = res.network ? res.message
+          : `${res.status}: ${(flattenValidation(res.data).join(' | ') || res.text || 'Rejected').slice(0, 500)}`;
+        return json({ ok: false, error: msg }, 200);
+      }
+      const d = res.data || {};
+      const token = d.binarySecurityToken, secret = d.secret;
+      if (!token || !secret)
+        return json({ ok: false, error: `Unexpected response: ${JSON.stringify(d).slice(0, 400)}` }, 200);
+      const certInfo = parseCertificate(certBytesFromToken(token));
+      const next = {
+        ...zatca, step: 'active',
+        pcsid: { token, secret, certB64: bytesToB64(certBytesFromToken(token)), notAfter: certInfo?.notAfter || null, issued: Date.now() },
+        icv: 0, pih: PIH_SEED,
+      };
+      this.setSetting('zatca', next);
+      return json({ zatca: this.zatcaStatus() });
+    }
+
+    if (path === '/api/zatca/queue') {
+      await this.requireUser(request, 'settings.manage');
+      if (method === 'GET') {
+        const pending = this.all("SELECT id, number, ts, zatca_status, zatca_report FROM sales WHERE zatca_status='pending' ORDER BY id");
+        const counts = this.one("SELECT COUNT(*) AS reported FROM sales WHERE zatca_status='reported'") || { reported: 0 };
+        return json({ pending, reported: counts.reported });
+      }
+      if (method === 'POST') return json(await this.retryZatcaQueue());
+    }
+    const xmlMatch = /^\/api\/zatca\/xml\/(\d+)$/.exec(path);
+    if (xmlMatch && method === 'GET') {
+      await this.requireUser(request, 'settings.manage');
+      const sale = this.one('SELECT * FROM sales WHERE id=?', Number(xmlMatch[1]));
+      if (!sale?.zatca_xml) throw { status: 404, code: 'not_found', message: 'No ZATCA XML for this sale.' };
+      return new Response(sale.zatca_xml, { headers: { 'content-type': 'application/xml; charset=utf-8' } });
+    }
+    // ---------- dashboard ----------
+    if (path === '/api/dashboard' && method === 'GET') {
+      const user = await this.requireUser(request, 'reports.view');
+      return json(this.dashboard(user, url));
+    }
+
+    // ---------- customers ----------
+    if (path === '/api/customers') {
+      const user = await this.requireUser(request);
+      if (method === 'GET') {
+        const q = (url.searchParams.get('q') || '').trim();
+        const like = `%${q}%`;
+        const rows = q
+          ? this.all('SELECT * FROM customers WHERE active=1 AND (name LIKE ? OR phone LIKE ? OR email LIKE ?) ORDER BY name LIMIT 100', like, like, like)
+          : this.all('SELECT * FROM customers WHERE active=1 ORDER BY name LIMIT 500');
+        return json({ customers: rows });
+      }
+      if (method === 'POST') {
+        const body = await this.readBody(request);
+        const c = this.customerFields(body, {});
+        const id = this.run('INSERT INTO customers(name,phone,email,address,tax_no,note,balance,credit_limit,active,created_at) VALUES(?,?,?,?,?,?,?,?,1,?)',
+          c.name, c.phone, c.email, c.address, c.tax_no, c.note, 0, c.credit_limit, Date.now());
+        this.audit(user, 'customer.create', 'customer', id, c.name);
+        return json({ customer: this.one('SELECT * FROM customers WHERE id=?', id) }, 201);
+      }
+    }
+    const customerMatch = /^\/api\/customers\/(\d+)$/.exec(path);
+    if (customerMatch) {
+      const user = await this.requireUser(request);
+      const id = Number(customerMatch[1]);
+      const existing = this.one('SELECT * FROM customers WHERE id=?', id);
+      if (!existing) throw { status: 404, code: 'not_found', message: 'Customer not found.' };
+      if (method === 'GET') {
+        return json({
+          customer: existing,
+          sales: this.all('SELECT id,number,ts,total,payment,status FROM sales WHERE customer_id=? ORDER BY id DESC LIMIT 50', id),
+          returns: this.all('SELECT id,number,ts,total,refund_method FROM returns WHERE customer_id=? ORDER BY id DESC LIMIT 50', id),
+        });
+      }
+      if (method === 'PUT') {
+        const body = await this.readBody(request);
+        const c = this.customerFields(body, existing);
+        this.sql.exec('UPDATE customers SET name=?,phone=?,email=?,address=?,tax_no=?,note=?,credit_limit=?,active=? WHERE id=?',
+          c.name, c.phone, c.email, c.address, c.tax_no, c.note, c.credit_limit, c.active, id);
+        this.audit(user, 'customer.update', 'customer', id, c.name);
+        return json({ customer: this.one('SELECT * FROM customers WHERE id=?', id) });
+      }
+      if (method === 'DELETE') {
+        this.sql.exec('UPDATE customers SET active=0 WHERE id=?', id);
+        this.audit(user, 'customer.archive', 'customer', id, existing.name);
+        return json({ ok: true, archived: true });
+      }
+    }
+    const custPayMatch = /^\/api\/customers\/(\d+)\/payments$/.exec(path);
+    if (custPayMatch && method === 'POST') {
+      const user = await this.requireUser(request, 'customers.balance');
+      const id = Number(custPayMatch[1]);
+      const customer = this.one('SELECT * FROM customers WHERE id=?', id);
+      if (!customer) throw { status: 404, code: 'not_found', message: 'Customer not found.' };
+      const body = await this.readBody(request);
+      const amount = this.vInt(body.amount, 'amount', { min: 1, max: 100_000_000 });
+      const method2 = ['cash', 'card', 'mada', 'transfer'].includes(body.method) ? body.method : 'cash';
+      this.sql.exec('UPDATE customers SET balance=balance-? WHERE id=?', amount, id);
+      if (method2 === 'cash') this.cashMove(null, 'customer_payment', amount, `Customer payment ${customer.name}`, user);
+      this.audit(user, 'customer.payment', 'customer', id, { amount, method: method2 });
+      return json({ customer: this.one('SELECT * FROM customers WHERE id=?', id) });
+    }
+
+    // ---------- suppliers ----------
+    if (path === '/api/suppliers') {
+      const user = await this.requireUser(request);
+      if (method === 'GET') return json({ suppliers: this.all('SELECT * FROM suppliers ORDER BY active DESC, name') });
+      if (method === 'POST') {
+        if (!user.permissions.includes('purchases.manage')) throw { status: 403, code: 'permission', message: 'No permission.' };
+        const body = await this.readBody(request);
+        const c = this.customerFields(body, {});
+        const id = this.run('INSERT INTO suppliers(name,phone,email,address,tax_no,note,balance,active,created_at) VALUES(?,?,?,?,?,?,0,1,?)',
+          c.name, c.phone, c.email, c.address, c.tax_no, c.note, Date.now());
+        this.audit(user, 'supplier.create', 'supplier', id, c.name);
+        return json({ supplier: this.one('SELECT * FROM suppliers WHERE id=?', id) }, 201);
+      }
+    }
+    const supplierMatch = /^\/api\/suppliers\/(\d+)$/.exec(path);
+    if (supplierMatch) {
+      const user = await this.requireUser(request);
+      const id = Number(supplierMatch[1]);
+      const existing = this.one('SELECT * FROM suppliers WHERE id=?', id);
+      if (!existing) throw { status: 404, code: 'not_found', message: 'Supplier not found.' };
+      if (method === 'GET') {
+        return json({
+          supplier: existing,
+          purchases: this.all('SELECT id,number,ts,total,paid,status FROM purchases WHERE supplier_id=? ORDER BY id DESC LIMIT 50', id),
+        });
+      }
+      if (method === 'PUT') {
+        if (!user.permissions.includes('purchases.manage')) throw { status: 403, code: 'permission', message: 'No permission.' };
+        const body = await this.readBody(request);
+        const c = this.customerFields(body, existing);
+        this.sql.exec('UPDATE suppliers SET name=?,phone=?,email=?,address=?,tax_no=?,note=?,active=? WHERE id=?',
+          c.name, c.phone, c.email, c.address, c.tax_no, c.note, c.active, id);
+        this.audit(user, 'supplier.update', 'supplier', id, c.name);
+        return json({ supplier: this.one('SELECT * FROM suppliers WHERE id=?', id) });
+      }
+    }
+    const supPayMatch = /^\/api\/suppliers\/(\d+)\/payments$/.exec(path);
+    if (supPayMatch && method === 'POST') {
+      const user = await this.requireUser(request, 'purchases.manage');
+      const id = Number(supPayMatch[1]);
+      const supplier = this.one('SELECT * FROM suppliers WHERE id=?', id);
+      if (!supplier) throw { status: 404, code: 'not_found', message: 'Supplier not found.' };
+      const body = await this.readBody(request);
+      const amount = this.vInt(body.amount, 'amount', { min: 1, max: 100_000_000 });
+      this.sql.exec('UPDATE suppliers SET balance=balance-? WHERE id=?', amount, id);
+      this.audit(user, 'supplier.payment', 'supplier', id, { amount });
+      return json({ supplier: this.one('SELECT * FROM suppliers WHERE id=?', id) });
+    }
+
+    // ---------- purchases ----------
+    if (path === '/api/purchases') {
+      const user = await this.requireUser(request, 'purchases.manage');
+      if (method === 'GET') {
+        const limit = Math.min(Number(url.searchParams.get('limit')) || 50, 200);
+        return json({ purchases: this.all('SELECT * FROM purchases ORDER BY id DESC LIMIT ?', limit) });
+      }
+      if (method === 'POST') return await this.createPurchase(request, user);
+    }
+    const purchaseMatch = /^\/api\/purchases\/(\d+)$/.exec(path);
+    if (purchaseMatch && method === 'GET') {
+      await this.requireUser(request, 'purchases.manage');
+      const purchase = this.one('SELECT * FROM purchases WHERE id=?', Number(purchaseMatch[1]));
+      if (!purchase) throw { status: 404, code: 'not_found', message: 'Purchase not found.' };
+      return json({
+        purchase,
+        items: this.all('SELECT * FROM purchase_items WHERE purchase_id=?', purchase.id),
+        payments: this.all('SELECT * FROM purchase_payments WHERE purchase_id=? ORDER BY id', purchase.id),
+      });
+    }
+    const purchasePayMatch = /^\/api\/purchases\/(\d+)\/payments$/.exec(path);
+    if (purchasePayMatch && method === 'POST') {
+      const user = await this.requireUser(request, 'purchases.manage');
+      const purchase = this.one('SELECT * FROM purchases WHERE id=?', Number(purchasePayMatch[1]));
+      if (!purchase) throw { status: 404, code: 'not_found', message: 'Purchase not found.' };
+      const body = await this.readBody(request);
+      const amount = this.vInt(body.amount, 'amount', { min: 1, max: 100_000_000 });
+      this.ctx.storage.transactionSync(() => {
+        this.sql.exec('UPDATE purchases SET paid=paid+? WHERE id=?', amount, purchase.id);
+        this.sql.exec('INSERT INTO purchase_payments(purchase_id,ts,amount,method,note) VALUES(?,?,?,?,?)',
+          purchase.id, Date.now(), amount, String(body.method || 'cash').slice(0, 20), String(body.note || '').slice(0, 200));
+        if (purchase.supplier_id) this.sql.exec('UPDATE suppliers SET balance=balance-? WHERE id=?', amount, purchase.supplier_id);
+      });
+      this.audit(user, 'purchase.payment', 'purchase', purchase.id, { amount });
+      return json({ purchase: this.one('SELECT * FROM purchases WHERE id=?', purchase.id) });
+    }
+
+    // ---------- expenses ----------
+    if (path === '/api/expenses') {
+      const user = await this.requireUser(request, 'expenses.manage');
+      if (method === 'GET') {
+        const from = Number(url.searchParams.get('from')) || 0;
+        const to = Number(url.searchParams.get('to')) || Date.now() + 1;
+        return json({ expenses: this.all('SELECT * FROM expenses WHERE ts BETWEEN ? AND ? ORDER BY id DESC', from, to) });
+      }
+      if (method === 'POST') {
+        const body = await this.readBody(request);
+        const branch = this.branchFor(user, body.branch_id);
+        const expense = {
+          name: this.vStr(body.name, 'name', { max: 120, req: true }),
+          category: this.vStr(body.category ?? '', 'category', { max: 60 }),
+          amount: this.vInt(body.amount, 'amount', { min: 1, max: 100_000_000 }),
+          payment: ['cash', 'card', 'transfer'].includes(body.payment) ? body.payment : 'cash',
+          note: this.vStr(body.note ?? '', 'note', { max: 300 }),
+        };
+        const ts = Number(body.ts) || Date.now();
+        const session = this.openSession(branch.id);
+        const id = this.run(`INSERT INTO expenses(ts,category,name,amount,vat,payment,branch_id,employee,note,attachment,session_id)
+          VALUES(?,?,?,?,0,?,?,?,?,'',?)`, ts, expense.category, expense.name, expense.amount, expense.payment,
+          branch.id, user.name || 'owner', expense.note, session?.id ?? null);
+        if (expense.payment === 'cash') this.cashMove(session?.id ?? null, 'expense', -expense.amount, expense.name, user, branch.id);
+        this.audit(user, 'expense.create', 'expense', id, { amount: expense.amount, name: expense.name }, branch.id);
+        return json({ expense: this.one('SELECT * FROM expenses WHERE id=?', id) }, 201);
+      }
+    }
+    const expenseMatch = /^\/api\/expenses\/(\d+)$/.exec(path);
+    if (expenseMatch && method === 'DELETE') {
+      const user = await this.requireUser(request, 'expenses.manage');
+      const expense = this.one('SELECT * FROM expenses WHERE id=?', Number(expenseMatch[1]));
+      if (!expense) throw { status: 404, code: 'not_found', message: 'Expense not found.' };
+      this.sql.exec('DELETE FROM expenses WHERE id=?', expense.id);
+      this.audit(user, 'expense.delete', 'expense', expense.id, { amount: expense.amount, name: expense.name }, expense.branch_id);
+      return json({ ok: true });
+    }
+
+    // ---------- cash register ----------
+    if (path === '/api/cash' && method === 'GET') {
+      const user = await this.requireUser(request, 'reports.view');
+      const branch = this.branchFor(user, url.searchParams.get('branch'));
+      const session = this.openSession(branch.id);
+      return json({
+        session: session ? this.sessionSummary(session) : null,
+        recent: this.all('SELECT * FROM cash_sessions ORDER BY id DESC LIMIT 20'),
+        registers: this.all('SELECT DISTINCT register FROM cash_sessions'),
+      });
+    }
+    if (path === '/api/cash/open' && method === 'POST') {
+      const user = await this.requireUser(request, 'pos.use');
+      const body = await this.readBody(request);
+      const branch = this.branchFor(user, body.branch_id);
+      const register = this.vStr(body.register ?? 'main', 'register', { max: 40 }) || 'main';
+      if (this.one("SELECT id FROM cash_sessions WHERE status='open' AND branch_id=? AND register=?", branch.id, register))
+        throw { status: 409, code: 'already_open', message: 'This register is already open.' };
+      const opening = this.vInt(body.opening ?? 0, 'opening', { max: 100_000_000 });
+      const id = this.run(`INSERT INTO cash_sessions(register,branch_id,employee,opened_at,opening,status)
+        VALUES(?,?,?,?,?,'open')`, register, branch.id, user.name || 'owner', Date.now(), opening);
+      this.audit(user, 'register.open', 'cash_session', id, { opening, register }, branch.id);
+      return json({ session: this.sessionSummary(this.one('SELECT * FROM cash_sessions WHERE id=?', id)) }, 201);
+    }
+    if (path === '/api/cash/move' && method === 'POST') {
+      const user = await this.requireUser(request, 'pos.use');
+      const body = await this.readBody(request);
+      const kind = ['withdraw', 'deposit'].includes(body.kind) ? body.kind : null;
+      if (!kind) throw { status: 400, code: 'invalid', message: 'Choose withdraw or deposit.' };
+      if (kind === 'withdraw' && !user.permissions.includes('cash.withdraw'))
+        throw { status: 403, code: 'permission', message: 'You cannot withdraw cash.' };
+      const branch = this.branchFor(user, body.branch_id);
+      const session = this.openSession(branch.id);
+      if (!session) throw { status: 409, code: 'no_session', message: 'Open the register first.' };
+      const amount = this.vInt(body.amount, 'amount', { min: 1, max: 100_000_000 });
+      const reason = this.vStr(body.reason ?? '', 'reason', { max: 200, req: true });
+      const id = this.cashMove(session.id, kind, kind === 'withdraw' ? -amount : amount, reason, user, branch.id);
+      this.audit(user, `cash.${kind}`, 'cash_session', session.id, { amount, reason }, branch.id);
+      return json({ ok: true, id, session: this.sessionSummary(this.one('SELECT * FROM cash_sessions WHERE id=?', session.id)) });
+    }
+    if (path === '/api/cash/close' && method === 'POST') {
+      const user = await this.requireUser(request, 'register.close');
+      const body = await this.readBody(request);
+      const session = this.one('SELECT * FROM cash_sessions WHERE id=?', Number(body.session_id || 0))
+        || this.openSession(this.branchFor(user, body.branch_id).id);
+      if (!session) throw { status: 404, code: 'not_found', message: 'No open register.' };
+      if (session.status !== 'open') throw { status: 409, code: 'already_closed', message: 'Register already closed.' };
+      const counted = this.vInt(body.counted, 'counted', { max: 100_000_000 });
+      const summary = this.sessionSummary(session);
+      const expected = summary.expectedCash;
+      const difference = counted - expected;
+      this.sql.exec(`UPDATE cash_sessions SET status='closed', closed_at=?, counted=?, expected=?, difference=?, note=?, closed_by=? WHERE id=?`,
+        Date.now(), counted, expected, difference, this.vStr(body.note ?? '', 'note', { max: 300 }), user.name || 'owner', session.id);
+      this.audit(user, 'register.close', 'cash_session', session.id, { counted, expected, difference }, session.branch_id);
+      return json({ session: this.sessionSummary(this.one('SELECT * FROM cash_sessions WHERE id=?', session.id)) });
+    }
+    if (path === '/api/cash/reopen' && method === 'POST') {
+      const user = await this.requireUser(request, 'register.reopen');
+      const body = await this.readBody(request);
+      const session = this.one('SELECT * FROM cash_sessions WHERE id=?', Number(body.session_id || 0));
+      if (!session) throw { status: 404, code: 'not_found', message: 'Register not found.' };
+      if (session.status === 'open') throw { status: 409, code: 'already_open', message: 'Register is open.' };
+      const reason = this.vStr(body.reason ?? '', 'reason', { max: 300, req: true });
+      this.sql.exec(`UPDATE cash_sessions SET status='open', closed_at=NULL, counted=NULL, expected=NULL, difference=NULL,
+        reopened_at=?, reopen_reason=? WHERE id=?`, Date.now(), reason, session.id);
+      this.audit(user, 'register.reopen', 'cash_session', session.id, { reason }, session.branch_id);
+      return json({ session: this.sessionSummary(this.one('SELECT * FROM cash_sessions WHERE id=?', session.id)) });
+    }
+    const cashReportMatch = /^\/api\/cash\/(\d+)$/.exec(path);
+    if (cashReportMatch && method === 'GET') {
+      await this.requireUser(request, 'reports.view');
+      const session = this.one('SELECT * FROM cash_sessions WHERE id=?', Number(cashReportMatch[1]));
+      if (!session) throw { status: 404, code: 'not_found', message: 'Register not found.' };
+      return json({ session: this.sessionSummary(session), moves: this.all('SELECT * FROM cash_moves WHERE session_id=? ORDER BY id', session.id) });
+    }
+
+    // ---------- returns ----------
+    if (path === '/api/returns') {
+      const user = await this.requireUser(request, 'sales.return');
+      if (method === 'GET') {
+        const limit = Math.min(Number(url.searchParams.get('limit')) || 50, 200);
+        return json({ returns: this.all('SELECT * FROM returns ORDER BY id DESC LIMIT ?', limit) });
+      }
+      if (method === 'POST') return await this.createReturn(request, user);
+    }
+
+    // ---------- employees and permissions ----------
+    if (path === '/api/onboarding' && method === 'POST') {
+      const user = await this.requireUser(request, 'settings.manage');
+      this.setSetting('onboarding_done', true);
+      this.audit(user, 'onboarding.complete', 'settings', 0, {});
+      return json({ ok: true });
+    }
+    if (path === '/api/permissions' && method === 'GET') {
+      await this.requireUser(request);
+      return json({ permissions: PERMISSIONS, roles: ROLE_DEFS });
+    }
+    if (path === '/api/employees') {
+      const user = await this.requireUser(request, 'employees.manage');
+      if (method === 'GET') return json({
+        employees: this.all('SELECT id,name,role,permissions,branch_id,active,created_at FROM employees ORDER BY active DESC, name'),
+        roles: ROLE_DEFS,
+      });
+      if (method === 'POST') {
+        const body = await this.readBody(request);
+        const name = this.vStr(body.name, 'name', { max: 80, req: true });
+        const role = Object.keys(ROLE_DEFS).includes(body.role) ? body.role : 'cashier';
+        const pin = String(body.pin ?? '');
+        if (pin && !/^\d{4,8}$/.test(pin)) throw { status: 400, code: 'invalid', message: 'PIN must be 4 to 8 digits.' };
+        const branch = this.branchFor(user, body.branch_id);
+        const id = this.run('INSERT INTO employees(name,role,pin_hash,permissions,branch_id,active,created_at) VALUES(?,?,?,?,?,1,?)',
+          name, role, pin ? await this.hashPassword(pin) : '', JSON.stringify(cleanPermissions(role, body.permissions)), branch.id, Date.now());
+        this.audit(user, 'employee.create', 'employee', id, { name, role });
+        return json({ employee: this.one('SELECT id,name,role,permissions,branch_id,active FROM employees WHERE id=?', id) }, 201);
+      }
+    }
+    const employeeMatch = /^\/api\/employees\/(\d+)$/.exec(path);
+    if (employeeMatch) {
+      const user = await this.requireUser(request, 'employees.manage');
+      const id = Number(employeeMatch[1]);
+      const existing = this.one('SELECT * FROM employees WHERE id=?', id);
+      if (!existing) throw { status: 404, code: 'not_found', message: 'Employee not found.' };
+      if (method === 'PUT') {
+        const body = await this.readBody(request);
+        const name = this.vStr(body.name ?? existing.name, 'name', { max: 80, req: true });
+        const role = Object.keys(ROLE_DEFS).includes(body.role) ? body.role : existing.role;
+        const pin = body.pin === undefined || body.pin === '' ? null : String(body.pin);
+        if (pin !== null && !/^\d{4,8}$/.test(pin)) throw { status: 400, code: 'invalid', message: 'PIN must be 4 to 8 digits.' };
+        const perms = JSON.stringify(cleanPermissions(role, body.permissions ?? this.parseJson(existing.permissions, null)));
+        this.sql.exec('UPDATE employees SET name=?,role=?,permissions=?,branch_id=?,active=?,pin_hash=? WHERE id=?',
+          name, role, perms, Number(body.branch_id) || existing.branch_id, body.active === false ? 0 : 1,
+          pin === null ? existing.pin_hash : await this.hashPassword(pin), id);
+        this.audit(user, 'employee.update', 'employee', id, { name, role });
+        return json({ employee: this.one('SELECT id,name,role,permissions,branch_id,active FROM employees WHERE id=?', id) });
+      }
+      if (method === 'DELETE') {
+        this.sql.exec('UPDATE employees SET active=0 WHERE id=?', id);
+        this.sql.exec('DELETE FROM sessions WHERE employee_id=?', id);
+        this.audit(user, 'employee.archive', 'employee', id, existing.name);
+        return json({ ok: true, archived: true });
+      }
+    }
+
+    // ---------- branches ----------
+    if (path === '/api/branches') {
+      const user = await this.requireUser(request);
+      if (method === 'GET') return json({ branches: this.all('SELECT * FROM branches ORDER BY id') });
+      if (method === 'POST') {
+        await this.requireUser(request, 'settings.manage');
+        const body = await this.readBody(request);
+        const name = this.vStr(body.name, 'name', { max: 80, req: true });
+        const id = this.run('INSERT INTO branches(name,phone,address,active,created_at) VALUES(?,?,?,1,?)',
+          name, this.vStr(body.phone ?? '', 'phone', { max: 30 }), this.vStr(body.address ?? '', 'address', { max: 200 }), Date.now());
+        this.audit(user, 'branch.create', 'branch', id, name);
+        return json({ branch: this.one('SELECT * FROM branches WHERE id=?', id) }, 201);
+      }
+    }
+    const branchMatch = /^\/api\/branches\/(\d+)$/.exec(path);
+    if (branchMatch && method === 'PUT') {
+      const user = await this.requireUser(request, 'settings.manage');
+      const id = Number(branchMatch[1]);
+      const existing = this.one('SELECT * FROM branches WHERE id=?', id);
+      if (!existing) throw { status: 404, code: 'not_found', message: 'Branch not found.' };
+      const body = await this.readBody(request);
+      const name = this.vStr(body.name ?? existing.name, 'name', { max: 80, req: true });
+      this.sql.exec('UPDATE branches SET name=?,phone=?,address=?,active=? WHERE id=?', name,
+        this.vStr(body.phone ?? existing.phone, 'phone', { max: 30 }),
+        this.vStr(body.address ?? existing.address, 'address', { max: 200 }),
+        body.active === false ? 0 : 1, id);
+      this.audit(user, 'branch.update', 'branch', id, name);
+      return json({ branch: this.one('SELECT * FROM branches WHERE id=?', id) });
+    }
+
+    // ---------- stock transfers and movements ----------
+    if (path === '/api/stock/transfer' && method === 'POST') {
+      const user = await this.requireUser(request, 'inventory.transfer');
+      const body = await this.readBody(request);
+      const from = Number(body.from_branch), to = Number(body.to_branch);
+      if (!from || !to || from === to) throw { status: 400, code: 'invalid', message: 'Choose two different branches.' };
+      const product = this.one('SELECT * FROM products WHERE id=?', Number(body.product_id));
+      if (!product) throw { status: 404, code: 'not_found', message: 'Product not found.' };
+      const qty = this.vInt(body.qty, 'qty', { min: 1, max: 1_000_000 });
+      if (this.stockAt(product.id, from) < qty) throw { status: 400, code: 'insufficient', message: 'Not enough stock in the source branch.' };
+      this.ctx.storage.transactionSync(() => {
+        this.adjustStock(product.id, from, -qty, { kind: 'transfer_out', ref: `b${to}`, note: body.note || '', employee: user.name });
+        this.adjustStock(product.id, to, qty, { kind: 'transfer_in', ref: `b${from}`, note: body.note || '', employee: user.name });
+      });
+      this.audit(user, 'stock.transfer', 'product', product.id, { qty, from, to });
+      return json({ ok: true, product: this.one('SELECT * FROM products WHERE id=?', product.id) });
+    }
+    if (path === '/api/stock/moves' && method === 'GET') {
+      await this.requireUser(request, 'inventory.adjust');
+      const productId = Number(url.searchParams.get('product'));
+      const limit = Math.min(Number(url.searchParams.get('limit')) || 100, 500);
+      const rows = productId
+        ? this.all('SELECT * FROM stock_moves WHERE product_id=? ORDER BY id DESC LIMIT ?', productId, limit)
+        : this.all('SELECT * FROM stock_moves ORDER BY id DESC LIMIT ?', limit);
+      return json({ moves: rows });
+    }
+
+    // ---------- audit log ----------
+    if (path === '/api/audit' && method === 'GET') {
+      await this.requireUser(request, 'audit.view');
+      const limit = Math.min(Number(url.searchParams.get('limit')) || 100, 500);
+      return json({ log: this.all('SELECT * FROM audit_log ORDER BY id DESC LIMIT ?', limit) });
+    }
+
+    // ---------- held transactions ----------
+    if (path === '/api/held') {
+      const user = await this.requireUser(request, 'pos.use');
+      if (method === 'GET') return json({ held: this.all('SELECT * FROM held_carts ORDER BY id DESC LIMIT 50') });
+      if (method === 'POST') {
+        const body = await this.readBody(request);
+        const id = this.run('INSERT INTO held_carts(ts,employee,label,payload,branch_id) VALUES(?,?,?,?,?)',
+          Date.now(), user.name || 'owner', this.vStr(body.label ?? '', 'label', { max: 80 }), JSON.stringify(body.payload ?? {}),
+          this.branchFor(user, body.branch_id).id);
+        return json({ id }, 201);
+      }
+    }
+    const heldMatch = /^\/api\/held\/(\d+)$/.exec(path);
+    if (heldMatch && method === 'DELETE') {
+      const user = await this.requireUser(request, 'pos.use');
+      const held = this.one('SELECT * FROM held_carts WHERE id=?', Number(heldMatch[1]));
+      if (!held) throw { status: 404, code: 'not_found', message: 'Held invoice not found.' };
+      if (held.employee !== (user.name || 'owner') && !user.permissions.includes('sales.void'))
+        throw { status: 403, code: 'permission', message: 'You cannot remove this held invoice.' };
+      this.sql.exec('DELETE FROM held_carts WHERE id=?', held.id);
+      this.audit(user, 'held.delete', 'held_cart', held.id, { employee: held.employee, label: held.label }, held.branch_id || 1);
+      return json({ ok: true });
+    }
+
+    // ---------- reports ----------
+    if (path === '/api/reports' && method === 'GET') {
+      const user = await this.requireUser(request, 'reports.view');
+      return json(this.reportData(user, url));
+    }
+
+    return bad(404, 'not_found', 'Unknown API route.');
+  }
+
+  customerFields(body, existing) {
+    return {
+      name: this.vStr(body.name ?? existing.name, 'name', { max: 120, req: true }),
+      phone: this.vStr(body.phone ?? existing.phone ?? '', 'phone', { max: 30 }),
+      email: this.vStr(body.email ?? existing.email ?? '', 'email', { max: 120 }),
+      address: this.vStr(body.address ?? existing.address ?? '', 'address', { max: 200 }),
+      tax_no: this.vStr(body.tax_no ?? existing.tax_no ?? '', 'tax no', { max: 20 }),
+      note: this.vStr(body.note ?? existing.note ?? '', 'note', { max: 300 }),
+      credit_limit: this.vInt(body.credit_limit ?? existing.credit_limit ?? 0, 'credit limit', { max: 100_000_000 }),
+      active: body.active === undefined ? (existing.active === undefined ? 1 : existing.active) : body.active ? 1 : 0,
+    };
+  }
+
+  openSession(branchId) {
+    return this.one("SELECT * FROM cash_sessions WHERE status='open' AND branch_id=? ORDER BY id DESC LIMIT 1", branchId)
+      || this.one("SELECT * FROM cash_sessions WHERE status='open' ORDER BY id DESC LIMIT 1");
+  }
+  cashMove(sessionId, kind, amount, reason, user, branchId = 1) {
+    const session = sessionId ? { id: sessionId } : this.openSession(branchId);
+    return this.run('INSERT INTO cash_moves(session_id,ts,kind,amount,reason,employee,ref,branch_id) VALUES(?,?,?,?,?,?,?,?)',
+      session?.id ?? null, Date.now(), kind, Math.round(amount), reason, user?.name || 'owner', '', branchId);
+  }
+  sessionSummary(session) {
+    const sales = this.all("SELECT * FROM sales WHERE session_id=? AND status='completed' AND kind='sale'", session.id);
+    const returns = this.all('SELECT * FROM returns WHERE session_id=?', session.id);
+    const ids = sales.map((s) => s.id);
+    let cashFromPayments = 0, cardFromPayments = 0, otherFromPayments = 0;
+    const byMethod = {};
+    for (const sale of sales) {
+      const rows = this.all('SELECT method, SUM(amount) AS amount FROM payments WHERE sale_id=? GROUP BY method', sale.id);
+      if (rows.length) {
+        for (const p of rows) {
+          byMethod[p.method] = (byMethod[p.method] || 0) + p.amount;
+          if (p.method === 'cash') cashFromPayments += p.amount;
+          else if (['card', 'mada'].includes(p.method)) cardFromPayments += p.amount;
+          else otherFromPayments += p.amount;
+        }
+      } else {
+        byMethod[sale.payment] = (byMethod[sale.payment] || 0) + sale.total;
+        if (sale.payment === 'cash') cashFromPayments += sale.total;
+        else if (['card', 'mada'].includes(sale.payment)) cardFromPayments += sale.total;
+        else otherFromPayments += sale.total;
+      }
+    }
+    const totals = sales.reduce((acc, s) => ({
+      gross: acc.gross + s.gross, discount: acc.discount + s.discount, total: acc.total + s.total,
+      net: acc.net + s.net, vat: acc.vat + s.vat,
+    }), { gross: 0, discount: 0, total: 0, net: 0, vat: 0 });
+    const refunds = returns.reduce((sum, r) => sum + r.total, 0);
+    const cashRefunds = returns.filter((r) => r.refund_method === 'cash').reduce((sum, r) => sum + r.total, 0);
+    const moves = this.all('SELECT * FROM cash_moves WHERE session_id=? ORDER BY id', session.id);
+    const moveTotal = moves.reduce((sum, m) => sum + m.amount, 0);
+    const expenses = this.all('SELECT * FROM expenses WHERE session_id=?', session.id);
+    const expenseTotal = expenses.reduce((sum, e) => sum + e.amount, 0);
+    const expectedCash = session.opening + cashFromPayments - cashRefunds + moveTotal;
+    return {
+      ...session, salesCount: sales.length, ...totals, returnsTotal: refunds, cashRefunds,
+      cashSales: cashFromPayments, cardSales: cardFromPayments, otherSales: otherFromPayments,
+      byMethod, expenses: expenseTotal, moves, expectedCash,
+      difference: session.counted === null || session.counted === undefined ? null : session.counted - expectedCash,
+      saleIds: ids,
+    };
+  }
+
+  createPurchase(request, user) {
+    return (async () => {
+      const body = await this.readBody(request);
+      if (!Array.isArray(body.items) || !body.items.length) throw { status: 400, code: 'invalid', message: 'Add at least one product.' };
+      if (body.items.length > 500) throw { status: 400, code: 'invalid', message: 'Too many lines.' };
+      const branch = this.branchFor(user, body.branch_id);
+      const supplier = body.supplier_id ? this.one('SELECT * FROM suppliers WHERE id=?', Number(body.supplier_id)) : null;
+      const lines = [];
+      for (const raw of body.items) {
+        const product = raw.product_id ? this.one('SELECT * FROM products WHERE id=?', Number(raw.product_id)) : null;
+        const name = this.vStr(raw.name ?? product?.name_en ?? '', 'line name', { max: 120 });
+        if (!name && !product) throw { status: 400, code: 'invalid', message: 'Every line needs a product or a name.' };
+        const qty = this.vInt(raw.qty, 'qty', { min: 1, max: 1_000_000 });
+        const cost = this.vInt(raw.cost, 'cost', { max: 100_000_000 });
+        const lineTotal = cost * qty;
+        lines.push({ product, name, qty, cost, lineTotal });
+      }
+      const gross = lines.reduce((sum, l) => sum + l.lineTotal, 0);
+      const discount = Math.max(0, this.vInt(body.discount ?? 0, 'discount', { max: gross }));
+      const net = gross - discount;
+      const vat = Math.round(net * 0.15);
+      const total = net + vat;
+      const paid = Math.min(this.vInt(body.paid ?? 0, 'paid', { max: 100_000_000 }), total);
+      const id = this.ctx.storage.transactionSync(() => {
+        const seq = (this.getSetting('purchase_sequence') || 0) + 1;
+        this.setSetting('purchase_sequence', seq);
+        const number = `PUR-${String(seq).padStart(6, '0')}`;
+        const purchaseId = this.run(`INSERT INTO purchases(number,supplier_id,ts,total,vat,net,paid,status,note,branch_id,employee,created_at)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, number, supplier?.id ?? null, Number(body.ts) || Date.now(),
+          total, vat, net, paid, paid >= total ? 'paid' : paid > 0 ? 'partial' : 'unpaid',
+          this.vStr(body.note ?? '', 'note', { max: 300 }), branch.id, user.name || 'owner', Date.now());
+        for (const line of lines) {
+          this.sql.exec('INSERT INTO purchase_items(purchase_id,product_id,name,qty,cost,line_total,line_vat,line_net) VALUES(?,?,?,?,?,?,?,?)',
+            purchaseId, line.product?.id ?? null, line.name, line.qty, line.cost, line.lineTotal,
+            Math.round(line.lineTotal * 0.15), line.lineTotal);
+          if (line.product) {
+            this.adjustStock(line.product.id, branch.id, line.qty, { kind: 'purchase', ref: number, employee: user.name });
+            this.sql.exec('UPDATE products SET cost=? WHERE id=?', line.cost, line.product.id);
+          }
+        }
+        if (paid > 0) this.sql.exec('INSERT INTO purchase_payments(purchase_id,ts,amount,method,note) VALUES(?,?,?,?,?)',
+          purchaseId, Date.now(), paid, ['cash', 'card', 'transfer'].includes(body.payment) ? body.payment : 'cash', '');
+        if (supplier && total - paid > 0) this.sql.exec('UPDATE suppliers SET balance=balance+? WHERE id=?', total - paid, supplier.id);
+        return purchaseId;
+      });
+      this.audit(user, 'purchase.create', 'purchase', id, { total, paid }, branch.id);
+      return json({ purchase: this.one('SELECT * FROM purchases WHERE id=?', id), items: this.all('SELECT * FROM purchase_items WHERE purchase_id=?', id) }, 201);
+    })();
+  }
+
+  createReturn(request, user) {
+    return (async () => {
+      const body = await this.readBody(request);
+      const branch = this.branchFor(user, body.branch_id);
+      const sale = body.sale_id ? this.one('SELECT * FROM sales WHERE id=?', Number(body.sale_id)) : null;
+      if (body.sale_id && !sale) throw { status: 404, code: 'not_found', message: 'Sale not found.' };
+      if (sale && sale.status !== 'completed') throw { status: 409, code: 'invalid_sale', message: 'That sale is not completed.' };
+      const session = this.openSession(branch.id);
+      const lines = [];
+      if (sale) {
+        for (const raw of Array.isArray(body.items) ? body.items : []) {
+          const sold = this.one('SELECT * FROM sale_items WHERE sale_id=? AND product_id=?', sale.id, Number(raw.product_id));
+          if (!sold) throw { status: 400, code: 'invalid', message: 'That product is not on this sale.' };
+          const already = Number(this.one(`SELECT COALESCE(SUM(ri.qty),0) AS n FROM return_items ri JOIN returns r ON r.id=ri.return_id
+            WHERE r.sale_id=? AND ri.product_id=?`, sale.id, sold.product_id)?.n || 0);
+          const qty = this.vInt(raw.qty, 'qty', { min: 1, max: 999 });
+          if (qty + already > sold.qty) throw { status: 400, code: 'too_many', message: `Only ${sold.qty - already} left to return for ${sold.name_en}.` };
+          lines.push({ product_id: sold.product_id, name_ar: sold.name_ar, name_en: sold.name_en, qty, price: sold.price, line_total: sold.price * qty });
+        }
+      } else {
+        for (const raw of Array.isArray(body.items) ? body.items : []) {
+          const product = this.one('SELECT * FROM products WHERE id=?', Number(raw.product_id));
+          if (!product) throw { status: 400, code: 'invalid', message: 'Product not found.' };
+          const qty = this.vInt(raw.qty, 'qty', { min: 1, max: 999 });
+          const price = this.vInt(raw.price ?? product.price, 'price', { max: 100_000_000 });
+          lines.push({ product_id: product.id, name_ar: product.name_ar, name_en: product.name_en, qty, price, line_total: price * qty });
+        }
+      }
+      if (!lines.length) throw { status: 400, code: 'invalid', message: 'Choose at least one item to return.' };
+      const total = lines.reduce((sum, l) => sum + l.line_total, 0);
+      const vat = vatOf(total);
+      const refundMethod = ['cash', 'card', 'mada', 'account'].includes(body.refund_method) ? body.refund_method : 'cash';
+      const customerId = sale?.customer_id || Number(body.customer_id) || null;
+      const id = this.ctx.storage.transactionSync(() => {
+        const seq = (this.getSetting('return_sequence') || 0) + 1;
+        this.setSetting('return_sequence', seq);
+        const returnId = this.run(`INSERT INTO returns(number,sale_id,ts,customer_id,total,vat,net,refund_method,reason,employee,branch_id,session_id)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, `RET-${String(seq).padStart(6, '0')}`, sale?.id ?? null, Date.now(), customerId,
+          total, vat, total - vat, refundMethod, this.vStr(body.reason ?? '', 'reason', { max: 300 }), user.name || 'owner', branch.id, session?.id ?? null);
+        for (const line of lines) {
+          this.sql.exec('INSERT INTO return_items(return_id,product_id,name_ar,name_en,qty,price,line_total) VALUES(?,?,?,?,?,?,?)',
+            returnId, line.product_id, line.name_ar, line.name_en, line.qty, line.price, line.line_total);
+          if (line.product_id) this.adjustStock(line.product_id, branch.id, line.qty, { kind: 'return', ref: `RET-${seq}`, employee: user.name });
+        }
+        if (refundMethod === 'cash') this.cashMove(session?.id ?? null, 'refund', -total, `Refund RET-${seq}`, user, branch.id);
+        if (refundMethod === 'account' && customerId) this.sql.exec('UPDATE customers SET balance=balance-? WHERE id=?', total, customerId);
+        if (sale?.customer_id && refundMethod === 'cash' && sale.payment === 'credit')
+          this.sql.exec('UPDATE customers SET balance=balance-? WHERE id=?', total, sale.customer_id);
+        return returnId;
+      });
+      this.audit(user, 'sale.return', 'return', id, { total, sale: sale?.id || null }, branch.id);
+      return json({ return: this.one('SELECT * FROM returns WHERE id=?', id), items: this.all('SELECT * FROM return_items WHERE return_id=?', id) }, 201);
+    })();
+  }
+
+  dashboard(user, url) {
+    const branch = this.branchFor(user, url.searchParams.get('branch'));
+    const to = Number(url.searchParams.get('to')) || Date.now() + 1;
+    const from = Number(url.searchParams.get('from')) || (to - 24 * 3600_000);
+    const sales = this.all("SELECT * FROM sales WHERE ts BETWEEN ? AND ? AND status='completed' AND kind='sale' AND branch_id=? ORDER BY id DESC", from, to, branch.id);
+    const returns = this.all('SELECT * FROM returns WHERE ts BETWEEN ? AND ? AND branch_id=?', from, to, branch.id);
+    const expenses = this.all('SELECT * FROM expenses WHERE ts BETWEEN ? AND ? AND branch_id=?', from, to, branch.id);
+    const items = this.all(`SELECT si.*, s.customer_id FROM sale_items si JOIN sales s ON s.id=si.sale_id
+      WHERE s.ts BETWEEN ? AND ? AND s.status='completed' AND s.kind='sale' AND s.branch_id=?`, from, to, branch.id);
+    const totals = sales.reduce((acc, s) => ({
+      count: acc.count + 1, gross: acc.gross + s.gross, discount: acc.discount + s.discount,
+      total: acc.total + s.total, net: acc.net + s.net, vat: acc.vat + s.vat,
+      cash: acc.cash + (s.payment === 'cash' ? s.total : 0),
+      card: acc.card + (['card', 'mada'].includes(s.payment) ? s.total : 0),
+    }), { count: 0, gross: 0, discount: 0, total: 0, net: 0, vat: 0, cash: 0, card: 0 });
+    totals.returns = returns.reduce((sum, r) => sum + r.total, 0);
+    totals.returnCount = returns.length;
+    totals.expenses = expenses.reduce((sum, e) => sum + e.amount, 0);
+    totals.netSales = totals.total - totals.returns;
+    totals.profit = items.reduce((sum, i) => sum + (i.line_net - (i.cost || 0) * i.qty), 0) - totals.returns;
+    for (const s of sales) {
+      if (s.payment !== 'split') continue;
+      const rows = this.all('SELECT method, SUM(amount) AS amount FROM payments WHERE sale_id=? GROUP BY method', s.id);
+      for (const p of rows) {
+        if (p.method === 'cash') totals.cash += p.amount;
+        else if (['card', 'mada'].includes(p.method)) totals.card += p.amount;
+      }
+    }
+    const days = [];
+    for (let i = 6; i >= 0; i--) {
+      const start = new Date(); start.setHours(0, 0, 0, 0); start.setDate(start.getDate() - i);
+      const end = new Date(start); end.setDate(end.getDate() + 1);
+      const row = this.one(`SELECT COUNT(*) AS count, COALESCE(SUM(total),0) AS total FROM sales
+        WHERE ts>=? AND ts<? AND status='completed' AND kind='sale' AND branch_id=?`, start.getTime(), end.getTime(), branch.id);
+      days.push({ date: start.toISOString().slice(0, 10), count: row.count, total: row.total });
+    }
+    const session = this.openSession(branch.id);
+    return {
+      from, to, branch, totals,
+      byPayment: this.all(`SELECT payment AS method, COUNT(*) AS count, SUM(total) AS total FROM sales
+        WHERE ts BETWEEN ? AND ? AND status='completed' AND kind='sale' AND branch_id=? GROUP BY payment`, from, to, branch.id),
+      top: this.all(`SELECT si.name_en AS name, SUM(si.qty) AS qty, SUM(si.line_total) AS total FROM sale_items si
+        JOIN sales s ON s.id=si.sale_id WHERE s.ts BETWEEN ? AND ? AND s.status='completed' AND s.kind='sale' AND s.branch_id=?
+        GROUP BY si.name_en ORDER BY qty DESC LIMIT 8`, from, to, branch.id),
+      recent: sales.slice(0, 8),
+      lowStock: this.all(`SELECT p.id,p.name_ar,p.name_en,p.low_stock,COALESCE(sl.qty,p.stock) AS stock FROM products p
+        LEFT JOIN stock_levels sl ON sl.product_id=p.id AND sl.branch_id=?
+        WHERE p.active=1 AND COALESCE(sl.qty,p.stock)<=p.low_stock ORDER BY stock ASC LIMIT 10`, branch.id),
+      expiring: this.all(`SELECT id,name_ar,name_en,expiry FROM products WHERE active=1 AND expiry<>'' ORDER BY expiry LIMIT 10`),
+      customerBalance: this.one('SELECT COALESCE(SUM(balance),0) AS n FROM customers WHERE active=1').n,
+      supplierBalance: this.one('SELECT COALESCE(SUM(balance),0) AS n FROM suppliers WHERE active=1').n,
+      days,
+      session: session ? this.sessionSummary(session) : null,
+      branches: this.all('SELECT id,name FROM branches WHERE active=1 ORDER BY id'),
+    };
+  }
+
+  reportData(user, url) {
+    const kind = url.searchParams.get('kind') || 'sales_daily';
+    const branch = this.branchFor(user, url.searchParams.get('branch'));
+    const to = Number(url.searchParams.get('to')) || Date.now() + 1;
+    const from = Number(url.searchParams.get('from')) || (to - 30 * 24 * 3600_000);
+    const scope = 's.ts BETWEEN ? AND ? AND s.status=\'completed\' AND s.kind=\'sale\' AND s.branch_id=?';
+    const base = { kind, from, to, branch: branch.name };
+    const rows = (() => {
+      switch (kind) {
+        case 'sales_daily':
+          return this.all(`SELECT date(s.ts/1000,'unixepoch') AS day, COUNT(*) AS count, SUM(s.total) AS total,
+            SUM(s.net) AS net, SUM(s.vat) AS vat, SUM(s.discount) AS discount FROM sales s WHERE ${scope}
+            GROUP BY day ORDER BY day`, from, to, branch.id);
+        case 'products':
+          return this.all(`SELECT si.name_en AS name, SUM(si.qty) AS qty, SUM(si.line_total) AS total, SUM(si.line_net) AS net
+            FROM sale_items si JOIN sales s ON s.id=si.sale_id WHERE ${scope} GROUP BY si.name_en ORDER BY total DESC`, from, to, branch.id);
+        case 'categories':
+          return this.all(`SELECT COALESCE(p.category,'') AS name, SUM(si.qty) AS qty, SUM(si.line_total) AS total
+            FROM sale_items si JOIN sales s ON s.id=si.sale_id LEFT JOIN products p ON p.id=si.product_id
+            WHERE ${scope} GROUP BY name ORDER BY total DESC`, from, to, branch.id);
+        case 'employees':
+          return this.all(`SELECT COALESCE(NULLIF(s.employee,''),NULLIF(s.cashier,''),'owner') AS name, COUNT(*) AS count,
+            SUM(s.total) AS total FROM sales s WHERE ${scope} GROUP BY name ORDER BY total DESC`, from, to, branch.id);
+        case 'branches':
+          return this.all(`SELECT b.name, COUNT(s.id) AS count, COALESCE(SUM(s.total),0) AS total FROM sales s
+            JOIN branches b ON b.id=s.branch_id WHERE s.ts BETWEEN ? AND ? AND s.status='completed' AND s.kind='sale'
+            GROUP BY b.id ORDER BY total DESC`, from, to);
+        case 'payments':
+          return this.all(`SELECT s.payment AS method, COUNT(*) AS count, SUM(s.total) AS total FROM sales s WHERE ${scope}
+            GROUP BY s.payment ORDER BY total DESC`, from, to, branch.id);
+        case 'profit':
+          return this.all(`SELECT date(s.ts/1000,'unixepoch') AS day, SUM(si.line_net) AS net,
+            SUM(COALESCE(si.cost,0)*si.qty) AS cost, SUM(si.line_net)-SUM(COALESCE(si.cost,0)*si.qty) AS profit
+            FROM sale_items si JOIN sales s ON s.id=si.sale_id WHERE ${scope} GROUP BY day ORDER BY day`, from, to, branch.id);
+        case 'expenses':
+          return this.all(`SELECT date(ts/1000,'unixepoch') AS day, category, SUM(amount) AS total FROM expenses
+            WHERE ts BETWEEN ? AND ? AND branch_id=? GROUP BY day, category ORDER BY day DESC`, from, to, branch.id);
+        case 'vat':
+          return this.all(`SELECT date(s.ts/1000,'unixepoch') AS day, SUM(s.net) AS net, SUM(s.vat) AS vat, SUM(s.total) AS total
+            FROM sales s WHERE ${scope} GROUP BY day ORDER BY day`, from, to, branch.id);
+        case 'inventory':
+          return this.all(`SELECT p.id, p.name_ar, p.name_en, p.category, p.barcode, COALESCE(sl.qty,p.stock) AS stock,
+            p.cost, p.price, COALESCE(sl.qty,p.stock)*p.cost AS cost_value, COALESCE(sl.qty,p.stock)*p.price AS retail_value,
+            p.low_stock, p.expiry FROM products p LEFT JOIN stock_levels sl ON sl.product_id=p.id AND sl.branch_id=?
+            WHERE p.active=1 ORDER BY p.name_en`, branch.id);
+        case 'stock':
+          return this.all(`SELECT m.ts, m.qty, m.kind, m.ref, m.note, m.employee, m.balance, p.name_en AS product
+            FROM stock_moves m LEFT JOIN products p ON p.id=m.product_id WHERE m.ts BETWEEN ? AND ? AND m.branch_id=?
+            ORDER BY m.id DESC LIMIT 500`, from, to, branch.id);
+        case 'customers':
+          return this.all(`SELECT c.name, c.phone, COUNT(s.id) AS count, COALESCE(SUM(s.total),0) AS total, c.balance
+            FROM customers c LEFT JOIN sales s ON s.customer_id=c.id AND s.status='completed' AND s.ts BETWEEN ? AND ?
+            GROUP BY c.id ORDER BY total DESC`, from, to);
+        case 'suppliers':
+          return this.all(`SELECT p.name, p.balance, COUNT(pu.id) AS count, COALESCE(SUM(pu.total),0) AS total
+            FROM suppliers p LEFT JOIN purchases pu ON pu.supplier_id=p.id AND pu.ts BETWEEN ? AND ?
+            GROUP BY p.id ORDER BY total DESC`, from, to);
+        case 'returns':
+          return this.all(`SELECT r.number, r.ts, r.total, r.refund_method, r.reason, r.employee FROM returns r
+            WHERE r.ts BETWEEN ? AND ? AND r.branch_id=? ORDER BY r.id DESC`, from, to, branch.id);
+        case 'cash':
+          return this.all(`SELECT cs.id, cs.register, cs.employee, cs.opened_at, cs.closed_at, cs.opening, cs.counted,
+            cs.expected, cs.difference, cs.status, cs.closed_by FROM cash_sessions cs
+            WHERE cs.opened_at BETWEEN ? AND ? AND cs.branch_id=? ORDER BY cs.id DESC`, from, to, branch.id);
+        case 'closing':
+          return this.all(`SELECT cs.*, (SELECT COUNT(*) FROM sales s WHERE s.session_id=cs.id AND s.status='completed') AS sales_count,
+            (SELECT COALESCE(SUM(total),0) FROM sales s WHERE s.session_id=cs.id AND s.status='completed') AS sales_total
+            FROM cash_sessions cs WHERE cs.opened_at BETWEEN ? AND ? AND cs.branch_id=? ORDER BY cs.id DESC`, from, to, branch.id);
+        default:
+          throw { status: 400, code: 'bad_kind', message: 'Unknown report.' };
+      }
+    })();
+    const totalKey = rows.reduce((sum, r) => sum + Number(r.total || 0), 0);
+    return { ...base, rows, total: totalKey, currency: 'SAR' };
+  }
+
+  freshZatca() {
+    return { env: 'sandbox', egs: null, keyHex: null, csrPem: null, csrB64: null, step: 'idle', ccsid: null, compliance: null, pcsid: null, samples: null, icv: 0, pih: PIH_SEED };
+  }
+
+  zatcaActive() {
+    const z = this.getSetting('zatca');
+    return z && z.step === 'active' && z.pcsid && z.keyHex ? z : null;
+  }
+
+  zatcaStatus() {
+    const z = this.getSetting('zatca') || this.freshZatca();
+    const redact = (csid) => csid ? { issued: csid.issued, notAfter: csid.notAfter, requestId: csid.requestId } : null;
+    return {
+      env: z.env, envLabel: (ENVIRONMENTS[z.env] || ENVIRONMENTS.sandbox).label,
+      envOtpHint: (ENVIRONMENTS[z.env] || ENVIRONMENTS.sandbox).otpHint,
+      step: z.step, egs: z.egs, csrPem: z.csrPem,
+      hasKey: !!z.keyHex,
+      ccsid: redact(z.ccsid), pcsid: redact(z.pcsid),
+      compliance: z.compliance,
+      icv: z.icv || 0,
+      pending: this.one("SELECT COUNT(*) AS n FROM sales WHERE zatca_status='pending'")?.n || 0,
+    };
+  }
+
+  async retryZatcaQueue() {
+    const zatca = this.zatcaActive();
+    if (!zatca) throw { status: 400, code: 'not_active', message: 'ZATCA is not active yet.' };
+    const env = ENVIRONMENTS[zatca.env] || ENVIRONMENTS.sandbox;
+    const pending = this.all("SELECT id, uuid, zatca_hash, zatca_xml FROM sales WHERE zatca_status='pending' ORDER BY id LIMIT 20");
+    let reported = 0;
+    const failures = [];
+    for (const sale of pending) {
+      const res = await reportInvoice(env.base, {
+        csid: zatca.pcsid.token, secret: zatca.pcsid.secret,
+        invoiceHashB64: sale.zatca_hash, invoiceB64: b64Utf8(sale.zatca_xml), uuid: sale.uuid,
+      });
+      const msgs = flattenValidation(res.data);
+      const reportedOk = res.ok && /REPORTED|PENDING|ACCEPTED/i.test(res.data?.statusInfo?.status || 'REPORTED');
+      if (reportedOk) {
+        this.sql.exec("UPDATE sales SET zatca_status='reported', zatca_reported_at=?, zatca_report=? WHERE id=?", Date.now(), JSON.stringify(res.data).slice(0, 4000), sale.id);
+        reported++;
+      } else {
+        failures.push({ id: sale.id, error: res.network ? res.message : `HTTP ${res.status}: ${(msgs.join(' | ') || res.text || '').slice(0, 300)}` });
+      }
+    }
+    return { reported, remaining: this.one("SELECT COUNT(*) AS n FROM sales WHERE zatca_status='pending'")?.n || 0, failures };
+  }
+
+  async checkout(request, user) {
+    const body = await this.readBody(request);
+    const seller = { ...DEFAULT_SETTINGS.seller, ...this.getSetting('seller') };
+    if (!seller.vat) throw { status: 400, code: 'vat_missing', message: 'Add the VAT registration number in Settings first.' };
+    if (!Array.isArray(body.items) || !body.items.length) throw { status: 400, code: 'invalid', message: 'Cart is empty.' };
+    const store = { ...DEFAULT_SETTINGS.store, ...this.getSetting('store') };
+    const vatEnabled = store.vat_enabled !== false;
+    const branch = this.branchFor(user, body.branch_id);
+    const items = [];
+    const priceOverrides = [];
+    for (const line of body.items) {
+      const product = this.one('SELECT * FROM products WHERE id=? AND active=1 AND stop_sale=0', Number(line.id));
+      if (!product) throw { status: 400, code: 'invalid', message: 'A product in the cart is unavailable.' };
+      const qty = this.vInt(line.qty, 'qty', { min: 1, max: 999 });
+      const available = this.stockAt(product.id, branch.id);
+      if (!store.allow_negative && available < qty)
+        throw { status: 400, code: 'out_of_stock', message: `${product.name_en} has only ${available} left.` };
+      const wholesale = body.price_type === 'wholesale' && product.wholesale > 0;
+      const listPrice = wholesale ? product.wholesale : product.price;
+      let basePrice = listPrice;
+      if (line.price !== undefined && line.price !== null && line.price !== '') {
+        const requested = this.vInt(line.price, 'price', { min: 0, max: 100_000_000 });
+        if (requested !== listPrice) {
+          if (!user.permissions.includes('sales.discount'))
+            throw { status: 403, code: 'permission', message: 'You cannot change selling prices.' };
+          basePrice = requested;
+          priceOverrides.push({ product_id: product.id, name: product.name_en || product.name_ar, from: listPrice, to: requested });
+        }
+      }
+      const pct = Math.max(0, Math.min(100, Number(line.discount ?? product.discount ?? 0)));
+      const price = Math.round(basePrice * (100 - pct) / 100);
+      const note = this.vStr(line.note ?? '', 'note', { max: 200 });
+      items.push({ product, qty, price, cost: product.cost, tax: vatEnabled ? (Number(product.tax) || 0) : 0, note });
+    }
+    let gross = items.reduce((sum, { price, qty }) => sum + price * qty, 0);
+    let discount = Math.max(0, this.vInt(body.discount ?? 0, 'discount', { max: 100_000_000 }));
+    if (body.discount_pct !== undefined) {
+      const pct = Math.max(0, Math.min(100, Number(body.discount_pct) || 0));
+      discount = Math.round(gross * pct / 100);
+    }
+    if (gross - discount <= 0 && discount > 0) discount = gross - 1;
+    if (discount > 0 && !user.permissions.includes('sales.discount'))
+      throw { status: 403, code: 'permission', message: 'You cannot apply discounts.' };
+    const appliedDiscount = Math.min(discount, gross);
+    let total = Math.max(0, gross - appliedDiscount);
+    const cashier = this.vStr(body.cashier ?? user.name ?? '', 'cashier', { max: 60 });
+    const customerId = body.customer_id ? Number(body.customer_id) : null;
+    const customer = customerId ? this.one('SELECT * FROM customers WHERE id=? AND active=1', customerId) : null;
+    if (customerId && !customer) throw { status: 400, code: 'invalid', message: 'Customer not found.' };
+    const rawPayments = Array.isArray(body.payments) ? body.payments
+      : [{ method: body.payment, amount: body.paid ?? total }];
+    const creditSale = body.payment === 'credit' || body.credit === true;
+    const payments = [];
+    for (const p of rawPayments) {
+      const method = ['cash', 'card', 'mada', 'transfer', 'other'].includes(p.method) ? p.method : 'cash';
+      const amount = this.vInt(p.amount, 'payment amount', { min: 1, max: 100_000_000 });
+      payments.push({ method, amount, ref: String(p.ref || '').slice(0, 60) });
+    }
+    if (creditSale && !customer) throw { status: 400, code: 'customer_required', message: 'Choose a customer for a credit sale.' };
+    const paidTotal = creditSale ? 0 : payments.reduce((sum, p) => sum + p.amount, 0);
+    if (!creditSale && paidTotal < total)
+      throw { status: 400, code: 'underpaid', message: `Payment is short by ${money(total - paidTotal)}.` };
+    const change = creditSale ? 0 : Math.max(0, paidTotal - total);
+    const paymentLabel = creditSale ? 'credit' : payments.length > 1 ? 'split' : (payments[0]?.method || 'cash');
+    const iso = riyadhIso();
+    const saleUuid = uuid();
+    const itemsOut = items.map(({ product, qty, price, cost, tax, note }) => {
+      const lineTotal = price * qty;
+      const lineVat = tax > 0 ? Math.round((lineTotal * 15) / 115) : 0;
+      return {
+        product_id: product.id, name_ar: product.name_ar, name_en: product.name_en, qty,
+        price, cost, tax, note, line_total: lineTotal, line_vat: lineVat, line_net: lineTotal - lineVat,
+      };
+    });
+    const tenantFeatureList = String(request.headers.get('x-tenant-features') || '').split(',').filter(Boolean);
+    const zc = tenantFeatureList.includes('zatca') ? this.zatcaActive() : null;
+    let signed = null;
+    if (zc) {
+      signed = signSale({
+        sale: { uuid: saleUuid, number: 'pending', iso, items: itemsOut, discount: appliedDiscount, payment: paymentLabel },
+        zatca: zc, seller,
+      });
+      total = signed.totals.total; const vatSigned = signed.totals.vat;
+      void vatSigned;
+    }
+    const taxableGross = items.reduce((sum, it) => sum + (it.tax > 0 ? it.price * it.qty : 0), 0);
+    const taxableAfter = gross > 0 ? taxableGross - Math.round((appliedDiscount * taxableGross) / gross) : 0;
+    const vat = signed ? signed.totals.vat : Math.max(0, Math.min(total, Math.round((taxableAfter * 15) / 115)));
+    const net = total - vat;
+    const last = this.one("SELECT * FROM sales WHERE status='completed' ORDER BY id DESC LIMIT 1");
+    let hash, qr, prevHash;
+    if (signed) { hash = signed.invoiceHashB64; qr = signed.qrB64; prevHash = signed.pihUsed; }
+    else {
+      const invoice = {
+        uuid: saleUuid, number: 'pending', iso, seller: { name: seller.name, vat: seller.vat },
+        items: itemsOut, total, vat, net,
+      };
+      hash = await invoiceHash(last?.hash || '', invoice);
+      qr = tlvQr({ name: seller.name, vatNumber: seller.vat, timestamp: iso, total, vat });
+      prevHash = last?.hash || '';
+    }
+    if (!creditSale && paidTotal < total) throw { status: 400, code: 'underpaid', message: 'Payment does not cover the total.' };
+    const session = this.openSession(branch.id);
+    const id = this.ctx.storage.transactionSync(() => {
+      const sequence = (this.getSetting('sequence') || 0) + 1;
+      this.setSetting('sequence', sequence);
+      const number = invoiceNumber(sequence, this.getSetting('prefix') || 'SNS');
+      const saleId = this.run(`INSERT INTO sales(number,uuid,ts,iso,hijri,cashier,payment,gross,discount,total,net,vat,prev_hash,hash,qr,status,
+        kind,customer_id,branch_id,session_id,employee,paid,change_due,note${signed ? ',zatca_icv,zatca_pih,zatca_hash,zatca_xml,zatca_status' : ''})
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'completed','sale',?,?,?,?,?,?,?${signed ? ',?,?,?,?,?' : ''})`,
+        number, saleUuid, Date.now(), iso, hijriNow(), cashier, paymentLabel, gross, appliedDiscount,
+        total, net, vat, prevHash, hash, qr, customerId, branch.id, session?.id ?? null, user.name || 'owner',
+        paidTotal, change, String(body.note ?? '').slice(0, 300),
+        ...(signed ? [signed.icv, signed.pihUsed, signed.invoiceHashB64, signed.signedXml, 'pending'] : []));
+      for (const item of itemsOut) {
+        this.sql.exec(`INSERT INTO sale_items(sale_id,product_id,name_ar,name_en,qty,price,line_total,line_vat,line_net,cost,note)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?)`, saleId, item.product_id, item.name_ar, item.name_en, item.qty,
+          item.price, item.line_total, item.line_vat, item.line_net, item.cost, item.note || '');
+        this.adjustStock(item.product_id, branch.id, -item.qty, { kind: 'sale', ref: number, employee: user.name });
+      }
+      if (priceOverrides.length)
+        this.audit(user, 'sale.price_override', 'sale', saleId, { number, changes: priceOverrides }, branch.id);
+      if (!creditSale) {
+        for (const p of payments) this.sql.exec('INSERT INTO payments(sale_id,method,amount,ref) VALUES(?,?,?,?)',
+          saleId, p.method, p.amount, p.ref);
+      }
+      if (customer && creditSale) this.sql.exec('UPDATE customers SET balance=balance+? WHERE id=?', total, customer.id);
+      if (signed) {
+        const z = this.getSetting('zatca');
+        this.setSetting('zatca', { ...z, icv: signed.icv, pih: signed.pihNext });
+      }
+      return saleId;
+    });
+    let zatcaStatus = signed ? 'pending' : null;
+    if (signed) {
+      const env = ENVIRONMENTS[zc.env] || ENVIRONMENTS.sandbox;
+      try {
+        const res = await reportInvoice(env.base, {
+          csid: zc.pcsid.token, secret: zc.pcsid.secret,
+          invoiceHashB64: signed.invoiceHashB64, invoiceB64: b64Utf8(signed.signedXml), uuid: saleUuid,
+        });
+        const msgs = flattenValidation(res.data);
+        const reportedOk = res.ok && /REPORTED|PENDING|ACCEPTED/i.test(res.data?.statusInfo?.status || 'REPORTED');
+        if (reportedOk) {
+          this.sql.exec("UPDATE sales SET zatca_status='reported', zatca_reported_at=?, zatca_report=? WHERE id=?",
+            Date.now(), JSON.stringify(res.data).slice(0, 4000), id);
+          zatcaStatus = 'reported';
+        } else {
+          this.sql.exec('UPDATE sales SET zatca_report=? WHERE id=?',
+            JSON.stringify({ status: res.status, messages: msgs.slice(0, 10), text: (res.text || '').slice(0, 500) }), id);
+        }
+      } catch (e) {
+        // offline: stays pending, retried from Settings > ZATCA
+      }
+    }
+    const sale = this.one('SELECT * FROM sales WHERE id=?', id);
+    if (zatcaStatus) sale.zatca_status = zatcaStatus;
+    this.audit(user, 'sale.create', 'sale', id, { total, payment: paymentLabel }, branch.id);
+    return json({ sale, items: itemsOut, payments: creditSale ? [] : payments, change, customer });
+  }
+}
+
+function hijriNow() {
+  try {
+    return new Intl.DateTimeFormat('ar-SA-u-ca-islamic', { dateStyle: 'medium' }).format(new Date());
+  } catch { return ''; }
+}
+
+// Platform directory and owner console. It never stores tenant sales data;
+// each store stays in its own Durable Object.
+const PLATFORM_SCHEMA = `
+CREATE TABLE IF NOT EXISTS platform_settings(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS tenants(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  slug TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  owner TEXT NOT NULL DEFAULT '',
+  do_name TEXT NOT NULL UNIQUE,
+  active INTEGER NOT NULL DEFAULT 1,
+  features TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS admin_sessions(token_hash TEXT PRIMARY KEY, csrf TEXT NOT NULL, expires_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS admin_rate(key TEXT PRIMARY KEY, n INTEGER NOT NULL, reset INTEGER NOT NULL);
+`;
+
+const SLUG_RE = /^[a-z0-9][a-z0-9-]{1,40}$/;
+const PASSWORD_ALPHABET = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789';
+
+function newPassword(length = 12) {
+  const bytes = crypto.getRandomValues(new Uint8Array(length));
+  return [...bytes].map((b) => PASSWORD_ALPHABET[b % PASSWORD_ALPHABET.length]).join('');
+}
+
+function subscriptionEnd(value) {
+  const match = /^\d{4}-\d{2}-\d{2}$/.exec(String(value || ''));
+  if (!match) return null;
+  const ts = Date.parse(`${value}T23:59:59+03:00`);
+  return Number.isFinite(ts) ? ts : null;
+}
+
+function subscriptionExpired(tenant) {
+  return !!(tenant && tenant.subscription_ends_at && tenant.subscription_ends_at < Date.now());
+}
+
+function tenantSummary(tenant) {
+  const features = Array.isArray(tenant.features)
+    ? tenant.features
+    : (tenantFeatures(tenant.features) ?? DEFAULT_FEATURE_KEYS.slice());
+  return { ...tenant, features, expired: subscriptionExpired(tenant) };
+}
+
+export class Platform extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    this.ctx = ctx;
+    ctx.blockConcurrencyWhile(() => {
+      this.sql.exec(PLATFORM_SCHEMA);
+      const cols = this.sql.exec('PRAGMA table_info(tenants)').toArray().map((c) => c.name);
+      if (!cols.includes('features')) this.sql.exec('ALTER TABLE tenants ADD COLUMN features TEXT');
+      if (!cols.includes('email')) this.sql.exec("ALTER TABLE tenants ADD COLUMN email TEXT NOT NULL DEFAULT ''");
+      if (!cols.includes('plan')) this.sql.exec("ALTER TABLE tenants ADD COLUMN plan TEXT NOT NULL DEFAULT ''");
+      if (!cols.includes('subscription_ends_at')) this.sql.exec('ALTER TABLE tenants ADD COLUMN subscription_ends_at INTEGER');
+      this.sql.exec(
+        `INSERT OR IGNORE INTO tenants(slug,name,owner,do_name,active,created_at)
+         VALUES('sns','SnS POS','OBiz','pos-primary',1,?)`, Date.now());
+    });
+  }
+  one(query, ...params) { return this.sql.exec(query, ...params).toArray()[0]; }
+  all(query, ...params) { return this.sql.exec(query, ...params).toArray(); }
+  run(query, ...params) {
+    this.sql.exec(query, ...params).toArray();
+    return this.one('SELECT last_insert_rowid() AS id').id;
+  }
+  getSetting(key) {
+    const row = this.one('SELECT value FROM platform_settings WHERE key=?', key);
+    try { return row ? JSON.parse(row.value) : null; } catch { return null; }
+  }
+  setSetting(key, value) {
+    this.sql.exec('INSERT INTO platform_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', key, JSON.stringify(value));
+  }
+  async hashPassword(password) {
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
+    const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256' }, key, 256);
+    return `pbkdf2$${btoa(String.fromCharCode(...salt))}$${btoa(String.fromCharCode(...new Uint8Array(bits)))}`;
+  }
+  async verifyPassword(password, stored) {
+    const [kind, salt, hash] = String(stored).split('$');
+    if (kind !== 'pbkdf2') return false;
+    const saltBytes = Uint8Array.from(atob(salt), (c) => c.charCodeAt(0));
+    const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
+    const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: saltBytes, iterations: 100000, hash: 'SHA-256' }, key, 256);
+    return same(btoa(String.fromCharCode(...new Uint8Array(bits))), hash);
+  }
+  rateLimit(key, max, windowMs) {
+    const now = Date.now();
+    const row = this.one('SELECT * FROM admin_rate WHERE key=?', key);
+    if (row && row.reset > now) {
+      if (row.n >= max) return false;
+      this.sql.exec('UPDATE admin_rate SET n=n+1 WHERE key=?', key);
+    } else {
+      this.sql.exec('INSERT INTO admin_rate(key,n,reset) VALUES(?,1,?) ON CONFLICT(key) DO UPDATE SET n=1,reset=excluded.reset', key, now + windowMs);
+    }
+    return true;
+  }
+  sameOrigin(request) {
+    const origin = request.headers.get('origin');
+    if (!origin) return true;
+    try { return new URL(origin).host === new URL(request.url).host; } catch { return false; }
+  }
+  async sessionUser(request) {
+    const cookie = request.headers.get('cookie') || '';
+    const token = /sns_admin=([a-f0-9]{64})/.exec(cookie)?.[1];
+    if (!token) return null;
+    const tokenHash = await sha(token);
+    const row = this.one('SELECT * FROM admin_sessions WHERE token_hash=? AND expires_at>?', tokenHash, Date.now());
+    return row ? { csrf: row.csrf, tokenHash } : null;
+  }
+  async requireAdmin(request) {
+    const user = await this.sessionUser(request);
+    if (!user) throw { status: 401, code: 'unauthorized', message: 'Sign in first.' };
+    if (!this.sameOrigin(request)) throw { status: 403, code: 'forbidden', message: 'Bad origin.' };
+    const csrf = request.headers.get('x-csrf-token') || '';
+    if (request.method !== 'GET' && !(await same(csrf, user.csrf)))
+      throw { status: 403, code: 'csrf', message: 'Session check failed. Reload.' };
+    return user;
+  }
+  async resolveTenant(slug) {
+    const row = this.one('SELECT slug,name,owner,email,plan,subscription_ends_at,do_name,active,features FROM tenants WHERE slug=?', String(slug));
+    return row || null;
+  }
+  async fetch(request) {
+    const url = new URL(request.url);
+    const path = url.pathname.replace(/\/+$/, '') || '/';
+    try {
+      return await this.route(request, url, path);
+    } catch (error) {
+      if (error && typeof error.status === 'number') return bad(error.status, error.code, error.message);
+      console.error('Platform request failed', request.method, path, error);
+      return bad(500, 'server_error', 'Something went wrong. Try again.');
+    }
+  }
+  async readBody(request) {
+    try { return await request.json(); } catch { throw { status: 400, code: 'invalid', message: 'Send JSON.' }; }
+  }
+  vStr(value, field, { max = 200, req = false } = {}) {
+    const text = typeof value === 'string' ? value.trim() : '';
+    if (!text && req) throw { status: 400, code: 'invalid', message: `${field} is required.` };
+    if (text.length > max) throw { status: 400, code: 'invalid', message: `${field} is too long.` };
+    return text;
+  }
+  async route(request, url, path) {
+    const method = request.method;
+    if (method === 'GET' && path === '/api/admin/state') {
+      const account = this.getSetting('account');
+      const user = await this.sessionUser(request);
+      return json({
+        needsSetup: !account,
+        authed: !!user,
+        username: user ? String(account?.username || '') : '',
+        featureDefs: FEATURE_DEFS,
+      });
+    }
+
+    if (method === 'POST' && path === '/api/admin/setup') {
+      if (this.getSetting('account')) throw { status: 409, code: 'already_setup', message: 'Admin exists. Sign in.' };
+      if (!this.rateLimit(`setup:${request.headers.get('cf-connecting-ip') || 'local'}`, 5, 15 * 60000))
+        throw { status: 429, code: 'slow_down', message: 'Too many tries. Wait a bit.' };
+      const body = await this.readBody(request);
+      const username = this.vStr(body.username, 'Username', { max: 40, req: true });
+      if (!/^[a-zA-Z0-9._-]{3,40}$/.test(username))
+        throw { status: 400, code: 'invalid_username', message: 'Use 3-40 letters, numbers, dots, dashes or underscores.' };
+      const password = this.vStr(body.password, 'password', { max: 200, req: true });
+      if (password.length < 8) throw { status: 400, code: 'weak_password', message: 'Use at least 8 characters.' };
+      this.setSetting('account', { username, pass: await this.hashPassword(password) });
+      return json({ ok: true });
+    }
+    if (method === 'POST' && path === '/api/admin/login') {
+      if (!this.rateLimit(`login:${request.headers.get('cf-connecting-ip') || 'local'}`, 10, 15 * 60000))
+        throw { status: 429, code: 'slow_down', message: 'Too many tries. Wait a bit.' };
+      const body = await this.readBody(request);
+      const account = this.getSetting('account');
+      const username = this.vStr(body.username ?? '', 'Username', { max: 40 });
+      const usernameOk = !account?.username || username.toLowerCase() === String(account.username).toLowerCase();
+      if (!account || !usernameOk || !(await this.verifyPassword(String(body.password ?? ''), account.pass)))
+        throw { status: 401, code: 'bad_credentials', message: 'Username or password is not correct.' };
+      const token = [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, '0')).join('');
+      const csrf = [...crypto.getRandomValues(new Uint8Array(24))].map((b) => b.toString(16).padStart(2, '0')).join('');
+      this.sql.exec('INSERT INTO admin_sessions(token_hash,csrf,expires_at) VALUES(?,?,?)', await sha(token), csrf, Date.now() + 12 * 3600_000);
+      this.sql.exec('DELETE FROM admin_sessions WHERE expires_at<?', Date.now());
+      const secure = url.protocol === 'https:' ? ' Secure;' : '';
+      return json({ ok: true, csrf }, 200, { 'set-cookie': `sns_admin=${token}; Path=/; HttpOnly;${secure} SameSite=Lax; Max-Age=43200` });
+    }
+    if (method === 'POST' && path === '/api/admin/logout') {
+      const cookie = request.headers.get('cookie') || '';
+      const token = /sns_admin=([a-f0-9]{64})/.exec(cookie)?.[1];
+      if (token) this.sql.exec('DELETE FROM admin_sessions WHERE token_hash=?', await sha(token));
+      return json({ ok: true }, 200, { 'set-cookie': 'sns_admin=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0' });
+    }
+
+    const session = await this.requireAdmin(request);
+
+    if (method === 'POST' && path === '/api/admin/account') {
+      const body = await this.readBody(request);
+      const current = this.getSetting('account');
+      if (!current) throw { status: 404, code: 'not_found', message: 'Admin account not found.' };
+      const username = body.username === undefined
+        ? String(current.username || '')
+        : this.vStr(body.username, 'Username', { max: 40, req: true });
+      if (!/^[a-zA-Z0-9._-]{3,40}$/.test(username))
+        throw { status: 400, code: 'invalid_username', message: 'Use 3-40 letters, numbers, dots, dashes or underscores.' };
+      let pass = current.pass;
+      if (body.password !== undefined && String(body.password) !== '') {
+        const password = this.vStr(body.password, 'Password', { max: 200, req: true });
+        if (password.length < 8) throw { status: 400, code: 'weak_password', message: 'Use at least 8 characters.' };
+        pass = await this.hashPassword(password);
+        this.sql.exec('DELETE FROM admin_sessions WHERE token_hash<>?', session.tokenHash);
+      }
+      this.setSetting('account', { ...current, username, pass });
+      return json({ ok: true, username });
+    }
+
+    if (method === 'GET' && path === '/api/admin/tenants') {
+      const tenants = this.all('SELECT id,slug,name,owner,email,plan,subscription_ends_at,active,features,created_at FROM tenants ORDER BY id')
+        .map(tenantSummary);
+      return json({ tenants, featureDefs: FEATURE_DEFS });
+    }
+    if (method === 'POST' && path === '/api/admin/tenants') {
+      const body = await this.readBody(request);
+      const name = this.vStr(body.name, 'Store name', { max: 120, req: true });
+      const slug = this.vStr(body.slug, 'Store link', { max: 41, req: true }).toLowerCase();
+      if (!SLUG_RE.test(slug)) throw { status: 400, code: 'invalid_slug', message: 'Use 2-41 lowercase letters, numbers or dashes.' };
+      if (this.one('SELECT id FROM tenants WHERE slug=?', slug)) throw { status: 409, code: 'slug_taken', message: 'That store link is already used.' };
+      const owner = this.vStr(body.owner ?? '', 'Owner', { max: 120 });
+      const email = this.vStr(body.email ?? '', 'Owner email', { max: 120, req: true }).toLowerCase();
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))
+        throw { status: 400, code: 'invalid_email', message: 'Enter a valid owner email.' };
+      const plan = this.vStr(body.plan ?? 'Standard', 'Plan', { max: 60, req: true });
+      const endsAt = subscriptionEnd(body.subscription_ends_at);
+      if (!endsAt) throw { status: 400, code: 'invalid_subscription', message: 'Choose a valid subscription end date.' };
+      const features = cleanFeatureList(body.features);
+      const password = body.password ? this.vStr(body.password, 'Password', { max: 200 }) : newPassword();
+      if (password.length < 8) throw { status: 400, code: 'weak_password', message: 'Use at least 8 characters.' };
+      const doName = `tenant-${crypto.randomUUID()}`;
+      const stub = this.env.POS.get(this.env.POS.idFromName(doName));
+      await stub.adminInit({ password, name });
+      const id = this.run('INSERT INTO tenants(slug,name,owner,email,plan,subscription_ends_at,do_name,active,features,created_at) VALUES(?,?,?,?,?,?,?,1,?,?)',
+        slug, name, owner, email, plan, endsAt, doName, JSON.stringify(features), Date.now());
+      const tenant = this.one('SELECT id,slug,name,owner,email,plan,subscription_ends_at,active,features,created_at FROM tenants WHERE id=?', id);
+      return json({ tenant: tenantSummary({ ...tenant, features }), password }, 201);
+    }
+
+    const tenantAction = /^\/api\/admin\/tenants\/(\d+)\/(password|active|backup|features|subscription)$/.exec(path);
+    if (tenantAction) {
+      const tenant = this.one('SELECT * FROM tenants WHERE id=?', Number(tenantAction[1]));
+      if (!tenant) throw { status: 404, code: 'not_found', message: 'Store not found.' };
+      const stub = this.env.POS.get(this.env.POS.idFromName(tenant.do_name));
+      if (tenantAction[2] === 'password' && method === 'POST') {
+        const body = await this.readBody(request);
+        const password = body.password ? this.vStr(body.password, 'Password', { max: 200 }) : newPassword();
+        if (password.length < 8) throw { status: 400, code: 'weak_password', message: 'Use at least 8 characters.' };
+        await stub.adminSetPassword(password);
+        return json({ ok: true, password });
+      }
+      if (tenantAction[2] === 'subscription' && method === 'POST') {
+        const body = await this.readBody(request);
+        const plan = this.vStr(body.plan ?? tenant.plan ?? 'Standard', 'Plan', { max: 60, req: true });
+        const endsAt = subscriptionEnd(body.subscription_ends_at);
+        if (!endsAt) throw { status: 400, code: 'invalid_subscription', message: 'Choose a valid subscription end date.' };
+        this.sql.exec('UPDATE tenants SET plan=?, subscription_ends_at=? WHERE id=?', plan, endsAt, tenant.id);
+        const updated = this.one('SELECT id,slug,name,owner,email,plan,subscription_ends_at,active,features,created_at FROM tenants WHERE id=?', tenant.id);
+        return json({ tenant: tenantSummary(updated) });
+      }
+      if (tenantAction[2] === 'active' && method === 'POST') {
+        const body = await this.readBody(request);
+        const active = body.active ? 1 : 0;
+        this.sql.exec('UPDATE tenants SET active=? WHERE id=?', active, tenant.id);
+        const updated = this.one('SELECT id,slug,name,owner,email,plan,subscription_ends_at,active,features,created_at FROM tenants WHERE id=?', tenant.id);
+        return json({ tenant: tenantSummary(updated) });
+      }
+      if (tenantAction[2] === 'features' && method === 'POST') {
+        const body = await this.readBody(request);
+        if (!Array.isArray(body.features)) throw { status: 400, code: 'invalid', message: 'Send a feature list.' };
+        const features = cleanFeatureList(body.features);
+        this.sql.exec('UPDATE tenants SET features=? WHERE id=?', JSON.stringify(features), tenant.id);
+        const updated = this.one('SELECT id,slug,name,owner,email,plan,subscription_ends_at,active,created_at FROM tenants WHERE id=?', tenant.id);
+        return json({ tenant: tenantSummary({ ...updated, features }) });
+      }
+      if (tenantAction[2] === 'backup' && method === 'GET') {
+        const backup = await stub.adminBackup();
+        const stamp = new Date().toISOString().slice(0, 10);
+        return json(backup, 200, { 'content-disposition': `attachment; filename="${tenant.slug}-backup-${stamp}.json"` });
+      }
+    }
+    return bad(404, 'not_found', 'Unknown admin route.');
+  }
+}

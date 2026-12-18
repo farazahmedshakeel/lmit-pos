@@ -1,0 +1,16 @@
+{
+  "name": "SnS POS",
+  "short_name": "SnS POS",
+  "description": "Every Sale. Clearly Managed.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#F7F7F3",
+  "theme_color": "#0E2B2D",
+  "icons": [
+    { "src": "/brand/app-icon-192x192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/brand/app-icon-512x512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/brand/app-icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}
