@@ -91,6 +91,7 @@ const T = {
     email_hint: 'يُستخدم مع كلمة المرور للدخول. اتركه فارغاً للدخول بكلمة المرور فقط.',
     sub_number: 'رقم الاشتراك', sub_expires: 'ساري حتى', sub_plan: 'الخطة',
     sub_active: 'ساري', sub_ended: 'منتهي', sub_days_left: 'باقٍ {n} يوماً', sub_day_left: 'باقٍ يوم واحد',
+    sub_none: 'بدون تاريخ انتهاء',
     contact_title: 'المبيعات والدعم', contact_note: 'لشراء أنظمة ERP أو لطلب الدعم داخل التطبيق.',
     simplified: 'فاتورة ضريبية مبسطة', simplified_en: 'Simplified Tax Invoice',
     print: 'طباعة', close: 'إغلاق', back: 'عودة',
@@ -197,6 +198,7 @@ const T = {
     email_hint: 'Used with your password to sign in. Leave empty to sign in with the password only.',
     sub_number: 'Subscription number', sub_expires: 'Active until', sub_plan: 'Plan',
     sub_active: 'Active', sub_ended: 'Expired', sub_days_left: '{n} days left', sub_day_left: '1 day left',
+    sub_none: 'No expiry date',
     contact_title: 'Sales and support', contact_note: 'For ERP purchases or help in the app.',
     simplified: 'فاتورة ضريبية مبسطة', simplified_en: 'Simplified Tax Invoice',
     print: 'Print', close: 'Close', back: 'Back',
@@ -2895,8 +2897,8 @@ function subscriptionCard() {
     </div>
     <div class="sub-main">
       <span class="sub-label">${t('sub_expires')}</span>
-      <strong class="sub-expiry">${esc(subDateTime(sub.endsAt))}</strong>
-      <small class="muted">${esc(left)}</small>
+      <strong class="sub-expiry">${sub.endsAt ? esc(subDateTime(sub.endsAt)) : t('sub_none')}</strong>
+      ${left ? `<small class="muted">${esc(left)}</small>` : ''}
     </div>
     ${sub.plan ? `<div class="sub-main"><span class="sub-label">${t('sub_plan')}</span><strong>${esc(sub.plan)}</strong></div>` : ''}
     <span class="pill ${sub.expired ? 'no' : ''}">${sub.expired ? t('sub_ended') : t('sub_active')}</span>
