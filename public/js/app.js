@@ -677,7 +677,7 @@ async function renderOnboarding() {
   });
   document.getElementById('ob-logout').addEventListener('click', async () => {
     try { await api('POST', '/api/logout'); } catch { /* ignore */ }
-    localStorage.removeItem(csrfKey);
+    localStorage.removeItem(csrfKey); localStorage.removeItem(logoKey);
     location.reload();
   });
   document.querySelectorAll('[data-team]').forEach((button) => button.addEventListener('click', () => {
@@ -819,7 +819,7 @@ function render() {
   });
   document.getElementById('logout-btn').addEventListener('click', async () => {
     try { await api('POST', '/api/logout'); } catch { /* ignore */ }
-    state.authed = false; state.csrf = null; localStorage.removeItem(csrfKey);
+    state.authed = false; state.csrf = null; localStorage.removeItem(csrfKey); localStorage.removeItem(logoKey);
     location.reload();
   });
 }
@@ -871,7 +871,7 @@ function renderAuth() {
       const body = ident ? { identifier: ident, secret } : { password: secret };
       const res = await api('POST', '/api/login', body);
       state.csrf = res.csrf;
-      localStorage.setItem(csrfKey, res.csrf);
+      localStorage.setItem(csrfKey, res.csrf); localStorage.removeItem(logoKey);
       state.authed = true;
       const session = await api('GET', '/api/state');
       state.needsOnboarding = !!session.needsOnboarding;
@@ -3193,7 +3193,7 @@ function wireSettings() {
         email: document.getElementById('pw-email').value.trim(),
       });
       alert(t('saved'));
-      state.authed = false; state.csrf = null; localStorage.removeItem(csrfKey);
+      state.authed = false; state.csrf = null; localStorage.removeItem(csrfKey); localStorage.removeItem(logoKey);
       location.reload();
     } catch (e) {
       const err = document.getElementById('pw-err');
