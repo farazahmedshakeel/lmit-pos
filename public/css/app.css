@@ -998,3 +998,10 @@ kbd { font-family: inherit; }
   .card .row:has(#rep-kind) > .field input[type="date"] { width: 100%; }
   #rep-apply { margin-top: 0 !important; width: 100%; }
 }
+@media (max-width: 720px) {
+  .pur-line { flex-wrap: wrap; }
+  .pur-line > label:first-child { flex: 1 1 100%; width: 100%; }
+  .pur-line select.pl-product { width: 100%; }
+  .pur-line > label:not(:first-child) { flex: 1 1 calc(50% - 8px); }
+  .pur-line > button { flex: 0 0 auto; }
+}
