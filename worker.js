@@ -2153,17 +2153,19 @@ export class Pos extends DurableObject {
     totals.card -= refundsCard;
     const days = [];
     const dayReturns = {};
-    const weekAgo = new Date(); weekAgo.setHours(0, 0, 0, 0); weekAgo.setDate(weekAgo.getDate() - 6);
-    for (const r of this.all('SELECT ts, total FROM returns WHERE ts>=? AND branch_id=?', weekAgo.getTime(), branch.id)) {
-      const key = new Date(r.ts).toISOString().slice(0, 10);
+    // Store days run on Saudi time (UTC+3), not on the server's UTC clock.
+    const TZ = 3 * 3600_000, DAY = 86_400_000;
+    const todayStart = Math.floor((Date.now() + TZ) / DAY) * DAY - TZ;
+    const weekAgo = todayStart - 6 * DAY;
+    for (const r of this.all('SELECT ts, total FROM returns WHERE ts>=? AND branch_id=?', weekAgo, branch.id)) {
+      const key = new Date(r.ts + TZ).toISOString().slice(0, 10);
       dayReturns[key] = (dayReturns[key] || 0) + r.total;
     }
     for (let i = 6; i >= 0; i--) {
-      const start = new Date(); start.setHours(0, 0, 0, 0); start.setDate(start.getDate() - i);
-      const end = new Date(start); end.setDate(end.getDate() + 1);
+      const start = todayStart - i * DAY;
       const row = this.one(`SELECT COUNT(*) AS count, COALESCE(SUM(total),0) AS total FROM sales
-        WHERE ts>=? AND ts<? AND status='completed' AND kind='sale' AND branch_id=?`, start.getTime(), end.getTime(), branch.id);
-      const key = start.toISOString().slice(0, 10);
+        WHERE ts>=? AND ts<? AND status='completed' AND kind='sale' AND branch_id=?`, start, start + DAY, branch.id);
+      const key = new Date(start + TZ).toISOString().slice(0, 10);
       // A day's bar is money kept that day, so refunds paid out that day come off it.
       days.push({ date: key, count: row.count, total: row.total - (dayReturns[key] || 0) });
     }
@@ -2198,7 +2200,7 @@ export class Pos extends DurableObject {
     const rows = (() => {
       switch (kind) {
         case 'sales_daily':
-          return this.all(`SELECT date(s.ts/1000,'unixepoch') AS day, COUNT(*) AS count, SUM(s.total) AS total,
+          return this.all(`SELECT date((s.ts+10800000)/1000,'unixepoch') AS day, COUNT(*) AS count, SUM(s.total) AS total,
             SUM(s.net) AS net, SUM(s.vat) AS vat, SUM(s.discount) AS discount FROM sales s WHERE ${scope}
             GROUP BY day ORDER BY day`, from, to, branch.id);
         case 'products':
@@ -2219,14 +2221,14 @@ export class Pos extends DurableObject {
           return this.all(`SELECT s.payment AS method, COUNT(*) AS count, SUM(s.total) AS total FROM sales s WHERE ${scope}
             GROUP BY s.payment ORDER BY total DESC`, from, to, branch.id);
         case 'profit':
-          return this.all(`SELECT date(s.ts/1000,'unixepoch') AS day, SUM(si.line_net) AS net,
+          return this.all(`SELECT date((s.ts+10800000)/1000,'unixepoch') AS day, SUM(si.line_net) AS net,
             SUM(COALESCE(si.cost,0)*si.qty) AS cost, SUM(si.line_net)-SUM(COALESCE(si.cost,0)*si.qty) AS profit
             FROM sale_items si JOIN sales s ON s.id=si.sale_id WHERE ${scope} GROUP BY day ORDER BY day`, from, to, branch.id);
         case 'expenses':
-          return this.all(`SELECT date(ts/1000,'unixepoch') AS day, category, SUM(amount) AS total FROM expenses
+          return this.all(`SELECT date((ts+10800000)/1000,'unixepoch') AS day, category, SUM(amount) AS total FROM expenses
             WHERE ts BETWEEN ? AND ? AND branch_id=? GROUP BY day, category ORDER BY day DESC`, from, to, branch.id);
         case 'vat':
-          return this.all(`SELECT date(s.ts/1000,'unixepoch') AS day, SUM(s.net) AS net, SUM(s.vat) AS vat, SUM(s.total) AS total
+          return this.all(`SELECT date((s.ts+10800000)/1000,'unixepoch') AS day, SUM(s.net) AS net, SUM(s.vat) AS vat, SUM(s.total) AS total
             FROM sales s WHERE ${scope} GROUP BY day ORDER BY day`, from, to, branch.id);
         case 'inventory':
           return this.all(`SELECT p.id, p.name_ar, p.name_en, p.category, p.barcode, COALESCE(sl.qty,p.stock) AS stock,
@@ -2271,7 +2273,7 @@ export class Pos extends DurableObject {
   netOfReturns(kind, rows, from, to, branchId) {
     const range = 'r.ts BETWEEN ? AND ? AND r.branch_id=?';
     if (kind === 'sales_daily' || kind === 'vat') {
-      const refunds = this.all(`SELECT date(r.ts/1000,'unixepoch') AS day, SUM(r.total) AS total, SUM(r.vat) AS vat, SUM(r.net) AS net
+      const refunds = this.all(`SELECT date((r.ts+10800000)/1000,'unixepoch') AS day, SUM(r.total) AS total, SUM(r.vat) AS vat, SUM(r.net) AS net
         FROM returns r WHERE ${range} GROUP BY day`, from, to, branchId);
       const map = new Map(rows.map((r) => [r.day, r]));
       for (const f of refunds) {
