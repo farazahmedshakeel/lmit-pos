@@ -1206,6 +1206,10 @@ export class Pos extends DurableObject {
     }
 
     if (path === '/api/backup' && method === 'POST') {
+      await this.requireUser(request, 'settings.manage');
+      throw APPROVAL_REQUIRED;
+    }
+    if (false) {
       const user = await this.requireUser(request, 'settings.manage');
       const body = await this.readBody(request);
       const data = body?.backup && typeof body.backup === 'object' ? body.backup : body;
