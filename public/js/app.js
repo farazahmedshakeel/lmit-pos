@@ -46,7 +46,7 @@ const T = {
     onboard_vat_rate: 'نسبة الضريبة', onboard_keep_one: 'لا يمكن إزالة كل الموظفين.',
     onboard_done: 'تم حفظ بيانات المنشأة',
     about_tagline: 'كل عملية بيع، واضحة ومُدارة.',
-    import_hint: 'أعمدة CSV: barcode,name_ar,name_en,category,price,stock,low_stock,active',
+    import_hint: 'ملف CSV غير صالح — تأكد أنه يحتوي على عمود اسم المنتج على الأقل.',
     unit: 'الوحدة', cost: 'سعر التكلفة', expiry: 'تاريخ الانتهاء', stop_sale: 'إيقاف البيع',
     notes: 'ملاحظة', discount_pct: 'خصم %', tax_pct: 'ضريبة %', product_card: 'بطاقة الصنف',
     price_list: 'قائمة الأسعار', print_inventory: 'طباعة A4', search_by: 'البحث في',
@@ -146,7 +146,7 @@ const T = {
     onboard_vat_rate: 'VAT rate', onboard_keep_one: 'Keep at least one employee on the list.',
     onboard_done: 'Business details saved',
     about_tagline: 'Every sale, clearly managed.',
-    import_hint: 'CSV columns: barcode,name_ar,name_en,category,price,stock,low_stock,active',
+    import_hint: 'That CSV file does not look right. Make sure it has at least a product name column.',
     unit: 'Unit', cost: 'Cost price', expiry: 'Expiry date', stop_sale: 'Stop sale',
     notes: 'Note', discount_pct: 'Discount %', tax_pct: 'VAT %', product_card: 'Product card',
     price_list: 'Price list', print_inventory: 'Print A4', search_by: 'Search in',
@@ -234,7 +234,7 @@ Object.assign(T.ar, {
   dashboard: 'لوحة التحكم', sales: 'المبيعات', products: 'المنتجات', inventory: 'المنتجات والمخزون',
   customers: 'العملاء', suppliers: 'الموردون', purchases: 'المشتريات', expenses: 'المصروفات',
   cash_register: 'الصندوق', employees: 'الموظفون', branches: 'الفروع', more: 'المزيد', reports: 'التقارير',
-  today_sales: 'مبيعات اليوم', transactions: 'عدد الفواتير', returns_t: 'المرتجعات', net_sales: 'صافي المبيعات',
+  today_sales: 'مبيعات اليوم', transactions: 'عدد الفواتير', returns_t: 'المرتجعات', net_sales: 'صافي المبيعات', gross_sales: 'المبيعات قبل الاسترجاع', net_after_returns: 'الصافي بعد الاسترجاع',
   expenses_t: 'المصروفات', gross_profit: 'الربح الإجمالي', cash_t: 'النقد', card_t: 'البطاقات',
   outstanding: 'أرصدة العملاء', low_stock_items: 'أصناف قليلة', expiring: 'قريبة الانتهاء', recent: 'أحدث الفواتير',
   register_status: 'حالة الصندوق', open_register: 'فتح الصندوق', close_register: 'إغلاق الصندوق',
@@ -315,7 +315,7 @@ Object.assign(T.en, {
   dashboard: 'Dashboard', sales: 'Sales', products: 'Products', inventory: 'Products and inventory',
   customers: 'Customers', suppliers: 'Suppliers', purchases: 'Purchases', expenses: 'Expenses',
   cash_register: 'Cash register', employees: 'Employees', branches: 'Branches', more: 'More', reports: 'Reports',
-  today_sales: "Today's sales", transactions: 'Transactions', returns_t: 'Returns', net_sales: 'Net sales',
+  today_sales: "Today's sales", transactions: 'Transactions', returns_t: 'Returns', net_sales: 'Net sales', gross_sales: 'Gross sales', net_after_returns: 'Net after returns',
   expenses_t: 'Expenses', gross_profit: 'Gross profit', cash_t: 'Cash', card_t: 'Cards',
   outstanding: 'Customer balances', low_stock_items: 'Low stock', expiring: 'Expiring soon', recent: 'Recent sales',
   register_status: 'Register status', open_register: 'Open register', close_register: 'Close register',
@@ -533,7 +533,7 @@ function renderSkeleton() {
   $app.innerHTML = `
     <div class="app-shell sk-shell">
       <aside class="sidebar">
-        <div class="side-brand"><img class="side-logo" src="/brand/svg/sns-pos-primary-horizontal-inverse.svg" alt="SnS POS" width="120" height="55"></div>
+        <div class="side-brand"><span class="side-plaque"><img class="side-logo" src="/brand/social/sns-pos-primary-horizontal-trim.png" alt="SnS POS" width="938" height="585"></span></div>
         <div class="sk-nav">${Array.from({ length: 7 }, () => '<span class="sk-line"></span>').join('')}</div>
       </aside>
       <div class="workspace">
@@ -742,7 +742,7 @@ function render() {
   $app.innerHTML = `
     <div class="app-shell${state.sidebarHidden && state.view === 'pos' ? ' side-collapsed' : ''}">
       <aside class="sidebar" id="sidebar">
-        <div class="side-brand"><img class="side-logo" src="/brand/svg/sns-pos-primary-horizontal-inverse.svg" alt="SnS POS" width="120" height="55"></div>
+        <div class="side-brand"><span class="side-plaque"><img class="side-logo" src="/brand/social/sns-pos-primary-horizontal-trim.png" alt="SnS POS" width="938" height="585"></span></div>
         <nav class="side-nav">${nav}</nav>
         <div class="side-foot">
           ${branchPicker}
@@ -2187,28 +2187,56 @@ function viewInventory() {
     .map(([v, label]) => `<option value="${v}" ${state.invBy === v ? 'selected' : ''}>${label}</option>`).join('');
   const sortOptions = [['name', t('sort_name')], ['category', t('sort_category')], ['stock', t('sort_stock')], ['expiry', t('sort_expiry')]]
     .map(([v, label]) => `<option value="${v}" ${state.invSort === v ? 'selected' : ''}>${label}</option>`).join('');
+  const invCards = visible.map((p) => {
+    const expired = p.expiry && p.expiry < todayStr();
+    return `
+    <article class="stock-card">
+      <div class="stock-card-head">
+        <div class="grow">
+          <b>${esc(p.name_ar || p.name_en)}</b>
+          ${p.name_ar && p.name_en ? `<div class="muted stock-card-en">${esc(p.name_en)}</div>` : ''}
+          <div class="muted stock-card-code" dir="ltr">${esc(p.barcode || '—')}</div>
+        </div>
+        <span class="badge${p.stock <= 0 ? ' out' : p.stock <= p.low_stock ? ' low' : ''}">${p.stock}</span>
+      </div>
+      <div class="stock-card-prices">
+        <span>${t('price')} <b>${money(p.price || 0)}</b></span>
+        <span>${t('cost')} <b>${money(p.cost || 0)}</b></span>
+        ${p.category ? `<span class="inv-tag">${esc(p.category)}</span>` : ''}
+        ${p.expiry ? `<span class="inv-tag${expired ? ' inv-exp' : ''}">${esc(p.expiry)}</span>` : ''}
+        ${p.stop_sale ? `<span class="pill no">${t('stop_sale_on')}</span>` : ''}
+        ${p.active ? '' : `<span class="pill no">${t('archived')}</span>`}
+      </div>
+      <div class="stock-card-actions">
+        <button class="btn sm line" data-stock="${p.id}:-1">−1</button>
+        <button class="btn sm line" data-stock="${p.id}:1">+1</button>
+        <button class="btn sm line" data-card="${p.id}">${t('product_card')}</button>
+        <button class="btn sm" data-edit="${p.id}">${t('edit')}</button>
+        <button class="btn sm danger" data-del="${p.id}">${t('del')}</button>
+      </div>
+    </article>`;
+  }).join('');
   const rows = visible.map((p) => {
     const expired = p.expiry && p.expiry < todayStr();
+    const meta = [
+      p.category ? `<span class="inv-tag">${esc(p.category)}</span>` : '',
+      p.unit ? `<span class="inv-tag">${esc(p.unit)}</span>` : '',
+      p.expiry ? `<span class="inv-tag${expired ? ' inv-exp' : ''}">${esc(p.expiry)}</span>` : '',
+      p.stop_sale ? `<span class="pill no">${t('stop_sale_on')}</span>` : '',
+    ].filter(Boolean).join('');
     return `
     <tr>
       <td><span dir="ltr">${esc(p.barcode || '—')}</span></td>
-      <td><b>${esc(p.name_ar)}</b><br><small class="muted">${esc(p.name_en)}</small></td>
-      <td>${esc(p.category || '—')}</td>
-      <td>${esc(p.unit || '—')}</td>
+      <td class="inv-name"><b>${esc(p.name_ar || p.name_en)}</b>${p.name_ar && p.name_en ? `<br><small class="muted">${esc(p.name_en)}</small>` : ''}${meta ? `<div class="inv-meta">${meta}</div>` : ''}</td>
       <td>${money(p.cost || 0)}</td>
       <td>${money(p.price || 0)}</td>
-      <td><span class="badge${p.stock <= 0 ? ' out' : p.stock <= p.low_stock ? ' low' : ''}">${p.stock}</span>
-        <div class="row" style="margin-top:4px;gap:4px">
+      <td class="inv-stock"><span class="badge${p.stock <= 0 ? ' out' : p.stock <= p.low_stock ? ' low' : ''}">${p.stock}</span>
+        <div class="inv-step">
           <button class="btn sm line" data-stock="${p.id}:-1">−1</button>
           <button class="btn sm line" data-stock="${p.id}:1">+1</button>
         </div></td>
-      <td>${p.stop_sale ? `<span class="pill no">${t('stop_sale_on')}</span>` : '—'}</td>
-      <td><span class="${expired ? 'err' : ''}" style="padding:0;margin:0;display:inline">${esc(p.expiry || '—')}</span></td>
-      <td title="${esc(p.note || '')}">${esc((p.note || '—').slice(0, 28))}</td>
-      <td>${Number(p.discount) || 0}%</td>
-      <td>${Number(p.tax) || 0}%</td>
       <td>${p.active ? `<span class="pill">${t('active')}</span>` : `<span class="pill no">${t('archived')}</span>`}</td>
-      <td><div class="row" style="gap:4px;flex-wrap:nowrap">
+      <td><div class="row inv-actions">
         <button class="btn sm line" data-card="${p.id}">${t('product_card')}</button>
         <button class="btn sm" data-edit="${p.id}">${t('edit')}</button>
         <button class="btn sm danger" data-del="${p.id}">${t('del')}</button>
@@ -2226,7 +2254,7 @@ function viewInventory() {
   <div class="card">
     <div class="row" style="margin-bottom:12px"><h2 class="grow">${t('inventory')} <span class="muted">${visible.length} / ${state.products.length}</span></h2>
       <button class="btn brass" id="add-product">${t('add_product')}</button></div>
-    <div class="row" style="margin-bottom:10px">
+    <div class="row inv-filters" style="margin-bottom:10px">
       <label class="field grow" style="margin:0"><span>${t('search')}</span><input id="inv-search" value="${esc(state.invQuery)}" placeholder="${t('search')}"></label>
       <label class="field" style="margin:0;min-width:130px"><span>${t('search_by')}</span><select id="inv-by">${byOptions}</select></label>
       <label class="field" style="margin:0;min-width:130px"><span>${t('category')}</span><select id="inv-cat">${catOptions}</select></label>
@@ -2240,11 +2268,11 @@ function viewInventory() {
       <button class="btn line" id="price-list">${t('price_list')}</button>
       <button class="btn line" id="print-inventory">${t('print_inventory')}</button>
     </div>
-    <p class="muted" style="font-size:12px;margin:0 0 12px" dir="ltr">${t('import_hint')}</p>
     ${!state.products.length ? `<div class="err" style="background:#f7f1df;color:var(--forest-800);border-color:var(--brass-300)"><div class="row"><span class="grow">${t('sample_hint')}</span><button class="btn sm brass" id="load-samples">${t('sample_catalog')}</button></div></div>` : ''}
-    <div style="overflow:auto"><table class="list">
-      <thead><tr><th>${t('barcode')}</th><th>${t('inventory')}</th><th>${t('category')}</th><th>${t('unit')}</th><th>${t('cost')}</th><th>${t('price')}</th><th>${t('stock')}</th><th>${t('stop_sale')}</th><th>${t('expiry')}</th><th>${t('notes')}</th><th>${t('discount_pct')}</th><th>${t('tax_pct')}</th><th>${t('status')}</th><th></th></tr></thead>
-      <tbody>${rows || `<tr><td colspan="14" class="muted">${t('no_results')}</td></tr>`}</tbody></table></div>
+    <div class="stock-cards">${invCards || `<p class="muted">${t('no_results')}</p>`}</div>
+    <div class="prod-table-wrap"><table class="list">
+      <thead><tr><th>${t('barcode')}</th><th>${t('product')}</th><th>${t('cost')}</th><th>${t('price')}</th><th>${t('stock')}</th><th>${t('status')}</th><th></th></tr></thead>
+      <tbody>${rows || `<tr><td colspan="7" class="muted">${t('no_results')}</td></tr>`}</tbody></table></div>
   </div>`;
 }
 function wireInventory() {
@@ -2801,6 +2829,8 @@ function viewReports() {
     [t('gross_t'), money(r.totals.gross)], [t('sales_count'), r.totals.count],
     [t('avg_t'), money(r.totals.count ? Math.round(r.totals.total / r.totals.count) : 0)],
     [t('net_t'), money(r.totals.net)], [t('vat_t'), money(r.totals.vat)],
+    [t('returns_t'), money(r.totals.returns || 0)],
+    [t('net_after_returns'), money(r.totals.netAfterReturns ?? r.totals.total)],
   ].map(([k, v]) => `<div class="stat"><div class="v">${v}</div><div class="k">${k}</div></div>`).join('');
   const payments = Object.entries(r.byPayment).map(([k, v]) => `<tr><td>${t(k)}</td><td>${money(v)}</td></tr>`).join('');
   const top = r.top.map((p) => `<tr><td>${esc(p.name)}</td><td>${p.qty}</td><td>${money(p.total)}</td></tr>`).join('');
@@ -2950,12 +2980,8 @@ function viewSettings() {
           <button class="btn" id="pw-save">${t('change_pass')}</button>
         </div>
       </div>
-      <div class="card brand-about" style="margin-top:12px">
-        <img src="/brand/social/sns-pos-marketing-1200x628.png" alt="SnS POS. Every sale, clearly managed." width="1200" height="628" loading="lazy">
-        <div>
-          <h2>SnS POS</h2>
-          <p class="muted">${t('about_tagline')}</p>
-        </div>
+      <div class="card brand-banner" style="margin-top:12px">
+        <img src="/brand/social/sns-pos-banner-1920x600.png" alt="SnS POS. Every sale, clearly managed." width="1920" height="600" loading="lazy">
       </div>
       <div class="card" style="margin-top:12px">${contactCard()}</div>
     </section>
@@ -3347,8 +3373,8 @@ function viewDashboard() {
       <input type="date" id="dash-to" value="${esc(state.range.to)}">
       <button class="btn line sm" id="dash-apply">${t('apply') || t('show')}</button>`) }
     <div class="stats">
-      ${kpi(t('today_sales'), sar(T2.total), `${T2.count} ${t('transactions')}`)}
-      ${kpi(t('net_sales'), sar(T2.netSales))}
+      ${kpi(t('today_sales'), sar(T2.netSales ?? T2.total), `${T2.count} ${t('transactions')}`)}
+      ${kpi(t('gross_sales'), sar(T2.total))}
       ${kpi(t('gross_profit'), sar(T2.profit))}
       ${kpi(t('returns_t'), sar(T2.returns), `${T2.returnCount || 0}`)}
       ${kpi(t('expenses_t'), sar(T2.expenses))}

@@ -116,6 +116,26 @@ table.list { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 table.list th { text-align: start; font-size: 12px; color: var(--muted); padding: 8px; border-bottom: 2px solid var(--line); }
 table.list td { padding: 8px; border-bottom: 1px solid var(--cream-200); vertical-align: middle; }
 table.list tr.voided td { opacity: .55; text-decoration: line-through; }
+.inv-name { min-width: 190px; }
+.inv-name b { font-size: 14px; }
+.inv-meta { display: flex; flex-wrap: wrap; gap: 4px 6px; margin-top: 5px; align-items: center; }
+.inv-tag { font-size: 11px; color: var(--muted); background: var(--cream-100, #efece2); border-radius: 6px; padding: 1px 6px; }
+.inv-tag.inv-exp { color: var(--danger); background: #f6d9d5; }
+.inv-stock { min-width: 96px; }
+.inv-step { display: flex; gap: 4px; margin-top: 5px; }
+.inv-step .btn { padding: 2px 8px; font-size: 11.5px; }
+.inv-actions { display: flex; gap: 4px; flex-wrap: nowrap; justify-content: flex-end; }
+.inv-actions .btn { white-space: nowrap; }
+.prod-table-wrap { overflow: auto; }
+.stock-cards { display: none; }
+.stock-card { border: 1px solid var(--line); border-radius: 12px; padding: 11px 12px; background: #fff; margin-bottom: 9px; }
+.stock-card-head { display: flex; align-items: flex-start; gap: 10px; }
+.stock-card-head b { font-size: 14.5px; }
+.stock-card-en { font-size: 12px; }
+.stock-card-code { font-size: 11.5px; margin-top: 2px; }
+.stock-card-prices { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 9px 0 10px; font-size: 12.5px; color: var(--muted); }
+.stock-card-prices b { color: var(--ink); font-size: 13px; }
+.stock-card-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .pill { font-size: 11.5px; padding: 2px 9px; border-radius: 999px; background: #e2efe6; color: var(--ok); }
 .pill.no { background: #f6d9d5; color: var(--danger); }
 .pill.refunded { background: #e5e3da; color: #4b554f; }
@@ -850,17 +870,18 @@ kbd { font-family: inherit; }
 .ob-foot .ghost:hover { color: var(--forest-800); background: var(--cream-100); }
 
 /* Brand imagery placements. */
-.side-brand { padding: 2px 10px 14px; }
-.side-logo { display: block; width: 116px; height: auto; opacity: 1; }
+.side-brand { padding: 2px 10px 16px; }
+.side-plaque { display: flex; align-items: center; justify-content: center; width: 100%; padding: 9px 12px;
+  background: var(--cream-50, #f7f6f1); border-radius: 12px; box-shadow: 0 1px 0 #ffffff26 inset, 0 6px 16px rgba(0, 0, 0, .18); }
+.side-logo { display: block; width: 104px; height: auto; opacity: 1; }
 .splash img { border-radius: 20px; }
 .onboard-logo { width: min(210px, 64%); }
 .admin-logo { display: block; width: 210px; max-width: 78%; height: auto; margin: 0 auto 12px; }
-.brand-about { display: flex; align-items: center; gap: 18px; }
-.brand-about img { width: min(340px, 44%); height: auto; border-radius: 10px; flex: none; }
-.brand-about h2 { margin-bottom: 4px; }
+.brand-banner { padding: 0; overflow: hidden; }
+.brand-banner img { display: block; width: 100%; height: auto; }
 @media (max-width: 640px) {
-  .brand-about { flex-direction: column; align-items: stretch; }
-  .brand-about img { width: 100%; }
+  .brand-banner img { border-radius: 0; }
+
 }
 
 /* Required field marker, used on forms where a value decides what gets saved. */
@@ -903,4 +924,9 @@ kbd { font-family: inherit; }
 @media (max-width: 720px) {
   .sale-table-wrap { display: none; }
   .sale-cards { display: block; }
+  .prod-table-wrap { display: none; }
+  .stock-cards { display: block; }
+  .inv-filters { flex-wrap: wrap; }
+  .inv-filters .field { flex: 1 1 calc(50% - 5px); min-width: 0 !important; }
+  .inv-filters .btn { flex: 1 1 100%; margin-top: 0 !important; }
 }

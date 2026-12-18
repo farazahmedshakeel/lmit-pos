@@ -1023,6 +1023,8 @@ export class Pos extends DurableObject {
         count: acc.count + 1, gross: acc.gross + s.gross, discount: acc.discount + s.discount,
         total: acc.total + s.total, net: acc.net + s.net, vat: acc.vat + s.vat,
       }), { count: 0, gross: 0, discount: 0, total: 0, net: 0, vat: 0 });
+      const returns = this.all('SELECT * FROM returns WHERE ts BETWEEN ? AND ?', from, to);
+      const returnsTotal = returns.reduce((sum, r) => sum + r.total, 0);
       const byPayment = {};
       for (const s of sales) byPayment[s.payment] = (byPayment[s.payment] || 0) + s.total;
       const byProduct = {};
@@ -1034,17 +1036,28 @@ export class Pos extends DurableObject {
       }
       const top = Object.entries(byProduct).map(([name, v]) => ({ name, ...v }))
         .sort((a, b) => b.qty - a.qty).slice(0, 10);
-      return json({ from, to, totals, byPayment, top });
+      return json({ from, to, totals: { ...totals, returns: returnsTotal, netAfterReturns: totals.total - returnsTotal }, byPayment, top });
     }
 
     if (path === '/api/backup' && method === 'GET') {
       await this.requireUser(request, 'settings.manage');
       return json({
-        version: 1,
+        version: 2,
         exported_at: new Date().toISOString(),
         products: this.all('SELECT * FROM products ORDER BY id'),
+        stock_levels: this.all('SELECT * FROM stock_levels ORDER BY product_id, branch_id'),
+        stock_moves: this.all('SELECT * FROM stock_moves ORDER BY id'),
+        customers: this.all('SELECT * FROM customers ORDER BY id'),
+        suppliers: this.all('SELECT * FROM suppliers ORDER BY id'),
+        purchases: this.all('SELECT * FROM purchases ORDER BY id'),
+        purchase_items: this.all('SELECT * FROM purchase_items ORDER BY purchase_id, id'),
+        purchase_payments: this.all('SELECT * FROM purchase_payments ORDER BY purchase_id, id'),
+        expenses: this.all('SELECT * FROM expenses ORDER BY id'),
         sales: this.all('SELECT * FROM sales ORDER BY id'),
         sale_items: this.all('SELECT * FROM sale_items ORDER BY sale_id, rowid'),
+        payments: this.all('SELECT * FROM payments ORDER BY sale_id, id'),
+        returns: this.all('SELECT * FROM returns ORDER BY id'),
+        return_items: this.all('SELECT * FROM return_items ORDER BY return_id, id'),
         settings: {
           seller: { ...DEFAULT_SETTINGS.seller, ...this.getSetting('seller') },
           store: { ...DEFAULT_SETTINGS.store, ...this.getSetting('store') },
@@ -1060,8 +1073,20 @@ export class Pos extends DurableObject {
       const data = body?.backup && typeof body.backup === 'object' ? body.backup : body;
       if (!data || typeof data !== 'object') throw { status: 400, code: 'invalid', message: 'This file is not a backup.' };
       const products = Array.isArray(data.products) ? data.products : [];
+      const list = (key) => (Array.isArray(data[key]) ? data[key] : []);
+      const stockLevels = list('stock_levels');
+      const stockMoves = list('stock_moves');
+      const customers = list('customers');
+      const suppliers = list('suppliers');
+      const purchases = list('purchases');
+      const purchaseItems = list('purchase_items');
+      const purchasePayments = list('purchase_payments');
+      const expenses = list('expenses');
       const sales = Array.isArray(data.sales) ? data.sales : [];
       const saleItems = Array.isArray(data.sale_items) ? data.sale_items : [];
+      const payments = list('payments');
+      const returns = list('returns');
+      const returnItems = list('return_items');
       const settings = data.settings && typeof data.settings === 'object' ? data.settings : null;
       if (!products.length && !sales.length && !settings)
         throw { status: 400, code: 'empty', message: 'This backup has no products, sales or settings.' };
@@ -1070,6 +1095,46 @@ export class Pos extends DurableObject {
         if (products.length) {
           this.sql.exec('DELETE FROM products');
           restored.products = this.restoreRows('products', products);
+        }
+        if (stockLevels.length) {
+          this.sql.exec('DELETE FROM stock_levels');
+          restored.stock_levels = this.restoreRows('stock_levels', stockLevels);
+        } else if (products.length) {
+          // Older backups only carried products.stock: seed the branch stock so quantities survive.
+          const branch = this.one('SELECT id FROM branches ORDER BY id LIMIT 1');
+          const branchId = branch ? branch.id : 1;
+          let seeded = 0;
+          for (const p of products) {
+            if (p?.id == null || p.stock == null) continue;
+            this.sql.exec('INSERT INTO stock_levels(product_id,branch_id,qty) VALUES(?,?,?) ON CONFLICT(product_id,branch_id) DO UPDATE SET qty=excluded.qty',
+              p.id, branchId, Number(p.stock) || 0);
+            seeded++;
+          }
+          if (seeded) restored.stock_levels = seeded;
+        }
+        if (stockMoves.length) {
+          this.sql.exec('DELETE FROM stock_moves');
+          restored.stock_moves = this.restoreRows('stock_moves', stockMoves);
+        }
+        if (customers.length) {
+          this.sql.exec('DELETE FROM customers');
+          restored.customers = this.restoreRows('customers', customers);
+        }
+        if (suppliers.length) {
+          this.sql.exec('DELETE FROM suppliers');
+          restored.suppliers = this.restoreRows('suppliers', suppliers);
+        }
+        if (purchases.length || purchaseItems.length || purchasePayments.length) {
+          this.sql.exec('DELETE FROM purchase_items');
+          this.sql.exec('DELETE FROM purchase_payments');
+          this.sql.exec('DELETE FROM purchases');
+          restored.purchases = this.restoreRows('purchases', purchases);
+          restored.purchase_items = this.restoreRows('purchase_items', purchaseItems);
+          restored.purchase_payments = this.restoreRows('purchase_payments', purchasePayments);
+        }
+        if (expenses.length) {
+          this.sql.exec('DELETE FROM expenses');
+          restored.expenses = this.restoreRows('expenses', expenses);
         }
         if (sales.length || saleItems.length) {
           this.sql.exec('DELETE FROM sale_items');
@@ -1081,6 +1146,16 @@ export class Pos extends DurableObject {
             return digits ? Math.max(max, Number(digits[1])) : max;
           }, 0);
           if (maxSeq) this.setSetting('sequence', maxSeq);
+        }
+        if (payments.length) {
+          this.sql.exec('DELETE FROM payments');
+          restored.payments = this.restoreRows('payments', payments);
+        }
+        if (returns.length || returnItems.length) {
+          this.sql.exec('DELETE FROM return_items');
+          this.sql.exec('DELETE FROM returns');
+          restored.returns = this.restoreRows('returns', returns);
+          restored.return_items = this.restoreRows('return_items', returnItems);
         }
         if (settings) {
           for (const key of ['seller', 'store', 'receipt']) {
