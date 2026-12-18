@@ -533,7 +533,7 @@ function renderSkeleton() {
   $app.innerHTML = `
     <div class="app-shell sk-shell">
       <aside class="sidebar">
-        <div class="side-brand"><span class="side-plaque"><img class="side-logo" src="/brand/social/sns-pos-primary-horizontal-trim.png" alt="SnS POS" width="938" height="585"></span></div>
+        <div class="side-brand"><img class="side-logo" src="/brand/social/sns-pos-sidebar-dark-1700x780.png" alt="SnS POS" width="918" height="565"></div>
         <div class="sk-nav">${Array.from({ length: 7 }, () => '<span class="sk-line"></span>').join('')}</div>
       </aside>
       <div class="workspace">
@@ -742,7 +742,7 @@ function render() {
   $app.innerHTML = `
     <div class="app-shell${state.sidebarHidden && state.view === 'pos' ? ' side-collapsed' : ''}">
       <aside class="sidebar" id="sidebar">
-        <div class="side-brand"><span class="side-plaque"><img class="side-logo" src="/brand/social/sns-pos-primary-horizontal-trim.png" alt="SnS POS" width="938" height="585"></span></div>
+        <div class="side-brand"><img class="side-logo" src="/brand/social/sns-pos-sidebar-dark-1700x780.png" alt="SnS POS" width="918" height="565"></div>
         <nav class="side-nav">${nav}</nav>
         <div class="side-foot">
           ${branchPicker}
