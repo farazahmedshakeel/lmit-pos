@@ -383,6 +383,12 @@ export class Pos extends DurableObject {
       }
       if (JSON.stringify(next) !== JSON.stringify(receipt)) this.setSetting('receipt', next);
     }
+    // A phone number from an earlier store must never survive in a new account.
+    const stale = /055717/;
+    const sel = this.getSetting('seller'), sto = this.getSetting('store'), rec = this.getSetting('receipt');
+    if (sel && stale.test(String(sel.phone || ''))) this.setSetting('seller', { ...sel, phone: '' });
+    if (sto && stale.test(String(sto.phone || ''))) this.setSetting('store', { ...sto, phone: '' });
+    if (rec && stale.test(String(rec.phone || ''))) this.setSetting('receipt', { ...rec, phone: '' });
     const prefix = this.getSetting('prefix');
     if (legacy.test(String(prefix || ''))) this.setSetting('prefix', DEFAULT_SETTINGS.prefix);
   }

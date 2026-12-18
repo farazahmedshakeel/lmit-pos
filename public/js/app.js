@@ -2633,7 +2633,16 @@ function productForm(product) {
   const pfBarcode = document.getElementById('pf-barcode');
   const pfName = () => document.getElementById(state.lang === 'ar' ? 'pf-ar' : 'pf-en');
   pfBarcode.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); pfName().focus(); }
+    if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); pfName().focus(); }
+  });
+  // Enter keeps moving to the next empty required (*) field; once all are filled, Enter saves.
+  document.getElementById('pf-ar').closest('.modal').addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.target.id === 'pf-barcode' || e.target.tagName !== 'INPUT' || e.target.type === 'checkbox') return;
+    e.preventDefault();
+    const order = state.lang === 'ar' ? ['pf-ar', 'pf-en', 'pf-price'] : ['pf-en', 'pf-ar', 'pf-price'];
+    const empty = order.map((id) => document.getElementById(id)).find((el) => el && !el.value.trim());
+    if (!empty) { document.getElementById('pf-save').click(); return; }
+    if (empty !== e.target) empty.focus();
   });
   setTimeout(() => { pfBarcode.focus(); if (product) pfBarcode.select(); }, 30);
   document.getElementById('pf-cancel').addEventListener('click', () => { $modal.innerHTML = ''; });
