@@ -1072,6 +1072,12 @@ export class Pos extends DurableObject {
             show_barcode: r.show_barcode ?? current.show_barcode,
           });
         }
+        if (body.seller?.name) {
+          // The first branch is created before the store has a name; keep it in step until the owner renames it.
+          const only = this.all('SELECT id,name FROM branches');
+          if (only.length === 1 && ['SnS POS', 'Main branch'].includes(only[0].name))
+            this.sql.exec('UPDATE branches SET name=? WHERE id=?', String(body.seller.name).slice(0, 120), only[0].id);
+        }
         if (body.prefix !== undefined) this.setSetting('prefix', this.vStr(body.prefix, 'prefix', { max: 12, req: true }) || 'SNS');
         void user;
         const seller = { ...DEFAULT_SETTINGS.seller, ...this.getSetting('seller') };
