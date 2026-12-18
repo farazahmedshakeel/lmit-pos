@@ -1960,7 +1960,11 @@ export class Pos extends DurableObject {
             WHERE r.sale_id=? AND ri.product_id=?`, sale.id, sold.product_id)?.n || 0);
           const qty = this.vInt(raw.qty, 'qty', { min: 1, max: 999 });
           if (qty + already > sold.qty) throw { status: 400, code: 'too_many', message: `Only ${sold.qty - already} left to return for ${sold.name_en}.` };
-          lines.push({ product_id: sold.product_id, name_ar: sold.name_ar, name_en: sold.name_en, qty, price: sold.price, line_total: sold.price * qty });
+          // A sale-level discount lowers what the customer actually paid, so a
+          // refund has to come back at that same paid rate, never at list price.
+          const paidRatio = sale.gross > 0 ? sale.total / sale.gross : 1;
+          const unitRefund = Math.round(sold.price * paidRatio);
+          lines.push({ product_id: sold.product_id, name_ar: sold.name_ar, name_en: sold.name_en, qty, price: unitRefund, line_total: unitRefund * qty });
         }
       } else {
         for (const raw of Array.isArray(body.items) ? body.items : []) {
@@ -2031,10 +2035,18 @@ export class Pos extends DurableObject {
           JOIN returns r2 ON r2.id=ri.return_id
           LEFT JOIN sale_items si ON si.sale_id=r2.sale_id AND si.product_id=ri.product_id
           LEFT JOIN products p ON p.id=ri.product_id
-          WHERE r2.ts BETWEEN ? AND ? AND r2.branch_id=?) AS cost`,
-      from, to, branch.id, from, to, branch.id);
+          WHERE r2.ts BETWEEN ? AND ? AND r2.branch_id=?) AS cost,
+        (SELECT COALESCE(SUM(ri.price * ri.qty),0)
+          FROM return_items ri
+          JOIN returns r3 ON r3.id=ri.return_id
+          WHERE r3.ts BETWEEN ? AND ? AND r3.branch_id=?) AS gross`,
+      from, to, branch.id, from, to, branch.id, from, to, branch.id);
     totals.profit = items.reduce((sum, i) => sum + (i.line_net - (i.cost || 0) * i.qty), 0)
       - Number(returned.net || 0) + Number(returned.cost || 0);
+    // Gross sales is what was sold at list price, so returned lines come back out
+    // of it the same way they come out of sales, profit and cash.
+    totals.returnedGross = Number(returned.gross || 0);
+    totals.grossNet = totals.gross - totals.returnedGross;
     totals.refundsCash = refundsCash;
     totals.refundsCard = refundsCard;
     totals.refundsAccount = refundsAccount;
@@ -2050,12 +2062,20 @@ export class Pos extends DurableObject {
     totals.cash -= refundsCash;
     totals.card -= refundsCard;
     const days = [];
+    const dayReturns = {};
+    const weekAgo = new Date(); weekAgo.setHours(0, 0, 0, 0); weekAgo.setDate(weekAgo.getDate() - 6);
+    for (const r of this.all('SELECT ts, total FROM returns WHERE ts>=? AND branch_id=?', weekAgo.getTime(), branch.id)) {
+      const key = new Date(r.ts).toISOString().slice(0, 10);
+      dayReturns[key] = (dayReturns[key] || 0) + r.total;
+    }
     for (let i = 6; i >= 0; i--) {
       const start = new Date(); start.setHours(0, 0, 0, 0); start.setDate(start.getDate() - i);
       const end = new Date(start); end.setDate(end.getDate() + 1);
       const row = this.one(`SELECT COUNT(*) AS count, COALESCE(SUM(total),0) AS total FROM sales
         WHERE ts>=? AND ts<? AND status='completed' AND kind='sale' AND branch_id=?`, start.getTime(), end.getTime(), branch.id);
-      days.push({ date: start.toISOString().slice(0, 10), count: row.count, total: row.total });
+      const key = start.toISOString().slice(0, 10);
+      // A day's bar is money kept that day, so refunds paid out that day come off it.
+      days.push({ date: key, count: row.count, total: row.total - (dayReturns[key] || 0) });
     }
     const session = this.openSession(branch.id);
     return {

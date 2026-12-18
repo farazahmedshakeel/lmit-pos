@@ -3422,7 +3422,7 @@ function viewDashboard() {
   const T2 = d.totals;
   const kpi = (label, value, sub = '') => `<div class="stat"><div class="k">${esc(label)}</div><div class="v">${value}</div>${sub ? `<div class="k">${sub}</div>` : ''}</div>`;
   const max = Math.max(1, ...d.days.map((x) => x.total));
-  const bars = d.days.map((x) => `<div class="bar-col" title="${esc(x.date)} · ${money(x.total)}">
+  const bars = d.days.map((x) => `<div class="bar-col" title="${esc(x.date)} · ${signedMoney(x.total)}">
       <div class="bar" style="height:${Math.max(3, Math.round((x.total / max) * 100))}%"></div>
       <span>${esc(String(x.date || '').slice(5))}</span></div>`).join('');
   const sessionCard = d.session
@@ -3437,7 +3437,7 @@ function viewDashboard() {
       <button class="btn line sm" id="dash-apply">${t('apply') || t('show')}</button>`) }
     <div class="stats">
       ${kpi(t('today_sales'), signedSar(T2.netSales ?? T2.total), `${T2.count} ${t('transactions')}`)}
-      ${kpi(t('gross_sales'), sar(T2.total))}
+      ${kpi(t('gross_sales'), signedSar(T2.grossNet ?? T2.total))}
       ${kpi(t('net_profit'), signedSar(T2.profit), T2.returns ? `${t('refunded_t')} ${sar(T2.returns)}` : '')}
       ${kpi(t('returns_t'), sar(T2.returns), [T2.returnCount || 0, refundBreakdown(T2)].filter(Boolean).join(' · '))}
       ${kpi(t('expenses_t'), sar(T2.expenses))}
