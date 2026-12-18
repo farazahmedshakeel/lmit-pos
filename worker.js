@@ -159,8 +159,8 @@ const DEFAULT_SETTINGS = {
 
 const DEFAULT_TENANT = 'sns';
 // Stores can never delete or reset their own data. They file a request and the platform admin decides.
-const APPROVAL_REQUIRED = { status: 403, code: 'approval_required', message: 'Deleting needs approval. Submit a request to the administrator.' };
-const REQUEST_KINDS = ['delete_product', 'delete_customer', 'delete_employee', 'delete_expense', 'reset_account'];
+const APPROVAL_REQUIRED = { status: 403, code: 'approval_required', message: 'Restoring or resetting account data needs approval. Submit a request to the administrator.' };
+const REQUEST_KINDS = ['reset_account'];
 const FEATURE_DEFS = [
   { key: 'dashboard', label: 'Dashboard' },
   { key: 'pos', label: 'Point of sale' },
@@ -944,8 +944,17 @@ export class Pos extends DurableObject {
         return json({ product: this.one('SELECT * FROM products WHERE id=?', id) });
       }
       if (method === 'DELETE') {
-        await this.requireUser(request, 'products.manage');
-        throw APPROVAL_REQUIRED;
+        const user = await this.requireUser(request, 'products.manage');
+        const used = this.one('SELECT COUNT(*) AS n FROM sale_items WHERE product_id=?', id).n;
+        if (used) {
+          this.sql.exec('UPDATE products SET active=0 WHERE id=?', id);
+          this.audit(user, 'product.archive', 'product', id, existing.name_en);
+          return json({ ok: true, archived: true });
+        }
+        this.sql.exec('DELETE FROM products WHERE id=?', id);
+        this.sql.exec('DELETE FROM stock_levels WHERE product_id=?', id);
+        this.audit(user, 'product.delete', 'product', id, existing.name_en);
+        return json({ ok: true });
       }
     }
     const stockMatch = /^\/api\/products\/(\d+)\/stock$/.exec(path);
@@ -1518,7 +1527,11 @@ export class Pos extends DurableObject {
         this.audit(user, 'customer.update', 'customer', id, c.name);
         return json({ customer: this.one('SELECT * FROM customers WHERE id=?', id) });
       }
-      if (method === 'DELETE') throw APPROVAL_REQUIRED;
+      if (method === 'DELETE') {
+        this.sql.exec('UPDATE customers SET active=0 WHERE id=?', id);
+        this.audit(user, 'customer.archive', 'customer', id, existing.name);
+        return json({ ok: true, archived: true });
+      }
     }
     const custPayMatch = /^\/api\/customers\/(\d+)\/payments$/.exec(path);
     if (custPayMatch && method === 'POST') {
@@ -1652,7 +1665,11 @@ export class Pos extends DurableObject {
     const expenseMatch = /^\/api\/expenses\/(\d+)$/.exec(path);
     if (expenseMatch && method === 'DELETE') {
       const user = await this.requireUser(request, 'expenses.manage');
-      throw APPROVAL_REQUIRED;
+      const expense = this.one('SELECT * FROM expenses WHERE id=?', Number(expenseMatch[1]));
+      if (!expense) throw { status: 404, code: 'not_found', message: 'Expense not found.' };
+      this.sql.exec('DELETE FROM expenses WHERE id=?', expense.id);
+      this.audit(user, 'expense.delete', 'expense', expense.id, { amount: expense.amount, name: expense.name }, expense.branch_id);
+      return json({ ok: true });
     }
 
     // ---------- cash register ----------
@@ -1790,7 +1807,12 @@ export class Pos extends DurableObject {
         this.audit(user, 'employee.update', 'employee', id, { name, role });
         return json({ employee: this.one('SELECT id,name,role,permissions,branch_id,active FROM employees WHERE id=?', id) });
       }
-      if (method === 'DELETE') throw APPROVAL_REQUIRED;
+      if (method === 'DELETE') {
+        this.sql.exec('UPDATE employees SET active=0 WHERE id=?', id);
+        this.sql.exec('DELETE FROM sessions WHERE employee_id=?', id);
+        this.audit(user, 'employee.archive', 'employee', id, existing.name);
+        return json({ ok: true, archived: true });
+      }
     }
 
     // ---------- branches ----------
