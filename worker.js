@@ -722,9 +722,13 @@ export class Pos extends DurableObject {
       if (method === 'POST') {
         await this.requireUser(request, 'products.manage');
         const body = await this.readBody(request);
+        const nameArIn = this.vStr(body.name_ar, 'name_ar', { max: 120 });
+        const nameEnIn = this.vStr(body.name_en, 'name_en', { max: 120 });
+        if (!nameArIn && !nameEnIn)
+          throw { status: 400, code: 'name_required', message: 'Enter the product name in Arabic or English.' };
         const product = {
-          name_ar: this.vStr(body.name_ar, 'name_ar', { max: 120, req: true }),
-          name_en: this.vStr(body.name_en, 'name_en', { max: 120, req: true }),
+          name_ar: nameArIn || nameEnIn,
+          name_en: nameEnIn || nameArIn,
           category: this.vStr(body.category, 'category', { max: 60 }),
           barcode: this.vStr(body.barcode ?? '', 'barcode', { max: 64 }),
           sku: this.vStr(body.sku ?? '', 'sku', { max: 60 }),
@@ -772,9 +776,13 @@ export class Pos extends DurableObject {
       if (method === 'PUT') {
         const user = await this.requireUser(request, 'products.manage');
         const body = await this.readBody(request);
+        const nameArIn = this.vStr(body.name_ar ?? existing.name_ar, 'name_ar', { max: 120 });
+        const nameEnIn = this.vStr(body.name_en ?? existing.name_en, 'name_en', { max: 120 });
+        if (!nameArIn && !nameEnIn)
+          throw { status: 400, code: 'name_required', message: 'Enter the product name in Arabic or English.' };
         const next = {
-          name_ar: this.vStr(body.name_ar ?? existing.name_ar, 'name_ar', { max: 120, req: true }),
-          name_en: this.vStr(body.name_en ?? existing.name_en, 'name_en', { max: 120, req: true }),
+          name_ar: nameArIn || nameEnIn,
+          name_en: nameEnIn || nameArIn,
           category: this.vStr(body.category ?? existing.category, 'category', { max: 60 }),
           barcode: this.vStr(body.barcode ?? existing.barcode ?? '', 'barcode', { max: 64 }),
           sku: this.vStr(body.sku ?? existing.sku ?? '', 'sku', { max: 60 }),
@@ -961,9 +969,11 @@ export class Pos extends DurableObject {
         const limit = Math.min(Number(url.searchParams.get('limit')) || 50, 200);
         const from = Number(url.searchParams.get('from')) || 0;
         const to = Number(url.searchParams.get('to')) || 0;
-        const where = from && to ? 'WHERE ts BETWEEN ? AND ?' : '';
+        const where = from && to ? 'WHERE s.ts BETWEEN ? AND ?' : '';
         const params = from && to ? [from, to] : [];
-        const sales = this.all(`SELECT id, number, ts, total, payment, cashier, status FROM sales ${where} ORDER BY id DESC LIMIT ?`, ...params, limit);
+        const sales = this.all(`SELECT s.id, s.number, s.ts, s.total, s.payment, s.cashier, s.status,
+          (SELECT COALESCE(SUM(r.total),0) FROM returns r WHERE r.sale_id=s.id) AS refunded
+          FROM sales s ${where} ORDER BY s.id DESC LIMIT ?`, ...params, limit);
         return json({ sales });
       }
       if (method === 'POST') {
@@ -980,6 +990,8 @@ export class Pos extends DurableObject {
         sale, items: this.all('SELECT * FROM sale_items WHERE sale_id=?', sale.id),
         payments: this.all('SELECT * FROM payments WHERE sale_id=?', sale.id),
         customer: sale.customer_id ? this.one('SELECT id,name,phone,tax_no FROM customers WHERE id=?', sale.customer_id) : null,
+        refunds: this.all('SELECT * FROM returns WHERE sale_id=? ORDER BY id DESC', sale.id),
+        refunded: Number(this.one('SELECT COALESCE(SUM(total),0) AS n FROM returns WHERE sale_id=?', sale.id)?.n || 0),
       });
     }
     const voidMatch = /^\/api\/sales\/(\d+)\/void$/.exec(path);

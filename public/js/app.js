@@ -67,6 +67,7 @@ const T = {
     from: 'من تاريخ', to: 'إلى تاريخ', apply: 'تطبيق', show: 'عرض',
     number: 'رقم الفاتورة', time: 'الوقت', status: 'الحالة', view_r: 'استعراض',
     completed: 'مكتملة', voided: 'ملغاة', void: 'إلغاء الفاتورة', confirm_void: 'هل تريد إلغاء هذه الفاتورة؟ سيُعاد المخزون.',
+    refunded: 'مسترجعة', partial_refund: 'مسترجعة جزئياً', name_required_hint: 'أدخل الاسم بالعربية أو الإنجليزية.',
     sales_count: 'عدد الفواتير', gross_t: 'الإجمالي', vat_t: 'الضريبة', net_t: 'الصافي',
     avg_t: 'متوسط الفاتورة', by_payment: 'حسب طريقة الدفع', top_products: 'الأكثر مبيعاً',
     low_stock_alerts: 'تنبيهات المخزون', no_alerts: 'لا توجد تنبيهات.', start_selling: 'ابدأ البيع',
@@ -166,6 +167,7 @@ const T = {
     from: 'From', to: 'To', apply: 'Apply', show: 'View',
     number: 'Invoice', time: 'Time', status: 'Status', view_r: 'View',
     completed: 'Completed', voided: 'Voided', void: 'Void invoice', confirm_void: 'Void this invoice? Stock will be restored.',
+    refunded: 'Refunded', partial_refund: 'Partially refunded', name_required_hint: 'Enter the name in Arabic or English.',
     sales_count: 'Invoices', gross_t: 'Gross', vat_t: 'VAT', net_t: 'Net',
     avg_t: 'Average ticket', by_payment: 'By payment', top_products: 'Top products',
     low_stock_alerts: 'Low stock alerts', no_alerts: 'No alerts.', start_selling: 'Start selling',
@@ -531,7 +533,7 @@ function renderSkeleton() {
   $app.innerHTML = `
     <div class="app-shell sk-shell">
       <aside class="sidebar">
-        <div class="side-brand"><img class="side-logo" src="/brand/social/sns-pos-primary-horizontal-trim.png" alt="SnS POS" width="140" height="87"></div>
+        <div class="side-brand"><img class="side-logo" src="/brand/svg/sns-pos-primary-horizontal-inverse.svg" alt="SnS POS" width="120" height="55"></div>
         <div class="sk-nav">${Array.from({ length: 7 }, () => '<span class="sk-line"></span>').join('')}</div>
       </aside>
       <div class="workspace">
@@ -740,7 +742,7 @@ function render() {
   $app.innerHTML = `
     <div class="app-shell${state.sidebarHidden && state.view === 'pos' ? ' side-collapsed' : ''}">
       <aside class="sidebar" id="sidebar">
-        <div class="side-brand"><img class="side-logo" src="/brand/social/sns-pos-primary-horizontal-trim.png" alt="SnS POS" width="140" height="87"></div>
+        <div class="side-brand"><img class="side-logo" src="/brand/svg/sns-pos-primary-horizontal-inverse.svg" alt="SnS POS" width="120" height="55"></div>
         <nav class="side-nav">${nav}</nav>
         <div class="side-foot">
           ${branchPicker}
@@ -2579,6 +2581,13 @@ function productForm(product) {
   document.getElementById('pf-save').addEventListener('click', async () => {
     const barcodeBox = document.getElementById('pf-barcode');
     if (!barcodeBox.value.trim()) barcodeBox.value = makeBarcode();
+    const arBox = document.getElementById('pf-ar');
+    const enBox = document.getElementById('pf-en');
+    if (!arBox.value.trim() && !enBox.value.trim()) {
+      toast(t('name_required_hint'), true);
+      arBox.focus();
+      return;
+    }
     const taxChecked = document.getElementById('pf-vat').checked;
     let price = toHalalas(document.getElementById('pf-price').value);
     if (vatEnabled && !vatIncluded && taxChecked) price = Math.round(price * 1.15);
@@ -2622,16 +2631,29 @@ async function loadSales() {
   state.sales = res.sales;
 }
 function viewSales() {
-  const rows = state.sales.map((s) => `
+  const rows = state.sales.map((s) => {
+    const refunded = Number(s.refunded) || 0;
+    const fullyRefunded = s.status !== 'voided' && refunded > 0 && refunded >= s.total;
+    const partlyRefunded = s.status !== 'voided' && refunded > 0 && refunded < s.total;
+    const statusPill = s.status === 'voided'
+      ? `<span class="pill no">${t('voided')}</span>`
+      : fullyRefunded
+        ? `<span class="pill refunded">${t('refunded')}</span>`
+        : partlyRefunded
+          ? `<span class="pill partial">${t('partial_refund')}</span>`
+          : `<span class="pill">${t('completed')}</span>`;
+    const canRefund = s.status === 'completed' && !fullyRefunded && can('sales.return');
+    return `
     <tr class="${s.status === 'voided' ? 'voided' : ''}">
       <td>${esc(s.number)}</td><td>${fmtTime(s.ts)}</td><td>${money(s.total)}</td>
       <td>${payName(s.payment)}</td>
-      <td>${s.status === 'voided' ? `<span class="pill no">${t('voided')}</span>` : `<span class="pill">${t('completed')}</span>`}</td>
+      <td>${statusPill}${refunded > 0 ? `<div class="muted" style="font-size:11px;margin-top:2px">${money(refunded)}</div>` : ''}</td>
       <td class="row" style="justify-content:flex-end">
         <button class="btn sm" data-sale="${s.id}">${t('view_r')}</button>
-        ${s.status === 'completed' && can('sales.return') ? `<button class="btn line sm" data-return="${s.id}">${t('refund')}</button>` : ''}
+        ${canRefund ? `<button class="btn line sm" data-return="${s.id}">${t('refund')}</button>` : ''}
       </td>
-    </tr>`).join('');
+    </tr>`;
+  }).join('');
   return `
   <div class="card">
     <h2>${t('sales')}</h2>
@@ -2726,7 +2748,7 @@ async function returnForm(saleId) {
     const save = document.getElementById('ret-save');
     save.disabled = true;
     try {
-      await api('POST', '/api/returns', {
+      const res = await api('POST', '/api/returns', {
         sale_id: saleId, items: lines,
         refund_method: document.getElementById('ret-method').value,
         reason: document.getElementById('ret-reason').value.trim(),
@@ -2737,7 +2759,7 @@ async function returnForm(saleId) {
       await loadData();
       await loadSales();
       render();
-      toast(t('refund'));
+      toast(`${t('refunded')} · ${res.return?.number || money(res.return?.total || 0)}`);
     } catch (e) { modalError('ret-err', e); save.disabled = false; }
   });
 }
