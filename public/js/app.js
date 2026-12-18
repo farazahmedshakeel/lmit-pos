@@ -1,5 +1,6 @@
 import { qrSvg } from './qr.js';
 import { initSmart } from './smart.js';
+import { openLabelDesigner } from './labels.js';
 
 // ---------- state ----------
 const state = {
@@ -2332,6 +2333,7 @@ function viewInventory() {
       <button class="btn line" id="import-products">${t('import_csv')}</button>
       <input type="file" id="import-file" accept=".csv,text/csv" hidden>
       <button class="btn line" id="price-list">${t('price_list')}</button>
+      <button class="btn line" id="label-designer">${state.lang === 'ar' ? 'ملصقات الباركود' : 'Barcode labels'}</button>
       <button class="btn line" id="print-inventory">${t('print_inventory')}</button>
     </div>
     ${!state.products.length ? `<div class="err" style="background:#f7f1df;color:var(--forest-800);border-color:var(--brass-300)"><div class="row"><span class="grow">${t('sample_hint')}</span><button class="btn sm brass" id="load-samples">${t('sample_catalog')}</button></div></div>` : ''}
@@ -2359,6 +2361,7 @@ function wireInventory() {
     event.target.value = '';
   });
   document.getElementById('price-list')?.addEventListener('click', showPriceList);
+  document.getElementById('label-designer')?.addEventListener('click', () => openLabelDesigner({ state, esc, openModal, closeModal, toast, money }));
   document.getElementById('print-inventory')?.addEventListener('click', showInventoryPrint);
   document.getElementById('load-samples')?.addEventListener('click', loadSampleProducts);
   $app.querySelectorAll('[data-card]').forEach((b) => b.addEventListener('click', () =>
