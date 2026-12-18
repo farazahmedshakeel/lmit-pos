@@ -1055,3 +1055,8 @@ kbd { font-family: inherit; }
 .sm-switch input:checked + span::after { transform: translateX(20px); }
 [dir="rtl"] .sm-switch input:checked + span::after { transform: translateX(-20px); }
 .sm-dash { margin-bottom: 12px; }
+
+/* Offline status pill */
+#net-pill{position:fixed;inset-inline-start:12px;bottom:12px;z-index:9999;border:0;border-radius:999px;padding:8px 14px;font:600 13px/1.2 inherit;color:#fff;box-shadow:0 2px 10px rgba(0,0,0,.25);cursor:pointer}
+#net-pill.warn{background:#b7791f}#net-pill.ok{background:#2f855a}#net-pill.bad{background:#c53030}
+@media (max-width:760px){#net-pill{bottom:76px}}

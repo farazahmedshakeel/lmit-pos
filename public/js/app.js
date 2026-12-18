@@ -1,6 +1,7 @@
 import { qrSvg } from './qr.js';
 import { initSmart } from './smart.js';
 import { openLabelDesigner } from './labels.js';
+import { initOffline, newRef, enqueue, pendingCount } from './offline.js';
 
 // ---------- state ----------
 const state = {
@@ -486,11 +487,18 @@ function applyLocalLogo(settings) {
 }
 
 async function api(method, path, body) {
-  const res = await fetch(path.replace(/^\/api/, apiRoot), {
-    method,
-    headers: { 'content-type': 'application/json', ...(state.csrf ? { 'x-csrf-token': state.csrf } : {}) },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  let res;
+  try {
+    res = await fetch(path.replace(/^\/api/, apiRoot), {
+      method,
+      headers: { 'content-type': 'application/json', ...(state.csrf ? { 'x-csrf-token': state.csrf } : {}) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    const err = new Error(state.lang === 'ar' ? 'لا يوجد اتصال بالإنترنت' : 'No internet connection');
+    err.offline = true;
+    throw err;
+  }
   let data = {};
   try { data = await res.json(); } catch { /* empty */ }
   if (!res.ok) throw new Error(data.error?.message || `HTTP ${res.status}`);
@@ -825,7 +833,7 @@ function render() {
   });
   document.getElementById('logout-btn').addEventListener('click', async () => {
     try { await api('POST', '/api/logout'); } catch { /* ignore */ }
-    state.authed = false; state.csrf = null; localStorage.removeItem(csrfKey); localStorage.removeItem(logoKey);
+    navigator.serviceWorker?.controller?.postMessage('clear-api'); state.authed = false; state.csrf = null; localStorage.removeItem(csrfKey); localStorage.removeItem(logoKey);
     location.reload();
   });
 }
@@ -1832,7 +1840,14 @@ async function submitSale(extra = {}, opts = {}) {
       const paid = toHalalas(state.cartPaid);
       if (paid > 0) body.paid = paid;
     }
-    const res = await api('POST', '/api/sales', body);
+    body.client_ref = newRef();
+    let res;
+    try {
+      res = await api('POST', '/api/sales', body);
+    } catch (e) {
+      if (!e.offline) throw e;
+      return saveSaleOffline(body, summary);
+    }
     state.lastSale = { sale: res.sale, items: res.items };
     state.cart = []; state.cartDiscount = 0; state.cartCustomer = null; state.cartPaid = '';
     state.cartPayment = 'cash'; state.cartNote = ''; state.posSel = []; state.posActive = -1;
@@ -1847,6 +1862,27 @@ async function submitSale(extra = {}, opts = {}) {
   } finally {
     state.checkoutBusy = false;
   }
+}
+function saveSaleOffline(body, summary) {
+  const lines = state.cart.map((l) => `${state.lang === 'ar' ? l.name_ar : l.name_en} x${l.qty}`);
+  enqueue({ at: Date.now(), body: { ...body, note: [body.note, `offline ${new Date().toTimeString().slice(0, 5)}`].filter(Boolean).join(' | ') }, total: summary.total, lines });
+  // Keep the on-screen stock honest until the sale reaches the store.
+  for (const l of state.cart) {
+    const prod = state.products.find((x) => x.id === l.id);
+    if (prod && typeof prod.stock === 'number') prod.stock -= l.qty;
+  }
+  const paid = Number(body.paid) || 0;
+  const change = body.payment === 'cash' && paid > summary.total ? paid - summary.total : 0;
+  state.cart = []; state.cartDiscount = 0; state.cartCustomer = null; state.cartPaid = '';
+  state.cartPayment = 'cash'; state.cartNote = ''; state.posSel = []; state.posActive = -1;
+  render();
+  offline?.paint();
+  const ar = state.lang === 'ar';
+  openModal(`<h2>${ar ? 'تم حفظ البيع بدون إنترنت' : 'Sale saved offline'}</h2>
+    <p>${ar ? 'الإجمالي' : 'Total'}: <b>${sar(summary.total)}</b>${change ? `<br>${ar ? 'الباقي للعميل' : 'Change due'}: <b>${sar(change)}</b>` : ''}</p>
+    <p class="muted">${ar ? 'سيصدر النظام الفاتورة الرسمية مع رمز الزكاة والضريبة تلقائياً عند عودة الإنترنت. سلم العميل إيصالاً مؤقتاً فقط.' : 'The official invoice with its ZATCA QR code is issued automatically once the connection returns. Give the customer a provisional receipt only.'}</p>
+    <button class="btn" id="off-ok">${ar ? 'تم' : 'Done'}</button>`);
+  document.getElementById('off-ok').addEventListener('click', closeModal);
 }
 function checkout(opts = {}) {
   if (state.checkoutBusy) return;
@@ -3262,7 +3298,7 @@ function wireSettings() {
         email: document.getElementById('pw-email').value.trim(),
       });
       alert(t('saved'));
-      state.authed = false; state.csrf = null; localStorage.removeItem(csrfKey); localStorage.removeItem(logoKey);
+      navigator.serviceWorker?.controller?.postMessage('clear-api'); state.authed = false; state.csrf = null; localStorage.removeItem(csrfKey); localStorage.removeItem(logoKey);
       location.reload();
     } catch (e) {
       const err = document.getElementById('pw-err');
@@ -4653,5 +4689,6 @@ render = function () {
   else if (state.view === 'branches') wireBranches();
   else if (state.view === 'settings') wireSettings();
 };
-boot();
+let offline = null;
+boot().then(() => { offline = initOffline({ state, api, toast, render: () => render(), loadData, openModal, closeModal, sar, esc }); offline.flush(); });
 
