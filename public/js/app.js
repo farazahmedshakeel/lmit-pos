@@ -299,7 +299,7 @@ Object.assign(T.ar, {
   wholesale: 'سعر الجملة', description: 'الوصف',
   pos_draft: 'مسودة طلب', pos_new_invoice: 'فاتورة جديدة', pos_auto_number: 'تُحدد عند الحفظ', pos_invoice_type: 'نوع الفاتورة',
   pos_simplified_invoice: 'فاتورة ضريبية مبسطة', pos_items: 'الأصناف', pos_payable: 'الإجمالي المستحق',
-  pos_hide_menu: 'إخفاء القائمة', pos_show_menu: 'إظهار القائمة', pos_scan: 'امسح الباركود ثم Enter', pos_product_search: 'ابحث عن منتج...',
+  pos_hide_menu: 'إخفاء القائمة', pos_show_menu: 'إظهار القائمة', pos_scan: 'امسح الباركود', pos_product_search: 'ابحث عن منتج...',
   pos_grid: 'شبكة', pos_list: 'قائمة', pos_filters: 'بحث متقدم', pos_quick_add: 'إضافة سريعة',
   pos_stock_filter: 'المخزون', pos_all_stock: 'كل المخزون', pos_in_stock: 'متوفر', pos_low_stock: 'قليل',
   pos_out_stock: 'نفد', pos_sort_by: 'الترتيب', pos_sort_name: 'الاسم', pos_sort_price: 'السعر', pos_sort_stock: 'المخزون',
