@@ -178,7 +178,7 @@ const T = {
     from: 'From', to: 'To', apply: 'Apply', show: 'View',
     number: 'Invoice', time: 'Time', status: 'Status', view_r: 'View',
     completed: 'Completed', voided: 'Voided', void: 'Void invoice', confirm_void: 'Void this invoice? Stock will be restored.',
-    refunded: 'Refunded', partial_refund: 'Partially refunded', name_required_hint: 'Enter the name in Arabic or English.',
+    refunded: 'Refunded', partial_refund: 'Partially Refunded', name_required_hint: 'Enter the name in Arabic or English.',
     sales_count: 'Invoices', gross_t: 'Gross', vat_t: 'VAT', net_t: 'Net',
     avg_t: 'Average ticket', by_payment: 'By payment', top_products: 'Top products',
     low_stock_alerts: 'Low stock alerts', no_alerts: 'No alerts.', start_selling: 'Start selling',
@@ -337,7 +337,7 @@ Object.assign(T.en, {
   customers: 'Customers', suppliers: 'Suppliers', purchases: 'Purchases', expenses: 'Expenses',
   cash_register: 'Cash register', employees: 'Employees', branches: 'Branches', more: 'More', reports: 'Reports',
   today_sales: "Today's sales", transactions: 'Transactions', returns_t: 'Returns', net_sales: 'Net sales', gross_sales: 'Gross sales', net_after_returns: 'Net after returns',
-  net_profit: 'Net profit', refunded_t: 'refunded', refund_account: 'on account',
+  net_profit: 'Net profit', refunded_t: 'Refunded', refund_account: 'on account',
   expenses_t: 'Expenses', gross_profit: 'Gross profit', cash_t: 'Cash', card_t: 'Cards',
   outstanding: 'Customer balances', low_stock_items: 'Low stock', expiring: 'Expiring soon', recent: 'Recent sales',
   register_status: 'Register status', open_register: 'Open register', close_register: 'Close register',
@@ -358,7 +358,7 @@ Object.assign(T.en, {
   refund_hint: 'Choose the items and quantities being returned. Stock is restored automatically.',
   refund_qty: 'Refund qty', refund_total: 'Refund total',
   closing_report: 'Closing report', sales_total: 'Total sales', cash_sales: 'Cash sales',
-  card_sales: 'Card sales', cash_refunds: 'Cash refunds', expected_cash: 'Expected cash',
+  card_sales: 'Card sales', cash_refunds: 'Cash Refunds', expected_cash: 'Expected cash',
   counted_cash: 'Counted cash', cash_diff: 'Cash difference', receipt_designer: 'Receipt designer',
   design_hint: 'Adjust the receipt, watch the live preview, then save.', preview: 'Preview', save_design: 'Save design',
   reset_design: 'Restore default', test_print: 'Test print', sample_note: 'Sample data for preview',
@@ -3450,14 +3450,31 @@ function refundBreakdown(totals) {
   if (totals.refundsAccount) parts.push(`${t('refund_account')} ${money(totals.refundsAccount)}`);
   return parts.join(', ');
 }
+// Dashboard tiles open the detailed page behind them (tap targets for phones).
+const GO_FEATURE = { dashboard: 'dashboard', reports: 'dashboard', sales: 'sales', customers: 'sales', expenses: 'sales', cash: 'sales', inventory: 'inventory' };
+function canOpenView(view) { return !state.features || state.features.includes(GO_FEATURE[view]); }
+function goAttr(view, extra = '') {
+  return canOpenView(view) ? ` data-go="${view}" ${extra} role="link" tabindex="0"` : '';
+}
+function goTo(el) {
+  const view = el.dataset.go;
+  if (!canOpenView(view)) return;
+  if (el.dataset.report) { state.reportKind = el.dataset.report; state.reportRows = null; state.reportRange = { ...state.range }; }
+  if (el.dataset.day && view === 'sales') { state.range = { from: el.dataset.day, to: el.dataset.day }; state.salesLoaded = false; }
+  state.view = view;
+  render();
+}
 function viewDashboard() {
   const d = state.dashboard;
   if (!d) return `<div class="card muted">${t('loading') || '...'}</div>`;
   const T2 = d.totals;
-  const kpi = (label, value, sub = '') => `<div class="stat"><div class="k">${esc(label)}</div><div class="v">${value}</div>${sub ? `<div class="k">${sub}</div>` : ''}</div>`;
+  const kpi = (label, value, sub = '', go = '') => `<div class="stat${go ? ' tap' : ''}"${go}><div class="k">${esc(label)}</div><div class="v">${value}</div>${sub ? `<div class="k">${sub}</div>` : ''}</div>`;
   const max = Math.max(1, ...d.days.map((x) => x.total));
-  const bars = d.days.map((x) => `<div class="bar-col" title="${esc(x.date)} · ${signedMoney(x.total)}">
-      <div class="bar" style="height:${Math.max(3, Math.round((x.total / max) * 100))}%"></div>
+  const weekTotal = d.days.reduce((sum, x) => sum + x.total, 0);
+  const weekAvg = d.days.length ? Math.round(weekTotal / d.days.length) : 0;
+  const bars = d.days.map((x, i) => `<div class="bar-col${i === d.days.length - 1 ? ' today' : ''}"${goAttr('sales', `data-day="${esc(x.date)}"`)} title="${esc(x.date)} · ${signedMoney(x.total)}">
+      <em>${x.total ? money(Math.abs(x.total)) : ''}</em>
+      <div class="bar" style="height:${Math.max(3, Math.round((Math.max(0, x.total) / max) * 100))}%"></div>
       <span>${esc(String(x.date || '').slice(5))}</span></div>`).join('');
   const sessionCard = d.session
     ? `<div class="stat"><div class="k">${t('register_status')}</div><div class="v" style="font-size:16px">${t('session_open')} · ${esc(d.session.register || '')}</div>
@@ -3470,18 +3487,18 @@ function viewDashboard() {
       <input type="date" id="dash-to" value="${esc(state.range.to)}">
       <button class="btn line sm" id="dash-apply">${t('apply') || t('show')}</button>`) }
     <div class="stats">
-      ${kpi(t('today_sales'), signedSar(T2.netSales ?? T2.total), `${T2.count} ${t('transactions')}`)}
-      ${kpi(t('gross_sales'), signedSar(T2.grossNet ?? T2.total))}
-      ${kpi(t('net_profit'), signedSar(T2.profit), T2.returns ? `${t('refunded_t')} ${sar(T2.returns)}` : '')}
-      ${kpi(t('returns_t'), sar(T2.returns), [T2.returnCount || 0, refundBreakdown(T2)].filter(Boolean).join(' · '))}
-      ${kpi(t('expenses_t'), sar(T2.expenses))}
-      ${kpi(t('cash_t'), signedSar(T2.cash), T2.refundsCash ? `${t('refunded_t')} ${sar(T2.refundsCash)}` : '')}
-      ${kpi(t('card_t'), signedSar(T2.card), T2.refundsCard ? `${t('refunded_t')} ${sar(T2.refundsCard)}` : '')}
-      ${kpi(t('outstanding'), sar(d.customerBalance))}
+      ${kpi(t('today_sales'), signedSar(T2.netSales ?? T2.total), `${T2.count} ${t('transactions')}`, goAttr('sales'))}
+      ${kpi(t('gross_sales'), signedSar(T2.grossNet ?? T2.total), '', goAttr('sales'))}
+      ${kpi(t('net_profit'), signedSar(T2.profit), T2.returns ? `${t('refunded_t')} ${sar(T2.returns)}` : '', goAttr('reports', 'data-report="profit"'))}
+      ${kpi(t('returns_t'), sar(T2.returns), [T2.returnCount || 0, refundBreakdown(T2)].filter(Boolean).join(' · '), goAttr('reports', 'data-report="returns"'))}
+      ${kpi(t('expenses_t'), sar(T2.expenses), '', goAttr('expenses'))}
+      ${kpi(t('cash_t'), signedSar(T2.cash), T2.refundsCash ? `${t('refunded_t')} ${sar(T2.refundsCash)}` : '', goAttr('cash'))}
+      ${kpi(t('card_t'), signedSar(T2.card), T2.refundsCard ? `${t('refunded_t')} ${sar(T2.refundsCard)}` : '', goAttr('reports', 'data-report="payments"'))}
+      ${kpi(t('outstanding'), sar(d.customerBalance), '', goAttr('customers'))}
       ${sessionCard}
     </div>
     <div class="dash-grid">
-      <section class="card">
+      <section class="card tap"${goAttr('sales')}>
         <h2>${t('recent')}</h2>
         <table class="list"><thead><tr><th>${t('number')}</th><th>${t('time')}</th><th>${t('total')}</th><th>${t('payment')}</th></tr></thead><tbody>
         ${d.recent.length ? d.recent.map((s) => `<tr><td>${esc(s.number)}</td><td>${fmtTime(s.ts)}</td><td>${sar(s.total)}</td><td>${payName(s.payment)}</td></tr>`).join('') : emptyRow(4)}
@@ -3489,15 +3506,16 @@ function viewDashboard() {
       </section>
       <section class="card">
         <h2>${t('sales')} · 7</h2>
+        <div class="week-sum"><div><span>${t('total')}</span><b>${signedSar(weekTotal)}</b></div><div><span>${state.lang === 'ar' ? 'المتوسط اليومي' : 'Daily average'}</span><b>${signedSar(weekAvg)}</b></div></div>
         <div class="bars">${bars}</div>
       </section>
-      <section class="card">
+      <section class="card tap"${goAttr('reports', 'data-report="products"')}>
         <h2>${t('top_products') || t('products')}</h2>
         <table class="list"><thead><tr><th>${t('product')}</th><th>${t('qty')}</th><th>${t('total')}</th></tr></thead><tbody>
         ${d.top.length ? d.top.map((p) => `<tr><td>${esc(p.name)}</td><td>${p.qty}</td><td>${sar(p.total)}</td></tr>`).join('') : emptyRow(3)}
         </tbody></table>
       </section>
-      <section class="card">
+      <section class="card tap"${goAttr('inventory')}>
         <h2>${t('low_stock_items')}</h2>
         <table class="list"><thead><tr><th>${t('product')}</th><th>${t('stock')}</th></tr></thead><tbody>
         ${d.lowStock.length ? d.lowStock.map((p) => `<tr><td>${esc(state.lang === 'ar' ? p.name_ar : p.name_en)}</td><td>${p.stock}</td></tr>`).join('') : emptyRow(2)}
@@ -3508,6 +3526,10 @@ function viewDashboard() {
 
 function wireDashboard() {
   const load = async () => { await loadDashboard(); render(); };
+  $app.querySelectorAll('[data-go]').forEach((el) => {
+    el.addEventListener('click', (e) => { if (e.target.closest('button, a, input')) return; e.stopPropagation(); goTo(el); });
+    el.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); goTo(el); } });
+  });
   if (!state.dashboard) { load().catch((e) => toast(e.message, true)); return; }
   document.getElementById('dash-apply')?.addEventListener('click', async () => {
     state.range.from = document.getElementById('dash-from').value || todayStr();
