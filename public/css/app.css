@@ -887,3 +887,20 @@ kbd { font-family: inherit; }
   .btn { padding: 8px 13px; }
   .toast { max-width: 92vw; }
 }
+
+/* Sales list on phones: one card per invoice instead of a squeezed table. */
+.sale-cards { display: none; }
+.sale-card { border: 1px solid var(--line); border-radius: 10px; padding: 10px 11px; display: grid; gap: 8px; margin-bottom: 8px; background: #fff; }
+.sale-card.voided { opacity: .65; }
+.sale-card-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+.sale-card-top b { font-size: 14px; }
+.sale-card-status { text-align: end; }
+.sale-card-mid { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.sale-card-mid strong { font-size: 16px; color: var(--forest-800); }
+.sale-card-mid .muted { font-size: 12px; }
+.sale-card-actions { display: flex; gap: 8px; }
+.sale-card-actions .btn { flex: 1; text-align: center; }
+@media (max-width: 720px) {
+  .sale-table-wrap { display: none; }
+  .sale-cards { display: block; }
+}

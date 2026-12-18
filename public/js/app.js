@@ -2631,7 +2631,9 @@ async function loadSales() {
   state.sales = res.sales;
 }
 function viewSales() {
-  const rows = state.sales.map((s) => {
+  const rows = [];
+  const cards = [];
+  state.sales.forEach((s) => {
     const refunded = Number(s.refunded) || 0;
     const fullyRefunded = s.status !== 'voided' && refunded > 0 && refunded >= s.total;
     const partlyRefunded = s.status !== 'voided' && refunded > 0 && refunded < s.total;
@@ -2643,17 +2645,27 @@ function viewSales() {
           ? `<span class="pill partial">${t('partial_refund')}</span>`
           : `<span class="pill">${t('completed')}</span>`;
     const canRefund = s.status === 'completed' && !fullyRefunded && can('sales.return');
-    return `
+    const refundNote = refunded > 0 ? `<div class="muted" style="font-size:11px;margin-top:2px">${money(refunded)}</div>` : '';
+    rows.push(`
     <tr class="${s.status === 'voided' ? 'voided' : ''}">
       <td>${esc(s.number)}</td><td>${fmtTime(s.ts)}</td><td>${money(s.total)}</td>
       <td>${payName(s.payment)}</td>
-      <td>${statusPill}${refunded > 0 ? `<div class="muted" style="font-size:11px;margin-top:2px">${money(refunded)}</div>` : ''}</td>
+      <td>${statusPill}${refundNote}</td>
       <td class="row" style="justify-content:flex-end">
         <button class="btn sm" data-sale="${s.id}">${t('view_r')}</button>
         ${canRefund ? `<button class="btn line sm" data-return="${s.id}">${t('refund')}</button>` : ''}
       </td>
-    </tr>`;
-  }).join('');
+    </tr>`);
+    cards.push(`
+    <div class="sale-card${s.status === 'voided' ? ' voided' : ''}">
+      <div class="sale-card-top"><b>${esc(s.number)}</b><span class="sale-card-status">${statusPill}${refundNote}</span></div>
+      <div class="sale-card-mid"><strong>${money(s.total)}</strong><span class="muted">${payName(s.payment)} · ${fmtTime(s.ts)}</span></div>
+      <div class="sale-card-actions">
+        <button class="btn sm" data-sale="${s.id}">${t('view_r')}</button>
+        ${canRefund ? `<button class="btn line sm" data-return="${s.id}">${t('refund')}</button>` : ''}
+      </div>
+    </div>`);
+  });
   return `
   <div class="card">
     <h2>${t('sales')}</h2>
@@ -2662,9 +2674,10 @@ function viewSales() {
       <label class="field grow"><span>${t('to')}</span><input type="date" id="sale-to" value="${state.range.to}"></label>
       <button class="btn" id="sale-apply" style="margin-top:18px">${t('apply')}</button>
     </div>
-    <div style="overflow:auto"><table class="list">
+    <div class="sale-table-wrap" style="overflow:auto"><table class="list">
       <thead><tr><th>${t('number')}</th><th>${t('time')}</th><th>${t('total')}</th><th>${t('payment')}</th><th>${t('status')}</th><th></th></tr></thead>
-      <tbody>${rows || `<tr><td colspan="6" class="muted">—</td></tr>`}</tbody></table></div>
+      <tbody>${rows.join('') || `<tr><td colspan="6" class="muted">—</td></tr>`}</tbody></table></div>
+    <div class="sale-cards">${cards.join('') || `<p class="muted">—</p>`}</div>
   </div>`;
 }
 async function wireSales() {
