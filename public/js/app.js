@@ -1149,7 +1149,7 @@ function viewPos() {
       </section>
     </div>
     <div class="pos-mobile-bar">
-      <div class="pmb-total"><span>${t('pos_payable')} · ${itemCount}</span><b>${sar(summary.total)}</b></div>
+      <div class="pmb-total" id="pmb-total" style="cursor:pointer"><span>${t('pos_payable')} · ${itemCount}</span><b>${sar(summary.total)}</b></div>
       <button class="btn" id="pmb-checkout" ${state.cart.length ? '' : 'disabled'}>${t('checkout')}</button>
     </div>
   </div>`;
@@ -1376,6 +1376,7 @@ function wirePos() {
     state.cartCustomer = created.id; refreshPos();
   }));
   document.getElementById('cart-hold')?.addEventListener('click', holdAndNew);
+  document.getElementById('pmb-total')?.addEventListener('click', () => document.querySelector('.pos-invoice-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
   document.getElementById('pmb-checkout')?.addEventListener('click', () => document.getElementById('checkout')?.click());
   document.getElementById('cart-hold-new')?.addEventListener('click', holdAndNew);
   document.getElementById('cart-resume')?.addEventListener('click', pendingInvoicesModal);
