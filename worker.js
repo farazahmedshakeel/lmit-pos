@@ -536,11 +536,23 @@ export class Pos extends DurableObject {
   }
   async adminBackup() {
     return {
-      version: 1,
+      version: 2,
       exported_at: new Date().toISOString(),
       products: this.all('SELECT * FROM products ORDER BY id'),
+      stock_levels: this.all('SELECT * FROM stock_levels ORDER BY product_id, branch_id'),
+      stock_moves: this.all('SELECT * FROM stock_moves ORDER BY id'),
+      customers: this.all('SELECT * FROM customers ORDER BY id'),
+      suppliers: this.all('SELECT * FROM suppliers ORDER BY id'),
+      purchases: this.all('SELECT * FROM purchases ORDER BY id'),
+      purchase_items: this.all('SELECT * FROM purchase_items ORDER BY purchase_id, id'),
+      purchase_payments: this.all('SELECT * FROM purchase_payments ORDER BY purchase_id, id'),
+      expenses: this.all('SELECT * FROM expenses ORDER BY id'),
+      employees: this.all('SELECT id,name,role,permissions,branch_id,active FROM employees ORDER BY id'),
       sales: this.all('SELECT * FROM sales ORDER BY id'),
       sale_items: this.all('SELECT * FROM sale_items ORDER BY sale_id, rowid'),
+      payments: this.all('SELECT * FROM payments ORDER BY sale_id, id'),
+      returns: this.all('SELECT * FROM returns ORDER BY id'),
+      return_items: this.all('SELECT * FROM return_items ORDER BY return_id, id'),
       settings: {
         seller: { ...DEFAULT_SETTINGS.seller, ...this.getSetting('seller') },
         store: { ...DEFAULT_SETTINGS.store, ...this.getSetting('store') },
