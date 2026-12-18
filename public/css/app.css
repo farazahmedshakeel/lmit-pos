@@ -1005,3 +1005,11 @@ kbd { font-family: inherit; }
   .pur-line > label:not(:first-child) { flex: 1 1 calc(50% - 8px); }
   .pur-line > button { flex: 0 0 auto; }
 }
+.split-box { display: grid; gap: 8px; margin-top: 8px; }
+.split-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.split-in { display: flex; gap: 4px; }
+.split-in input { flex: 1; min-width: 0; }
+.split-rest { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; border-radius: 10px; }
+.split-rest.due { background: #f7efe0; color: #7a5a1c; }
+.split-rest.ok { background: #e3f1ea; color: #1f6b4f; }
+.split-hint { font-size: 12px; }

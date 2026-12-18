@@ -263,7 +263,7 @@ Object.assign(T.ar, {
   expected: 'الرصيد المتوقع', difference: 'الفرق', session: 'الجلسة', register: 'الصندوق', opened: 'الفتح',
   closed: 'الإغلاق', reopen: 'إعادة فتح', customer: 'العميل', walkin: 'عميل نقدي', add_customer: 'عميل جديد',
   search_customer: 'ابحث عن عميل...', balance: 'الرصيد', statement: 'الكشف', pay: 'تسديد', credit: 'آجل',
-  split: 'دفع مقسم', paid: 'المدفوع', change: 'الباقي', hold: 'تعليق', resume: 'استئناف',
+  split: 'دفع مقسم', remaining: 'المتبقي', split_rest_hint: 'المتبقي يُحسب تلقائياً على الدفع النقدي', fill_rest: 'تعبئة المتبقي', paid: 'المدفوع', change: 'الباقي', hold: 'تعليق', resume: 'استئناف',
   held_carts: 'الطلبات المعلقة', line_discount: 'خصم %', no_data: 'لا توجد بيانات.', loading: 'جارٍ التحميل...',
   reason: 'السبب', amount: 'المبلغ', method: 'الطريقة', date: 'التاريخ', name: 'الاسم',
   role: 'الدور', permissions: 'الصلاحيات', add_employee: 'موظف جديد', add_supplier: 'مورد جديد',
@@ -345,7 +345,7 @@ Object.assign(T.en, {
   expected: 'Expected cash', difference: 'Difference', session: 'Session', register: 'Register', opened: 'Opened',
   closed: 'Closed', reopen: 'Reopen', customer: 'Customer', walkin: 'Walk-in customer', add_customer: 'New customer',
   search_customer: 'Search customers...', balance: 'Balance', statement: 'Statement', pay: 'Take payment', credit: 'On account',
-  split: 'Split payment', paid: 'Paid', change: 'Change', hold: 'Hold', resume: 'Resume',
+  split: 'Split payment', remaining: 'Remaining', split_rest_hint: 'Any remainder is charged to cash automatically', fill_rest: 'Fill remainder', paid: 'Paid', change: 'Change', hold: 'Hold', resume: 'Resume',
   held_carts: 'Held transactions', line_discount: 'Discount %', no_data: 'No data yet.', loading: 'Loading...',
   reason: 'Reason', amount: 'Amount', method: 'Method', date: 'Date', name: 'Name',
   role: 'Role', permissions: 'Permissions', add_employee: 'New employee', add_supplier: 'New supplier',
@@ -1122,6 +1122,7 @@ function viewPos() {
           </div>
           <div class="pos-sum-bottom">
             <div class="pos-sum-total"><span>${t('total')}</span><b>${sar(summary.total)}</b></div>
+            ${payment === 'split' ? splitBlock(summary.total) : ''}
             ${payment === 'cash' ? `<div class="pos-paid-row"><label class="field grow"><span>${t('paid')}</span><input type="number" min="0" step="0.5" id="cart-paid" value="${esc(state.cartPaid || '')}" placeholder="${money(summary.total)}"></label>
               <div class="pos-change"><span>${t('change')}</span><b>${sar(change)}</b></div></div>` : ''}
           </div>
@@ -1361,10 +1362,12 @@ function wirePos() {
   if (note) note.addEventListener('input', () => { state.cartNote = note.value; });
   const paidBox = document.getElementById('cart-paid');
   if (paidBox) paidBox.addEventListener('change', () => { state.cartPaid = paidBox.value; refreshPos(); });
+  bindSplit();
   const paySelect = document.getElementById('cart-payment');
   if (paySelect) paySelect.addEventListener('change', () => {
     state.cartPayment = paySelect.value;
     if (state.cartPayment !== 'cash') state.cartPaid = '';
+    if (state.cartPayment !== 'split') state.cartSplit = {};
     refreshPos();
   });
   document.getElementById('cart-customer')?.addEventListener('change', (e) => {
@@ -1394,7 +1397,7 @@ function wirePos() {
   });
   document.getElementById('clear-cart')?.addEventListener('click', () => {
     if (state.cart.length && !confirm(t('pos_clear_confirm'))) return;
-    state.cart = []; state.cartDiscount = 0; state.cartCustomer = null; state.cartPaid = '';
+    state.cart = []; state.cartDiscount = 0; state.cartCustomer = null; state.cartPaid = ''; state.cartSplit = {};
     state.cartNote = ''; state.cartPayment = 'cash'; state.posSel = []; state.posActive = -1; refreshPos();
   });
   document.getElementById('checkout')?.addEventListener('click', checkout);
@@ -1843,38 +1846,67 @@ async function submitSale(extra = {}, opts = {}) {
 function checkout(opts = {}) {
   if (state.checkoutBusy) return;
   if (!state.cart.length) { toast(t('pos_empty'), true); return; }
-  if ((state.cartPayment || 'cash') === 'split') return splitPaymentForm(opts);
+  if ((state.cartPayment || 'cash') === 'split') {
+    const summary = cartSummary(state.cart, state.cartDiscount || 0, state.settings.store?.vat_enabled !== false);
+    const payments = splitPayments(summary.total);
+    if (!payments.length || payments.reduce((a, p2) => a + p2.amount, 0) < summary.total) { toast(t('short_payment'), true); return; }
+    return submitSale({ payment: 'split', payments }, opts);
+  }
   return submitSale({}, opts);
 }
 
-function splitPaymentForm(opts = {}) {
-  const summary = cartSummary(state.cart, state.cartDiscount || 0, state.settings.store?.vat_enabled !== false);
-  const total = summary.total;
-  openModal(`
-    <h2>${t('split')}</h2>
-    <div class="err" id="split-err" hidden></div>
-    <div class="stat" style="margin-bottom:10px"><div class="k">${t('total')}</div><div class="v">${sar(Math.max(0, total))}</div></div>
-    ${['cash', 'card', 'mada', 'transfer'].map((m) => `<label class="field"><span>${payName(m)}</span>
-      <input class="split-amt" data-method="${m}" type="number" min="0" step="0.5" placeholder="0"></label>`).join('')}
-    <div class="stat"><div class="k">${t('paid')}</div><div class="v" id="split-sum">0.00</div></div>
-    <div class="row" style="margin-top:14px">
-      <button class="btn grow" id="split-save">${t('checkout')}</button>
-      <button class="btn line" id="split-cancel">${t('cancel')}</button>
-    </div>`);
-  const sum = () => [...document.querySelectorAll('.split-amt')].reduce((s2, i) => s2 + toHalalas(i.value), 0);
-  document.querySelectorAll('.split-amt').forEach((i) => i.addEventListener('input', () => {
-    document.getElementById('split-sum').textContent = money(sum());
+const SPLIT_METHODS = ['cash', 'card', 'mada', 'transfer'];
+function splitPayments(total) {
+  const vals = state.cartSplit || {};
+  const list = SPLIT_METHODS.map((m) => ({ method: m, amount: toHalalas(vals[m] || '') })).filter((p2) => p2.amount > 0);
+  const sum = list.reduce((a, p2) => a + p2.amount, 0);
+  if (sum < total && !toHalalas(vals.cash || '')) {
+    list.unshift({ method: 'cash', amount: total - sum });
+  }
+  return list;
+}
+function splitState(total) {
+  const vals = state.cartSplit || {};
+  const entered = SPLIT_METHODS.reduce((a, m) => a + toHalalas(vals[m] || ''), 0);
+  const rest = Math.max(0, total - entered);
+  return { entered, rest, over: Math.max(0, entered - total) };
+}
+function splitBlock(total) {
+  const vals = state.cartSplit || {};
+  const st = splitState(total);
+  return `<div class="split-box">
+    <div class="split-grid">${SPLIT_METHODS.map((m) => `<label class="field"><span>${payName(m)}</span>
+      <div class="split-in"><input class="split-amt" data-method="${m}" type="number" min="0" step="0.5" inputmode="decimal" value="${esc(vals[m] || '')}" placeholder="${money(st.rest)}">
+      <button type="button" class="btn line sm split-fill" data-method="${m}" title="${t('fill_rest')}">=</button></div></label>`).join('')}</div>
+    <div class="split-rest ${st.rest ? 'due' : 'ok'}"><span id="split-rest-label">${t(st.over ? 'change' : 'remaining')}</span><b id="split-rest-val">${sar(st.over || st.rest)}</b></div>
+    <div class="muted split-hint">${t('split_rest_hint')}</div>
+  </div>`;
+}
+function bindSplit() {
+  const inputs = [...document.querySelectorAll('.split-amt')];
+  if (!inputs.length) return;
+  const total = cartSummary(state.cart, state.cartDiscount || 0, state.settings.store?.vat_enabled !== false).total;
+  const refresh = () => {
+    const st = splitState(total);
+    inputs.forEach((i) => { i.placeholder = money(st.rest); });
+    const box = document.querySelector('.split-rest');
+    if (box) box.className = `split-rest ${st.rest ? 'due' : 'ok'}`;
+    document.getElementById('split-rest-label').textContent = t(st.over ? 'change' : 'remaining');
+    document.getElementById('split-rest-val').innerHTML = sar(st.over || st.rest);
+  };
+  inputs.forEach((i) => i.addEventListener('input', () => {
+    state.cartSplit = { ...(state.cartSplit || {}), [i.dataset.method]: i.value };
+    refresh();
   }));
-  document.getElementById('split-cancel').addEventListener('click', closeModal);
-  document.getElementById('split-save').addEventListener('click', async () => {
-    const payments = [...document.querySelectorAll('.split-amt')]
-      .map((i) => ({ method: i.dataset.method, amount: toHalalas(i.value) }))
-      .filter((p2) => p2.amount > 0);
-    if (!payments.length) return modalError('split-err', new Error(t('short_payment')));
-    if (sum() < Math.max(0, total)) return modalError('split-err', new Error(t('short_payment')));
-    closeModal();
-    await submitSale({ payment: 'split', payments }, opts);
-  });
+  document.querySelectorAll('.split-fill').forEach((b) => b.addEventListener('click', () => {
+    const m = b.dataset.method;
+    const others = SPLIT_METHODS.filter((x) => x !== m).reduce((a, x) => a + toHalalas((state.cartSplit || {})[x] || ''), 0);
+    const amt = Math.max(0, total - others);
+    state.cartSplit = { ...(state.cartSplit || {}), [m]: amt ? (amt / 100).toFixed(2) : '' };
+    const input = inputs.find((i) => i.dataset.method === m);
+    input.value = state.cartSplit[m];
+    refresh();
+  }));
 }
 
 function customerForm(done) {
