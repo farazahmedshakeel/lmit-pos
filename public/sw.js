@@ -6,7 +6,7 @@ const API_READS = /\/api\/(s\/[a-z0-9-]+\/)?(state|products|settings|customers|s
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(SHELL).then((c) => Promise.all(
-    ['/', '/index.html', '/css/app.css', '/js/app.js', '/js/smart.js', '/js/labels.js', '/js/code128.js', '/js/qr.js', '/js/offline.js', '/site.webmanifest']
+    ['/', '/index.html', '/css/app.css', '/js/app.js', '/js/smart.js', '/js/labels.js', '/js/code128.js', '/js/qr.js', '/js/offline.js', '/js/paper.js', '/site.webmanifest']
       .map((u) => c.add(u).catch(() => {})))).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', (e) => {

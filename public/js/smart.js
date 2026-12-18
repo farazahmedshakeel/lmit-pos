@@ -1,3 +1,4 @@
+import { pickPaper, withPaper } from './paper.js';
 // Smart Center and Business Automation Center. Self-contained UI; the app passes in its helpers.
 const TABS = ['overview', 'stock', 'monitor', 'reconcile', 'ask'];
 const AUTOMATIONS = [
@@ -185,12 +186,15 @@ export function initSmart(ctx) {
       </section>`;
   }
 
-  function printHtml(title, body) {
+  async function printHtml(title, body) {
+    const paper = await pickPaper(state.lang);
+    if (!paper) return;
     const w = window.open('', '_blank');
     if (!w) { toast(L('اسمح بالنوافذ المنبثقة للطباعة', 'Allow pop-ups to print'), true); return; }
-    w.document.write(`<!doctype html><html dir="${ar() ? 'rtl' : 'ltr'}" lang="${state.lang}"><head><meta charset="utf-8"><title>${esc(title)}</title>
+    const html = `<!doctype html><html dir="${ar() ? 'rtl' : 'ltr'}" lang="${state.lang}"><head><meta charset="utf-8"><title>${esc(title)}</title>
       <style>body{font-family:system-ui,sans-serif;padding:24px;color:#111}table{width:100%;border-collapse:collapse;margin:8px 0 16px}th,td{border-bottom:1px solid #ccc;padding:6px;text-align:start}
-      .tot td{font-weight:700;border-top:2px solid #111}</style></head><body><h1>${esc(title)}</h1>${body}</body></html>`);
+      .tot td{font-weight:700;border-top:2px solid #111}</style></head><body><h1>${esc(title)}</h1>${body}</body></html>`;
+    w.document.write(withPaper(html, paper, false));
     w.document.close(); w.focus(); setTimeout(() => w.print(), 250);
   }
   function dailyReport(d) {
