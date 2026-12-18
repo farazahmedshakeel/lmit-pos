@@ -971,3 +971,24 @@ kbd { font-family: inherit; }
 .bar-col.today span { color: var(--forest-700); font-weight: 600; }
 .bar-col:hover .bar { opacity: 1; }
 @media (max-width: 520px) { .bars { gap: 4px; } .bar-col em { font-size: 9px; } .week-sum b { font-size: 16px; } }
+
+/* Phone sell screen: scan, find a product, then review the bill; checkout stays one tap away */
+.pos-mobile-bar { display: none; }
+@media (max-width: 760px) {
+  .pos-workspace .pos-catalog-panel { order: 1; }
+  .pos-workspace .pos-invoice-panel { order: 2; }
+  .pos-catalog-scroll { max-height: 46vh; }
+  .pos-quick-box, .pos-meta-strip span:nth-child(2), .pos-payable { display: none !important; }
+  .pos-top { padding: 8px; gap: 6px; }
+  .pos-scan-wrap { gap: 6px; }
+  .pos-scan-box > span, .pos-search-box > span { display: none; }
+  .pos-screen { padding-bottom: 76px; }
+  .pos-mobile-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; position: fixed; inset-inline: 0; bottom: 0; z-index: 30;
+    padding: 10px 14px calc(10px + env(safe-area-inset-bottom)); background: #2b5b5a; color: #fff; box-shadow: 0 -4px 16px #10282c33; }
+  .pmb-total { display: grid; min-width: 0; }
+  .pmb-total span { font-size: 11.5px; color: #ffffffcc; }
+  .pmb-total b { font-family: 'Jost', sans-serif; font-size: 21px; color: #efe3c6; white-space: nowrap; }
+  .pos-mobile-bar .btn { min-height: 46px; padding: 0 22px; font-size: 16px; background: #efe3c6; color: #10282c; font-weight: 700; }
+  .pos-mobile-bar .btn:disabled { opacity: .5; }
+  .toast { bottom: 90px; }
+}
