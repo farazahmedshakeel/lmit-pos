@@ -3,6 +3,7 @@
 // With an onboarded EGS unit (Settings > ZATCA) every checkout produces a
 // signed UBL 2.1 document, a 9-tag QR, and is reported to Fatoora.
 import { DurableObject } from 'cloudflare:workers';
+import { buildInsights, askAssistant, mergeAutomation } from './lib/insights.js';
 import { vatOf, money, tlvQr, invoiceNumber, canonicalInvoice, invoiceHash, uuid, riyadhIso } from './lib/pos-core.js';
 import { generateKey } from './lib/zatca/ec.js';
 import { buildCsr, parseCertificate, certBytesFromToken } from './lib/zatca/csr.js';
@@ -128,6 +129,10 @@ CREATE TABLE IF NOT EXISTS change_requests(
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, kind TEXT NOT NULL, target_id INTEGER,
   label TEXT NOT NULL DEFAULT '', requested_by TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending',
   decided_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS settlements(
+  day TEXT NOT NULL, method TEXT NOT NULL DEFAULT 'card', amount INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY(day, method)
 );
 CREATE TABLE IF NOT EXISTS held_carts(
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, employee TEXT NOT NULL DEFAULT '',
@@ -1496,6 +1501,41 @@ export class Pos extends DurableObject {
     if (path === '/api/dashboard' && method === 'GET') {
       const user = await this.requireUser(request, 'reports.view');
       return json(this.dashboard(user, url));
+    }
+
+    if (path === '/api/insights' && method === 'GET') {
+      await this.requireUser(request, 'reports.view');
+      return json(buildInsights({ all: (q, ...a) => this.all(q, ...a), one: (q, ...a) => this.one(q, ...a) }, this.getSetting('automation') || {}));
+    }
+    if (path === '/api/automation') {
+      if (method === 'GET') {
+        await this.requireUser(request, 'reports.view');
+        return json({ automation: mergeAutomation(this.getSetting('automation') || {}) });
+      }
+      if (method === 'PUT') {
+        const user = await this.requireUser(request, 'settings.manage');
+        const body = await this.readBody(request);
+        const merged = mergeAutomation({ ...(this.getSetting('automation') || {}), ...(body.automation || {}) });
+        this.setSetting('automation', merged);
+        this.audit(user, 'settings.automation', 'settings', 'automation', '');
+        return json({ automation: merged });
+      }
+    }
+    if (path === '/api/assistant' && method === 'POST') {
+      await this.requireUser(request, 'reports.view');
+      const body = await this.readBody(request);
+      const q = this.vStr(body.question ?? '', 'question', { max: 200, req: true });
+      return json(askAssistant({ all: (qq, ...a) => this.all(qq, ...a), one: (qq, ...a) => this.one(qq, ...a) }, q, body.lang === 'en' ? 'en' : 'ar'));
+    }
+    if (path === '/api/settlements' && method === 'PUT') {
+      const user = await this.requireUser(request, 'register.close');
+      const body = await this.readBody(request);
+      const day = String(body.day || '');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw { status: 400, code: 'invalid', message: 'Choose a valid day.' };
+      const amount = this.vInt(body.amount, 'amount', { min: 0, max: 1_000_000_000 });
+      this.sql.exec("INSERT INTO settlements(day,method,amount) VALUES(?, 'card', ?) ON CONFLICT(day,method) DO UPDATE SET amount=excluded.amount", day, amount);
+      this.audit(user, 'settlement.record', 'settlement', day, String(amount));
+      return json({ ok: true });
     }
 
     // ---------- customers ----------
