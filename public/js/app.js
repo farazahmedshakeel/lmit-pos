@@ -83,8 +83,14 @@ const T = {
     show_hijri: 'إظهار التاريخ الهجري', show_vat_lines: 'تفصيل الضريبة لكل صنف',
     auto_print: 'طباعة الإيصال تلقائياً بعد البيع',
     preview: 'معاينة', password: 'كلمة المرور', current_pass: 'كلمة المرور الحالية', new_pass: 'كلمة المرور الجديدة',
-    change_pass: 'تغيير كلمة المرور', setup_title: 'إنشاء كلمة المرور', setup_sub: 'أول استخدام. أنشئ كلمة مرور للموظف المسؤول.',
-    login_title: 'تسجيل الدخول', login_sub: 'أدخل كلمة المرور للمتابعة.',
+    change_pass: 'تغيير كلمة المرور', setup_title: 'إنشاء الحساب', setup_sub: 'أول استخدام. أنشئ بيانات دخول المسؤول.',
+    login_title: 'تسجيل الدخول', login_sub: 'سجّل الدخول للمتابعة.',
+    login_ident: 'البريد الإلكتروني أو اسم الموظف', password_or_pin: 'كلمة المرور أو رمز الدخول',
+    login_hint: 'الموظفون: الاسم ورمز الدخول. المسؤول: البريد وكلمة المرور، أو كلمة المرور فقط إن لم يُضف بريد.',
+    email_optional: 'البريد الإلكتروني (اختياري)', signin_email: 'البريد الإلكتروني للدخول', signin_card: 'الدخول وكلمة المرور',
+    email_hint: 'يُستخدم مع كلمة المرور للدخول. اتركه فارغاً للدخول بكلمة المرور فقط.',
+    sub_number: 'رقم الاشتراك', sub_expires: 'ساري حتى', sub_plan: 'الخطة',
+    sub_active: 'ساري', sub_ended: 'منتهي', sub_days_left: 'باقٍ {n} يوماً', sub_day_left: 'باقٍ يوم واحد',
     contact_title: 'المبيعات والدعم', contact_note: 'لشراء أنظمة ERP أو لطلب الدعم داخل التطبيق.',
     simplified: 'فاتورة ضريبية مبسطة', simplified_en: 'Simplified Tax Invoice',
     print: 'طباعة', close: 'إغلاق', back: 'عودة',
@@ -183,8 +189,14 @@ const T = {
     show_hijri: 'Show Hijri date', show_vat_lines: 'Per item VAT detail',
     auto_print: 'Print receipt automatically after checkout',
     preview: 'Preview', password: 'Password', current_pass: 'Current password', new_pass: 'New password',
-    change_pass: 'Change password', setup_title: 'Create a password', setup_sub: 'First use. Create the manager password.',
-    login_title: 'Sign in', login_sub: 'Enter the password to continue.',
+    change_pass: 'Change password', setup_title: 'Create your account', setup_sub: 'First use. Create the manager sign-in.',
+    login_title: 'Sign in', login_sub: 'Sign in to continue.',
+    login_ident: 'Email or employee name', password_or_pin: 'Password or PIN',
+    login_hint: 'Employees: your name and PIN. Manager: your email and password, or just the password if no email is set.',
+    email_optional: 'Email (optional)', signin_email: 'Email for sign-in', signin_card: 'Sign-in & password',
+    email_hint: 'Used with your password to sign in. Leave empty to sign in with the password only.',
+    sub_number: 'Subscription number', sub_expires: 'Active until', sub_plan: 'Plan',
+    sub_active: 'Active', sub_ended: 'Expired', sub_days_left: '{n} days left', sub_day_left: '1 day left',
     contact_title: 'Sales and support', contact_note: 'For ERP purchases or help in the app.',
     simplified: 'فاتورة ضريبية مبسطة', simplified_en: 'Simplified Tax Invoice',
     print: 'Print', close: 'Close', back: 'Back',
@@ -487,6 +499,7 @@ async function boot() {
     state.needsOnboarding = !!s.needsOnboarding;
     state.authed = s.authed;
     state.features = Array.isArray(s.features) ? s.features : null;
+    state.subscription = s.subscription || null;
     state.user = s.user || null;
     state.branches = Array.isArray(s.branches) ? s.branches : [];
     state.branchId = state.user?.branchId || state.branches[0]?.id || 0;
@@ -505,6 +518,7 @@ async function loadData() {
   if (sup.suppliers) state.suppliers = sup.suppliers;
   if (p.branch?.id) state.branchId = p.branch.id;
   state.settings = applyLocalLogo(s.settings);
+  if (s.account) state.account = s.account;
   if (Array.isArray(s.branches) && s.branches.length) state.branches = s.branches;
   const session = localStorage.getItem(csrfKey);
   if (session) state.csrf = session;
@@ -569,6 +583,7 @@ async function renderOnboarding() {
   try {
     const res = await api('GET', '/api/settings');
     state.settings = applyLocalLogo(res.settings);
+    if (res.account) state.account = res.account;
     seller = state.settings.seller || {};
     store = state.settings.store || {};
   } catch { /* fall back to what we already have */ }
@@ -817,43 +832,37 @@ function renderView() {
 // ---------- auth ----------
 function renderAuth() {
   const setup = state.needsSetup;
-  const mode = setup ? 'owner' : (state.authMode || 'owner');
   $app.innerHTML = `
     <div class="login-wrap"><div class="login-box">
       <img class="login-logo" src="/brand/social/sns-pos-primary-horizontal-trim.png" alt="SnS POS" width="938" height="585">
       <h1>${setup ? t('setup_title') : t('login_title')}</h1>
       <p class="muted">${setup ? t('setup_sub') : t('login_sub')}</p>
-      ${setup ? '' : `<div class="row auth-tabs" style="margin-bottom:10px">
-        <button class="btn line sm grow" data-auth="owner" aria-current="${mode === 'owner'}">${t('role_owner')}</button>
-        <button class="btn line sm grow" data-auth="employee" aria-current="${mode === 'employee'}">${t('employees')}</button>
-      </div>`}
       <div class="err" id="auth-err" hidden></div>
       <form id="auth-form">
-        ${mode === 'employee' ? `<input type="text" id="auth-name" autocomplete="username" placeholder="${t('name')}" required>` : ''}
-        <input type="password" id="auth-pass" autocomplete="${mode === 'employee' ? 'off' : 'current-password'}"
-          inputmode="${mode === 'employee' ? 'numeric' : 'text'}" placeholder="${mode === 'employee' ? t('pin') : t('password')}" required>
+        <input type="text" id="auth-ident" autocomplete="username" dir="ltr"
+          placeholder="${setup ? t('email_optional') : t('login_ident')}">
+        <input type="password" id="auth-pass" autocomplete="${setup ? 'new-password' : 'current-password'}"
+          placeholder="${setup ? t('password') : t('password_or_pin')}" required>
         <button class="btn brass" style="width:100%">${setup ? t('setup_title') : t('login_title')}</button>
       </form>
+      <p class="muted auth-hint">${setup ? t('email_hint') : t('login_hint')}</p>
       ${contactCard()}
     </div></div>`;
-  document.querySelectorAll('[data-auth]').forEach((b) => b.addEventListener('click', () => {
-    state.authMode = b.dataset.auth; renderAuth();
-  }));
   document.getElementById('auth-form').addEventListener('submit', async (event) => {
     event.preventDefault();
-    const password = document.getElementById('auth-pass').value;
+    const ident = document.getElementById('auth-ident').value.trim();
+    const secret = document.getElementById('auth-pass').value;
     const err = document.getElementById('auth-err');
     try {
-      if (setup) await api('POST', '/api/setup', { password });
-      const body = mode === 'employee'
-        ? { employee: document.getElementById('auth-name').value.trim(), pin: password }
-        : { password };
+      if (setup) await api('POST', '/api/setup', { password: secret, email: ident });
+      const body = ident ? { identifier: ident, secret } : { password: secret };
       const res = await api('POST', '/api/login', body);
       state.csrf = res.csrf;
       localStorage.setItem(csrfKey, res.csrf);
       state.authed = true;
       const session = await api('GET', '/api/state');
       state.needsOnboarding = !!session.needsOnboarding;
+      state.subscription = session.subscription || state.subscription;
       state.user = session.user || state.user;
       if (state.needsOnboarding) { await renderOnboarding(); return; }
       await loadData();
@@ -2863,6 +2872,36 @@ function wireReports() {
 }
 
 // ---------- settings ----------
+function subDateTime(ts) {
+  if (!ts) return '—';
+  const d = new Date(ts);
+  const fmt = new Intl.DateTimeFormat(state.lang === 'ar' ? 'ar-SA' : 'en-GB', {
+    day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true,
+    timeZone: 'Asia/Riyadh',
+  });
+  return fmt.format(d);
+}
+function subscriptionCard() {
+  const sub = state.subscription;
+  if (!sub || (!sub.number && !sub.endsAt)) return '';
+  const days = sub.endsAt ? Math.ceil((sub.endsAt - Date.now()) / 86400000) : null;
+  const left = days === null ? '' : days > 1
+    ? t('sub_days_left').replace('{n}', days)
+    : (days === 1 ? t('sub_day_left') : t('sub_ended'));
+  return `<div class="card sub-card">
+    <div class="sub-main">
+      <span class="sub-label">${t('sub_number')}</span>
+      <strong class="sub-number" dir="ltr">${esc(sub.number || '—')}</strong>
+    </div>
+    <div class="sub-main">
+      <span class="sub-label">${t('sub_expires')}</span>
+      <strong class="sub-expiry">${esc(subDateTime(sub.endsAt))}</strong>
+      <small class="muted">${esc(left)}</small>
+    </div>
+    ${sub.plan ? `<div class="sub-main"><span class="sub-label">${t('sub_plan')}</span><strong>${esc(sub.plan)}</strong></div>` : ''}
+    <span class="pill ${sub.expired ? 'no' : ''}">${sub.expired ? t('sub_ended') : t('sub_active')}</span>
+  </div>`;
+}
 function viewSettings() {
   const s = state.settings;
   const seller = s.seller || {};
@@ -2887,6 +2926,7 @@ function viewSettings() {
         <a href="#settings-system">${t('settings_group_system')}</a>
       </nav>
     </header>
+    ${subscriptionCard()}
 
     <section class="settings-block" id="settings-business">
       ${sectionHead('01', t('settings_group_business'), t('settings_group_business_hint'))}
@@ -2973,10 +3013,12 @@ function viewSettings() {
           <p class="muted" style="font-size:12px;margin-top:8px">${t('restore_hint')}</p>
         </div>
         <div class="card">
-          <h2>${t('change_pass')}</h2>
+          <h2>${t('signin_card')}</h2>
           <div class="err" id="pw-err" hidden></div>
-          <label class="field"><span>${t('current_pass')}</span><input type="password" id="pw-cur"></label>
-          <label class="field"><span>${t('new_pass')}</span><input type="password" id="pw-new"></label>
+          <label class="field"><span>${t('signin_email')}</span><input type="email" id="pw-email" dir="ltr" autocomplete="email" value="${esc((state.account && state.account.email) || '')}"></label>
+          <p class="muted" style="font-size:12px;margin:-4px 0 8px">${t('email_hint')}</p>
+          <label class="field"><span>${t('current_pass')}</span><input type="password" id="pw-cur" autocomplete="current-password"></label>
+          <label class="field"><span>${t('new_pass')}</span><input type="password" id="pw-new" autocomplete="new-password"></label>
           <button class="btn" id="pw-save">${t('change_pass')}</button>
         </div>
       </div>
@@ -3135,6 +3177,7 @@ function wireSettings() {
       await api('POST', '/api/password', {
         current: document.getElementById('pw-cur').value,
         next: document.getElementById('pw-new').value,
+        email: document.getElementById('pw-email').value.trim(),
       });
       alert(t('saved'));
       state.authed = false; state.csrf = null; localStorage.removeItem(csrfKey);

@@ -267,6 +267,9 @@ async function tenantRequest(env, request, url, slug, apiPath) {
   target.pathname = apiPath;
   const headers = new Headers(request.headers);
   headers.set('x-tenant-features', features.join(','));
+  headers.set('x-tenant-sub', tenant.sub_number || '');
+  headers.set('x-tenant-plan', encodeURIComponent(tenant.plan || ''));
+  headers.set('x-tenant-expires', tenant.subscription_ends_at ? String(tenant.subscription_ends_at) : '');
   const stub = env.POS.get(env.POS.idFromName(tenant.do_name));
   return stub.fetch(new Request(target.toString(), { method: request.method, headers, body: request.body }));
 }
@@ -576,6 +579,13 @@ export class Pos extends DurableObject {
     if (text.length > max) throw { status: 400, code: 'invalid', message: `${field} is too long.` };
     return text;
   }
+  cleanEmail(value) {
+    const text = typeof value === 'string' ? value.trim().toLowerCase() : '';
+    if (!text) return '';
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(text) || text.length > 160)
+      throw { status: 400, code: 'invalid', message: 'Enter a valid email address.' };
+    return text;
+  }
   vInt(value, field, { min = 0, max = 10_000_000 } = {}) {
     const n = Number(value);
     if (!Number.isInteger(n) || n < min || n > max) throw { status: 400, code: 'invalid', message: `${field} is out of range.` };
@@ -590,7 +600,8 @@ export class Pos extends DurableObject {
       const body = await this.readBody(request);
       const password = this.vStr(body.password, 'password', { max: 200, req: true });
       if (password.length < 6) throw { status: 400, code: 'weak_password', message: 'Use at least 6 characters.' };
-      this.setSetting('account', { pass: await this.hashPassword(password) });
+      const email = this.cleanEmail(body.email);
+      this.setSetting('account', email ? { pass: await this.hashPassword(password), email } : { pass: await this.hashPassword(password) });
       return json({ ok: true });
     }
     // Break-glass password reset. Only exists while a RESET_KEY secret is set on the Worker.
@@ -607,21 +618,50 @@ export class Pos extends DurableObject {
       return json({ ok: true });
     }
     if (method === 'POST' && path === '/api/login') {
-      if (!this.rateLimit(`login:${this.clientIp(request)}`, 10, 15 * 60000)) throw { status: 429, code: 'slow_down', message: 'Too many tries. Wait a bit.' };
+      if (!this.rateLimit(`login:${this.clientIp(request)}`, 25, 15 * 60000)) throw { status: 429, code: 'slow_down', message: 'Too many tries. Wait a bit.' };
       const body = await this.readBody(request);
+      const account = this.getSetting('account') || null;
+      const text = (value) => (typeof value === 'string' ? value.trim() : '');
+      // One form accepts three shapes:
+      //   { identifier: "email", secret: "password" }  owner by email
+      //   { identifier: "Ahmad", secret: "1234" }      employee by name or id + PIN
+      //   { password: "..." }                          legacy owner password only
+      //   { employee: "Ahmad", pin: "1234" }           legacy employee shape
+      const identifier = text(body.identifier ?? body.email ?? body.username ?? body.employee);
+      const secret = text(body.secret) || text(body.pin) || (typeof body.password === 'string' ? body.password : '');
       let employee = null;
       let ok = false;
-      if (body.employee !== undefined && body.employee !== null && body.employee !== '') {
-        employee = this.one('SELECT * FROM employees WHERE active=1 AND (id=? OR name=?)', Number(body.employee) || -1, String(body.employee));
-        ok = !!employee && !!employee.pin_hash && (await this.verifyPassword(String(body.pin ?? ''), employee.pin_hash));
+      let ownerTried = false;
+      const ownerPasswordOk = async () => !!account && (await this.verifyPassword(secret, account.pass));
+      if (identifier) {
+        const looksLikeEmail = identifier.includes('@');
+        if (!looksLikeEmail) {
+          employee = this.one('SELECT * FROM employees WHERE active=1 AND (id=? OR name=?)',
+            Number(identifier) || -1, identifier);
+          if (employee) ok = !!employee.pin_hash && (await this.verifyPassword(secret, employee.pin_hash));
+        }
+        if (!ok) {
+          ownerTried = true;
+          const accountEmail = text(account?.email).toLowerCase();
+          const accountUser = text(account?.username).toLowerCase();
+          const given = identifier.toLowerCase();
+          const identityMatches = !accountEmail && !accountUser
+            ? false
+            : given === accountEmail || given === accountUser;
+          if (identityMatches && (await ownerPasswordOk())) ok = true;
+          else if (looksLikeEmail && !accountEmail && (await ownerPasswordOk())) {
+            // Old accounts created before emails existed: accept the password once,
+            // so the owner can still get in and set an email in Settings.
+            ok = true;
+          }
+        }
       } else {
-        const password = typeof body.password === 'string' ? body.password : '';
-        const account = this.getSetting('account');
-        ok = !!account && (await this.verifyPassword(password, account.pass));
+        ownerTried = true;
+        ok = await ownerPasswordOk();
       }
       if (!ok) throw {
         status: 401, code: 'bad_credentials',
-        message: body.employee ? 'Employee not found or PIN is wrong.' : 'Password is not correct.',
+        message: employee ? 'PIN is not correct.' : 'Email or password is not correct.',
       };
       const token = [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, '0')).join('');
       const csrf = [...crypto.getRandomValues(new Uint8Array(24))].map((b) => b.toString(16).padStart(2, '0')).join('');
@@ -641,6 +681,15 @@ export class Pos extends DurableObject {
     if (method === 'GET' && path === '/api/state') {
       const raw = request.headers.get('x-tenant-features');
       const user = await this.sessionUser(request);
+      let plan = '';
+      try { plan = decodeURIComponent(request.headers.get('x-tenant-plan') || ''); } catch { plan = ''; }
+      const endsAt = Number(request.headers.get('x-tenant-expires')) || 0;
+      const subscription = {
+        number: request.headers.get('x-tenant-sub') || '',
+        plan,
+        endsAt: endsAt || null,
+        expired: !!endsAt && endsAt < Date.now(),
+      };
       // A store that has never recorded a product or a sale is still being set up.
       const fresh = !!user && !this.getSetting('onboarding_done')
         && !this.one('SELECT COUNT(*) AS n FROM products').n
@@ -650,6 +699,7 @@ export class Pos extends DurableObject {
         needsOnboarding: fresh,
         authed: !!user,
         features: raw === null ? null : raw.split(',').filter(Boolean),
+        subscription,
         user: user ? {
           name: user.name, role: user.role, permissions: user.permissions,
           employeeId: user.employeeId, branchId: user.branchId,
@@ -947,7 +997,11 @@ export class Pos extends DurableObject {
         const seller = { ...DEFAULT_SETTINGS.seller, ...this.getSetting('seller') };
         const store = { ...DEFAULT_SETTINGS.store, ...this.getSetting('store') };
         const receipt = this.receiptSettings();
-        return json({ settings: { seller, store, receipt, prefix: this.getSetting('prefix') || 'SNS' } });
+        const account = this.getSetting('account') || {};
+        return json({
+          settings: { seller, store, receipt, prefix: this.getSetting('prefix') || 'SNS' },
+          account: { email: account.email || '' },
+        });
       }
     }
     if (method === 'POST' && path === '/api/password') {
@@ -958,7 +1012,8 @@ export class Pos extends DurableObject {
         throw { status: 400, code: 'bad_credentials', message: 'Current password is not correct.' };
       const next = String(body.next ?? '');
       if (next.length < 6) throw { status: 400, code: 'weak_password', message: 'Use at least 6 characters.' };
-      this.setSetting('account', { pass: await this.hashPassword(next) });
+      const email = body.email === undefined ? (account.email || '') : this.cleanEmail(body.email);
+      this.setSetting('account', email ? { pass: await this.hashPassword(next), email } : { pass: await this.hashPassword(next) });
       this.sql.exec('DELETE FROM sessions');
       return json({ ok: true });
     }
@@ -2304,11 +2359,23 @@ function subscriptionExpired(tenant) {
   return !!(tenant && tenant.subscription_ends_at && tenant.subscription_ends_at < Date.now());
 }
 
+function subscriptionNumber(id) {
+  return `SUB-${String(id).padStart(6, '0')}`;
+}
+
 function tenantSummary(tenant) {
   const features = Array.isArray(tenant.features)
     ? tenant.features
     : (tenantFeatures(tenant.features) ?? DEFAULT_FEATURE_KEYS.slice());
-  return { ...tenant, features, expired: subscriptionExpired(tenant) };
+  const ends = tenant.subscription_ends_at || null;
+  const daysLeft = ends ? Math.ceil((ends - Date.now()) / 86_400_000) : null;
+  return {
+    ...tenant,
+    sub_number: tenant.sub_number || (tenant.id ? subscriptionNumber(tenant.id) : ''),
+    features,
+    expired: subscriptionExpired(tenant),
+    days_left: daysLeft,
+  };
 }
 
 export class Platform extends DurableObject {
@@ -2323,6 +2390,8 @@ export class Platform extends DurableObject {
       if (!cols.includes('email')) this.sql.exec("ALTER TABLE tenants ADD COLUMN email TEXT NOT NULL DEFAULT ''");
       if (!cols.includes('plan')) this.sql.exec("ALTER TABLE tenants ADD COLUMN plan TEXT NOT NULL DEFAULT ''");
       if (!cols.includes('subscription_ends_at')) this.sql.exec('ALTER TABLE tenants ADD COLUMN subscription_ends_at INTEGER');
+      if (!cols.includes('sub_number')) this.sql.exec("ALTER TABLE tenants ADD COLUMN sub_number TEXT NOT NULL DEFAULT ''");
+      this.sql.exec("UPDATE tenants SET sub_number = 'SUB-' || printf('%06d', id) WHERE sub_number IS NULL OR sub_number = ''");
       this.sql.exec(
         `INSERT OR IGNORE INTO tenants(slug,name,owner,do_name,active,created_at)
          VALUES('sns','SnS POS','OBiz','pos-primary',1,?)`, Date.now());
@@ -2389,7 +2458,7 @@ export class Platform extends DurableObject {
     return user;
   }
   async resolveTenant(slug) {
-    const row = this.one('SELECT slug,name,owner,email,plan,subscription_ends_at,do_name,active,features FROM tenants WHERE slug=?', String(slug));
+    const row = this.one('SELECT slug,name,owner,email,plan,subscription_ends_at,do_name,active,features,sub_number FROM tenants WHERE slug=?', String(slug));
     return row || null;
   }
   async fetch(request) {
@@ -2484,7 +2553,7 @@ export class Platform extends DurableObject {
     }
 
     if (method === 'GET' && path === '/api/admin/tenants') {
-      const tenants = this.all('SELECT id,slug,name,owner,email,plan,subscription_ends_at,active,features,created_at FROM tenants ORDER BY id')
+      const tenants = this.all('SELECT id,slug,name,owner,email,plan,subscription_ends_at,active,features,sub_number,created_at FROM tenants ORDER BY id')
         .map(tenantSummary);
       return json({ tenants, featureDefs: FEATURE_DEFS });
     }
@@ -2507,9 +2576,10 @@ export class Platform extends DurableObject {
       const doName = `tenant-${crypto.randomUUID()}`;
       const stub = this.env.POS.get(this.env.POS.idFromName(doName));
       await stub.adminInit({ password, name });
-      const id = this.run('INSERT INTO tenants(slug,name,owner,email,plan,subscription_ends_at,do_name,active,features,created_at) VALUES(?,?,?,?,?,?,?,1,?,?)',
-        slug, name, owner, email, plan, endsAt, doName, JSON.stringify(features), Date.now());
-      const tenant = this.one('SELECT id,slug,name,owner,email,plan,subscription_ends_at,active,features,created_at FROM tenants WHERE id=?', id);
+      const id = this.run('INSERT INTO tenants(slug,name,owner,email,plan,subscription_ends_at,do_name,active,features,sub_number,created_at) VALUES(?,?,?,?,?,?,?,1,?,?,?)',
+        slug, name, owner, email, plan, endsAt, doName, JSON.stringify(features), subscriptionNumber(0), Date.now());
+      this.sql.exec('UPDATE tenants SET sub_number=? WHERE id=?', subscriptionNumber(id), id);
+      const tenant = this.one('SELECT id,slug,name,owner,email,plan,subscription_ends_at,active,features,sub_number,created_at FROM tenants WHERE id=?', id);
       return json({ tenant: tenantSummary({ ...tenant, features }), password }, 201);
     }
 

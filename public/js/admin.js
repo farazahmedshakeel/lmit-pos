@@ -4,6 +4,9 @@ const $modal = document.getElementById('admin-modal');
 const state = { authed: false, needsSetup: false, csrf: localStorage.getItem('admin_csrf') || '', username: '', tenants: [], featureDefs: [] };
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmtDate = (ts) => ts ? new Date(ts).toLocaleDateString('en-GB') : 'No expiry';
+const fmtDateTime = (ts) => ts ? new Date(ts).toLocaleString('en-GB', {
+  day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true,
+}) : 'No expiry';
 const defaultEnd = () => new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
 
 async function api(method, path, body) {
@@ -52,7 +55,7 @@ function render() {
     return `<tr>
       <td><b>${esc(tenant.name)}</b><div class="store-link">${esc(tenant.owner || 'No owner set')}</div><div class="store-link">${esc(tenant.email || 'No owner email')}</div><div class="store-link">${tenant.features.length} of ${state.featureDefs.length} modules</div></td>
       <td><a class="store-link" href="${esc(url)}" target="_blank" rel="noopener">s/${esc(tenant.slug)}</a><div class="store-link">${esc(location.host)}</div></td>
-      <td><b>${esc(plan)}</b><div class="store-link">${tenant.subscription_ends_at ? `Ends ${esc(fmtDate(tenant.subscription_ends_at))}` : 'No expiry date'}</div></td>
+      <td><b>${esc(plan)}</b><div class="store-link">${esc(tenant.sub_number || 'No number')}</div><div class="store-link">${tenant.subscription_ends_at ? `Until ${esc(fmtDateTime(tenant.subscription_ends_at))}` : 'No expiry date'}</div>${Number.isFinite(tenant.days_left) ? `<div class="store-link">${tenant.days_left > 0 ? `${tenant.days_left} day${tenant.days_left === 1 ? '' : 's'} left` : 'Elapsed'}</div>` : ''}</td>
       <td>${tenantBadge(tenant)}</td>
       <td><div class="actions">
         <a class="btn line sm" href="${esc(url)}" target="_blank" rel="noopener">Open</a>
