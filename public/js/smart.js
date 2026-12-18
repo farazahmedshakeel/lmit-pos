@@ -1,0 +1,336 @@
+// Smart Center and Business Automation Center. Self-contained UI; the app passes in its helpers.
+const TABS = ['overview', 'stock', 'monitor', 'reconcile', 'ask'];
+const AUTOMATIONS = [
+  { key: 'low_stock', ar: 'تنبيهات نقص المخزون', en: 'Low-stock notifications',
+    hint: ['تنبيه عند وصول الصنف لحد التنبيه أو عندما يكفي أيام قليلة فقط', 'Alert when an item reaches its limit or only has a few days of cover'],
+    fields: [['use_forecast', 'bool', 'الاعتماد على توقع المبيعات', 'Use sales forecast'], ['days_left', 'num', 'تنبيه عندما يكفي (أيام)', 'Alert when cover is below (days)']] },
+  { key: 'expiry', ar: 'تنبيهات الصلاحية', en: 'Expiration alerts',
+    hint: ['أصناف تنتهي صلاحيتها قريباً أو انتهت فعلاً', 'Items about to expire or already expired'],
+    fields: [['days_ahead', 'num', 'التنبيه قبل (أيام)', 'Warn ahead (days)']] },
+  { key: 'daily_summary', ar: 'ملخص الإغلاق اليومي', en: 'Daily closing summary',
+    hint: ['ملخص كامل لليوم للمالك: مبيعات، ربح، مصروفات، أبرز الأصناف', 'Complete owner summary: sales, profit, expenses, top items'],
+    fields: [['show_on_dashboard', 'bool', 'عرضه في لوحة التحكم', 'Show on the dashboard']] },
+  { key: 'sales_report', ar: 'تقارير المبيعات', en: 'Sales reports',
+    hint: ['مقارنة الأسبوع الحالي بالسابق', 'Compare the last 7 days with the previous week'],
+    fields: [] },
+  { key: 'customer_reminders', ar: 'تذكير العملاء', en: 'Customer reminders',
+    hint: ['عملاء عليهم أرصدة آجلة تحتاج متابعة', 'Customers with outstanding credit balances'],
+    fields: [['min_balance', 'money', 'الحد الأدنى للرصيد (ر.س)', 'Minimum balance (SAR)']] },
+  { key: 'purchase_suggestions', ar: 'اقتراحات الشراء', en: 'Purchase suggestions',
+    hint: ['كميات وتواريخ إعادة الطلب حسب سرعة البيع', 'Reorder quantities and timing from sales velocity'],
+    fields: [['cover_days', 'num', 'تغطية المخزون (أيام)', 'Stock cover target (days)'], ['lead_days', 'num', 'مدة وصول الطلب (أيام)', 'Supplier lead time (days)']] },
+  { key: 'unusual', ar: 'تنبيهات العمليات غير المعتادة', en: 'Unusual transaction alerts',
+    hint: ['إلغاءات وخصومات ومرتجعات وفروقات صندوق خارج المعتاد', 'Voids, discounts, Refunds and register gaps outside the norm'],
+    fields: [['max_discount_pct', 'num', 'أعلى نسبة خصم %', 'Max discount %'], ['max_voids', 'num', 'أعلى عدد إلغاءات (7 أيام)', 'Max voids (7 days)'],
+      ['max_refunds', 'num', 'أعلى عدد مرتجعات (7 أيام)', 'Max Refunds (7 days)'], ['night_sales', 'bool', 'تنبيه البيع بعد منتصف الليل', 'Flag sales after midnight'],
+      ['cash_gap', 'money', 'فرق الصندوق المسموح (ر.س)', 'Allowed register gap (SAR)']] },
+  { key: 'employee_activity', ar: 'نشاط الموظفين', en: 'Employee activity notifications',
+    hint: ['عمليات حساسة مثل حذف المنتجات وتعديل المخزون وإعادة فتح الصندوق', 'Sensitive actions such as deleting products, stock edits, reopening the register'],
+    fields: [['sensitive_limit', 'num', 'حد العمليات الحساسة (7 أيام)', 'Sensitive action limit (7 days)']] },
+];
+
+const STATUS = {
+  out: ['نفد', 'Out', 'bad'], critical: ['حرج', 'Critical', 'bad'], soon: ['قريباً', 'Soon', 'warn'],
+  ok: ['جيد', 'Healthy', 'ok'], slow: ['راكد', 'Slow', 'muted'],
+};
+const SEV = { critical: ['حرج', 'Critical', 'bad'], warn: ['تنبيه', 'Warning', 'warn'], info: ['معلومة', 'Info', 'ok'] };
+
+export function initSmart(ctx) {
+  const { state, esc, api, sar, toast } = ctx;
+  const ar = () => state.lang === 'ar';
+  const L = (a, e) => (ar() ? a : e);
+  const nm = (x) => (ar() ? x.name_ar : x.name_en || x.name_ar);
+  const sm = () => (state.smart ||= { tab: 'overview', data: null, loading: false, chat: [] });
+  const pct = (v) => (v === null || v === undefined ? '' : `<span class="sm-delta ${v >= 0 ? 'up' : 'down'}">${v >= 0 ? '+' : ''}${v}%</span>`);
+  const chip = (map, k) => `<span class="sm-chip ${map[k][2]}">${esc(ar() ? map[k][0] : map[k][1])}</span>`;
+  const kpi = (label, value, extra = '') => `<div class="sm-kpi"><span>${esc(label)}</span><b>${value}</b>${extra ? `<small>${extra}</small>` : ''}</div>`;
+  const table = (head, rows, empty) => rows.length
+    ? `<div class="sm-scroll"><table class="list"><thead><tr>${head.map((h) => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`
+    : `<p class="muted">${esc(empty || L('لا توجد بيانات.', 'No data.'))}</p>`;
+  const hour = (h) => (h === null || h === undefined ? '-' : `${String(h).padStart(2, '0')}:00`);
+
+  async function load(force) {
+    const s = sm();
+    if (s.loading || (s.data && !force)) return;
+    s.loading = true;
+    try { s.data = await api('GET', '/api/insights'); } catch (e) { toast(e.message, true); }
+    s.loading = false;
+    ctx.render();
+  }
+
+  function overview(d) {
+    const t = d.daily.today; const y = d.daily.yesterday;
+    const notes = d.notifications.filter((n) => n.group !== 'daily_summary');
+    return `
+      <div class="sm-grid">
+        ${kpi(L('مبيعات اليوم', 'Sales today'), sar(t.total), pct(d.daily.change_pct))}
+        ${kpi(L('عدد الفواتير', 'Invoices'), t.count, `${L('متوسط', 'avg')} ${sar(t.basket)}`)}
+        ${kpi(L('الربح التقريبي', 'Estimated profit'), sar(t.profit), `${L('أمس', 'yesterday')} ${sar(y.profit)}`)}
+        ${kpi(L('المصروفات', 'Expenses'), sar(t.expenses))}
+        ${kpi(L('المرتجعات', 'Refunds'), sar(t.refunds), `${t.refund_count} ${L('عملية', 'items')}`)}
+        ${kpi(L('أرصدة العملاء', 'Customer balances'), sar(d.daily.receivables))}
+      </div>
+      <div class="sm-cols">
+        <section class="card">
+          <h2>${L('يحتاج انتباهك', 'Needs your attention')}</h2>
+          ${notes.length ? `<ul class="sm-list">${notes.slice(0, 12).map((n) => `<li>${chip(SEV, n.severity)}<span>${esc(ar() ? n.ar : n.en)}</span>
+            ${n.target ? `<button class="btn line sm" data-sm-go="${n.target}">${L('فتح', 'Open')}</button>` : ''}</li>`).join('')}</ul>`
+            : `<p class="muted">${L('لا توجد تنبيهات. كل شيء على ما يرام.', 'No alerts. Everything looks fine.')}</p>`}
+        </section>
+        <section class="card">
+          <h2>${L('أبرز الأصناف اليوم', 'Top items today')}</h2>
+          ${table([L('الصنف', 'Item'), L('الكمية', 'Qty'), L('الإجمالي', 'Total')],
+            d.daily.top.map((p) => `<tr><td>${esc(nm(p))}</td><td>${p.qty}</td><td>${sar(p.total)}</td></tr>`), L('لا توجد مبيعات اليوم.', 'No sales today.'))}
+          <p class="muted">${L('أكثر ساعة ازدحاماً', 'Busiest hour')}: ${hour(d.daily.busiest_hour)}</p>
+        </section>
+      </div>
+      <section class="card">
+        <h2>${L('آخر 7 أيام', 'Last 7 days')}</h2>
+        <div class="sm-grid">
+          ${kpi(L('المبيعات', 'Sales'), sar(d.weekly.total), pct(d.weekly.change_pct))}
+          ${kpi(L('الفواتير', 'Invoices'), d.weekly.count)}
+          ${kpi(L('الربح التقريبي', 'Estimated profit'), sar(d.weekly.profit))}
+        </div>
+      </section>`;
+  }
+
+  function stock(d) {
+    const bySupplier = new Map();
+    for (const f of d.suggestions) {
+      const k = f.supplier || L('بدون مورد محدد', 'No supplier on record');
+      if (!bySupplier.has(k)) bySupplier.set(k, []);
+      bySupplier.get(k).push(f);
+    }
+    const groups = [...bySupplier.entries()].map(([sup, list]) => `
+      <section class="card">
+        <div class="sm-row"><h2>${esc(sup)}</h2><b>${sar(list.reduce((a, f) => a + f.suggest * f.unit_cost, 0))}</b></div>
+        ${table([L('الصنف', 'Item'), L('المخزون', 'Stock'), L('يكفي', 'Cover'), L('اطلب', 'Order'), L('موعد الطلب', 'Order by'), L('التكلفة', 'Cost')],
+          list.map((f) => `<tr><td>${esc(nm(f))}</td><td>${f.stock}</td><td>${f.days_left === null ? '-' : `${f.days_left} ${L('يوم', 'd')}`}</td>
+            <td><b>${f.suggest}</b></td><td dir="ltr">${f.reorder_on || '-'}</td><td>${sar(f.suggest * f.unit_cost)}</td></tr>`))}
+      </section>`).join('');
+    return `
+      <div class="sm-row"><h2>${L('اقتراحات الشراء', 'Purchase suggestions')}</h2>
+        <div><button class="btn line sm" id="sm-copy-order" ${d.suggestions.length ? '' : 'disabled'}>${L('نسخ قائمة الطلب', 'Copy order list')}</button>
+        <button class="btn line sm" id="sm-print-order" ${d.suggestions.length ? '' : 'disabled'}>${L('طباعة', 'Print')}</button></div></div>
+      <p class="muted">${L('الكمية المقترحة تغطي', 'Quantities cover')} ${d.automation.purchase_suggestions.cover_days} ${L('يوماً من المبيعات المتوقعة. الإجمالي التقديري', 'days of forecast sales. Estimated total')}: <b>${sar(d.suggestions_total)}</b></p>
+      ${groups || `<section class="card"><p class="muted">${L('المخزون كافٍ ولا توجد اقتراحات.', 'Stock is sufficient. No suggestions.')}</p></section>`}
+      <section class="card">
+        <h2>${L('توقع المخزون', 'Stock forecast')}</h2>
+        ${table([L('الصنف', 'Item'), L('المخزون', 'Stock'), L('البيع اليومي', 'Daily sales'), L('يكفي (أيام)', 'Days left'), L('الحالة', 'Status')],
+          d.forecast.slice(0, 80).map((f) => `<tr><td>${esc(nm(f))}</td><td>${f.stock}</td><td>${f.avg_daily}</td><td>${f.days_left ?? '-'}</td><td>${chip(STATUS, f.status)}</td></tr>`))}
+      </section>
+      <section class="card">
+        <h2>${L('قريبة الانتهاء', 'Expiring soon')}</h2>
+        ${table([L('الصنف', 'Item'), L('الكمية', 'Qty'), L('تاريخ الانتهاء', 'Expiry'), L('المتبقي', 'Left')],
+          d.expiring.map((e) => `<tr><td>${esc(nm(e))}</td><td>${e.stock}</td><td dir="ltr">${e.expiry}</td>
+            <td>${e.expired ? `<span class="sm-chip bad">${L('منتهي', 'Expired')}</span>` : `${e.days} ${L('يوم', 'd')}`}</td></tr>`), L('لا توجد أصناف قريبة الانتهاء.', 'Nothing is close to expiry.'))}
+      </section>`;
+  }
+
+  function monitor(d) {
+    const act = d.alerts;
+    const names = { 'sale.void': ['إلغاء فاتورة', 'Voided sale'], 'sale.return': ['مرتجع', 'Refund'], 'sale.price_override': ['تعديل سعر', 'Price override'],
+      'stock.adjust': ['تعديل مخزون', 'Stock adjustment'], 'product.delete': ['حذف منتج', 'Deleted product'], 'expense.delete': ['حذف مصروف', 'Deleted expense'],
+      'register.reopen': ['إعادة فتح الصندوق', 'Reopened register'], 'product.archive': ['أرشفة منتج', 'Archived product'] };
+    return `
+      <section class="card">
+        <h2>${L('تنبيهات غير معتادة', 'Unusual activity')}</h2>
+        ${act.length ? `<ul class="sm-list">${act.map((a) => `<li>${chip(SEV, a.severity)}<span>${esc(ar() ? a.ar : a.en)}</span></li>`).join('')}</ul>`
+          : `<p class="muted">${L('لا توجد عمليات غير معتادة خلال 7 أيام.', 'No unusual activity in the last 7 days.')}</p>`}
+      </section>
+      <section class="card">
+        <h2>${L('أداء الكاشير (7 أيام)', 'Cashier performance (7 days)')}</h2>
+        ${table([L('الموظف', 'Employee'), L('الفواتير', 'Sales'), L('الإجمالي', 'Total'), L('ملغاة', 'Voids'), L('الخصم %', 'Discount %'), L('المرتجعات', 'Refunds'), L('ليلاً', 'Night')],
+          d.monitoring.cashiers.map((c) => `<tr><td>${esc(c.name)}</td><td>${c.sales}</td><td>${sar(c.total)}</td><td>${c.voids}</td><td>${c.discount_pct}</td><td>${c.refunds}</td><td>${c.night}</td></tr>`))}
+      </section>
+      <section class="card">
+        <h2>${L('العمليات الحساسة (7 أيام)', 'Sensitive actions (7 days)')}</h2>
+        ${table([L('الموظف', 'Employee'), L('العمليات', 'Actions'), L('التفاصيل', 'Details')],
+          d.monitoring.activity.map((a) => `<tr><td>${esc(a.actor)}</td><td>${a.n}</td><td>${a.actions.map((x) => `${esc(names[x.action]?.[ar() ? 0 : 1] || x.action)}: ${x.n}`).join(' ، ')}</td></tr>`),
+          L('لا توجد عمليات حساسة.', 'No sensitive actions.'))}
+      </section>`;
+  }
+
+  function reconcile(d) {
+    return `
+      <section class="card">
+        <h2>${L('مطابقة النقد والشبكة والمبيعات', 'Cash, card and sales reconciliation')}</h2>
+        <p class="muted">${L('أدخل مبلغ تسوية الشبكة الذي وصل للبنك لكل يوم وسيحسب النظام الفرق تلقائياً. فرق الصندوق يأتي من إغلاق الصندوق.',
+          'Enter the card settlement your bank paid out for each day and the difference is calculated automatically. Register differences come from closing the register.')}</p>
+        ${table([L('اليوم', 'Day'), L('المبيعات', 'Sales'), L('نقد', 'Cash'), L('شبكة وتحويل', 'Card and transfer'), L('آجل', 'Credit'), L('المرتجعات', 'Refunds'),
+          L('فرق الصندوق', 'Register diff'), L('تسوية البنك', 'Bank settlement'), L('الفرق', 'Gap')],
+          d.reconcile.filter((r, i) => i === 0 || r.sales || r.sessions || r.settled !== null).map((r) => `<tr><td dir="ltr">${r.day}</td><td>${sar(r.sales)}</td><td>${sar(r.cash)}</td><td>${sar(r.card + r.transfer)}</td><td>${sar(r.credit)}</td>
+            <td>${sar(r.refunds_cash + r.refunds_card)}</td>
+            <td>${r.sessions ? `<span class="${r.difference ? 'sm-neg' : ''}">${r.difference < 0 ? '-' : ''}${sar(Math.abs(r.difference))}</span>` : '-'}</td>
+            <td><input class="sm-settle" type="number" min="0" step="0.01" data-day="${r.day}" value="${r.settled === null ? '' : (r.settled / 100).toFixed(2)}" placeholder="${(r.card_expected / 100).toFixed(2)}"></td>
+            <td>${r.card_gap === null ? '-' : `<span class="${Math.abs(r.card_gap) >= 100 ? 'sm-neg' : 'sm-pos'}">${r.card_gap < 0 ? '-' : ''}${sar(Math.abs(r.card_gap))}</span>`}</td></tr>`))}
+      </section>`;
+  }
+
+  function ask() {
+    const s = sm();
+    const samples = [L('كم مبيعات اليوم؟', 'What are today\'s sales?'), L('ما الربح هذا الأسبوع؟', 'What was the profit this week?'),
+      L('ما أكثر المنتجات مبيعاً هذا الشهر؟', 'Best selling products this month?'), L('ما الأصناف الناقصة؟', 'Which products are running out?'),
+      L('من عليه دين؟', 'Who owes money?'), L('كم المصروفات هذا الأسبوع؟', 'What were expenses this week?')];
+    return `
+      <section class="card">
+        <h2>${L('اسأل عن أداء متجرك', 'Ask about your business')}</h2>
+        <p class="muted">${L('الأسئلة تُجاب من بيانات متجرك الفعلية فقط.', 'Answers come only from your store\'s actual records.')}</p>
+        <div class="sm-chat" id="sm-chat">${s.chat.map((m) => m.q
+          ? `<div class="sm-msg me">${esc(m.q)}</div>`
+          : `<div class="sm-msg bot">${esc(m.answer)}${m.rows?.length ? `<table class="list"><tbody>${m.rows.map((r) => `<tr><td>${esc(r[0])}</td><td>${esc(r[1])}</td></tr>`).join('')}</tbody></table>` : ''}</div>`).join('')
+          || `<p class="muted">${L('اختر سؤالاً أو اكتب سؤالك.', 'Pick a question or type your own.')}</p>`}</div>
+        <div class="sm-samples">${samples.map((q) => `<button class="btn line sm" data-sm-q="${esc(q)}">${esc(q)}</button>`).join('')}</div>
+        <form class="sm-ask" id="sm-ask-form"><input id="sm-q" placeholder="${L('اكتب سؤالك هنا', 'Type your question')}" autocomplete="off"><button class="btn">${L('اسأل', 'Ask')}</button></form>
+      </section>`;
+  }
+
+  function printHtml(title, body) {
+    const w = window.open('', '_blank');
+    if (!w) { toast(L('اسمح بالنوافذ المنبثقة للطباعة', 'Allow pop-ups to print'), true); return; }
+    w.document.write(`<!doctype html><html dir="${ar() ? 'rtl' : 'ltr'}" lang="${state.lang}"><head><meta charset="utf-8"><title>${esc(title)}</title>
+      <style>body{font-family:system-ui,sans-serif;padding:24px;color:#111}table{width:100%;border-collapse:collapse;margin:8px 0 16px}th,td{border-bottom:1px solid #ccc;padding:6px;text-align:start}
+      .tot td{font-weight:700;border-top:2px solid #111}</style></head><body><h1>${esc(title)}</h1>${body}</body></html>`);
+    w.document.close(); w.focus(); setTimeout(() => w.print(), 250);
+  }
+  function dailyReport(d) {
+    const t = d.daily.today;
+    const rows = [[L('عدد الفواتير', 'Invoices'), t.count], [L('المبيعات', 'Sales'), sar(t.total)], [L('صافي قبل الضريبة', 'Net before VAT'), sar(t.net)],
+      [L('ضريبة القيمة المضافة', 'VAT'), sar(t.vat)], [L('الخصومات', 'Discounts'), sar(t.discount)], [L('المرتجعات', 'Refunds'), sar(t.refunds)],
+      [L('تكلفة البضاعة', 'Cost of goods'), sar(t.cost)], [L('المصروفات', 'Expenses'), sar(t.expenses)], [L('الربح التقريبي', 'Estimated profit'), sar(t.profit)]];
+    const rec = d.reconcile[0];
+    printHtml(`${L('تقرير الإغلاق اليومي', 'Daily closing report')} ${d.daily.day}`, `
+      <table><tbody>${rows.map(([a, b]) => `<tr><td>${esc(a)}</td><td>${b}</td></tr>`).join('')}</tbody></table>
+      <h3>${L('طرق الدفع', 'Payment methods')}</h3>
+      <table><tbody><tr><td>${L('نقد', 'Cash')}</td><td>${sar(rec.cash)}</td></tr><tr><td>${L('شبكة وتحويل', 'Card and transfer')}</td><td>${sar(rec.card + rec.transfer)}</td></tr>
+      <tr><td>${L('آجل', 'Credit')}</td><td>${sar(rec.credit)}</td></tr></tbody></table>
+      <h3>${L('أبرز الأصناف', 'Top items')}</h3>
+      <table><tbody>${d.daily.top.map((p) => `<tr><td>${esc(nm(p))}</td><td>${p.qty}</td><td>${sar(p.total)}</td></tr>`).join('') || '<tr><td>-</td></tr>'}</tbody></table>
+      <p>${L('أصناف قاربت على النفاد', 'Low-stock items')}: ${d.daily.low_stock_count} | ${L('قريبة الانتهاء', 'Expiring')}: ${d.daily.expiring_count} | ${L('تنبيهات', 'Alerts')}: ${d.daily.open_alerts}</p>`);
+  }
+  function orderText(d) {
+    return d.suggestions.map((f) => `${nm(f)}: ${f.suggest}${f.supplier ? ` (${f.supplier})` : ''}`).join('\n');
+  }
+
+  function viewSmart() {
+    const s = sm();
+    if (!s.data) { load(); return `<div class="card"><p class="muted">${L('جار التحليل...', 'Analysing...')}</p></div>`; }
+    const d = s.data;
+    const names = { overview: L('نظرة عامة', 'Overview'), stock: L('المخزون والشراء', 'Stock and purchasing'), monitor: L('الرقابة', 'Monitoring'),
+      reconcile: L('المطابقة', 'Reconciliation'), ask: L('اسأل المساعد', 'Ask') };
+    const badge = (tab) => ({ stock: d.low_stock.length + d.expiring.length, monitor: d.alerts.length }[tab] || 0);
+    const body = { overview: () => overview(d), stock: () => stock(d), monitor: () => monitor(d), reconcile: () => reconcile(d), ask }[s.tab]();
+    return `
+      <div class="page-head"><h1>${L('المركز الذكي', 'Smart Center')}</h1>
+        <div><button class="btn line sm" id="sm-refresh">${L('تحديث', 'Refresh')}</button>
+        <button class="btn sm" id="sm-daily">${L('طباعة تقرير الإغلاق', 'Print closing report')}</button></div></div>
+      <nav class="sm-tabs" role="tablist">${TABS.map((tab) => `<button role="tab" data-sm-tab="${tab}" aria-selected="${s.tab === tab}">${esc(names[tab])}${badge(tab) ? `<i>${badge(tab)}</i>` : ''}</button>`).join('')}</nav>
+      ${body}`;
+  }
+
+  function wireSmart() {
+    const s = sm();
+    document.querySelectorAll('[data-sm-tab]').forEach((b) => b.addEventListener('click', () => { s.tab = b.dataset.smTab; ctx.render(); }));
+    document.getElementById('sm-refresh')?.addEventListener('click', () => { s.data = null; load(true); ctx.render(); });
+    document.getElementById('sm-daily')?.addEventListener('click', () => s.data && dailyReport(s.data));
+    document.querySelectorAll('[data-sm-go]').forEach((b) => b.addEventListener('click', () => { state.view = b.dataset.smGo; ctx.render(); }));
+    document.getElementById('sm-copy-order')?.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(orderText(s.data)); toast(L('تم نسخ القائمة', 'List copied')); } catch { toast(orderText(s.data)); }
+    });
+    document.getElementById('sm-print-order')?.addEventListener('click', () => printHtml(L('طلب شراء مقترح', 'Suggested purchase order'),
+      `<table><tbody>${s.data.suggestions.map((f) => `<tr><td>${esc(nm(f))}</td><td>${f.suggest}</td><td>${esc(f.supplier)}</td></tr>`).join('')}</tbody></table>`));
+    document.querySelectorAll('.sm-settle').forEach((i) => i.addEventListener('change', async () => {
+      try {
+        await api('PUT', '/api/settlements', { day: i.dataset.day, amount: Math.round(Number(i.value || 0) * 100) });
+        s.data = null; await load(true);
+      } catch (e) { toast(e.message, true); }
+    }));
+    const ask1 = async (q) => {
+      if (!q.trim()) return;
+      s.chat.push({ q });
+      ctx.render();
+      try { const r = await api('POST', '/api/assistant', { question: q, lang: state.lang }); s.chat.push(r); } catch (e) { s.chat.push({ answer: e.message }); }
+      ctx.render();
+      document.getElementById('sm-chat')?.lastElementChild?.scrollIntoView({ block: 'nearest' });
+    };
+    document.getElementById('sm-ask-form')?.addEventListener('submit', (e) => { e.preventDefault(); ask1(document.getElementById('sm-q').value); });
+    document.querySelectorAll('[data-sm-q]').forEach((b) => b.addEventListener('click', () => ask1(b.dataset.smQ)));
+  }
+
+  // ---------- Business Automation Center (inside Settings) ----------
+  async function loadAutomation() {
+    if (state.automation) return;
+    try { state.automation = (await api('GET', '/api/automation')).automation; ctx.render(); } catch { /* shown on next open */ }
+  }
+  function automationCard() {
+    const a = state.automation;
+    if (!a) { loadAutomation(); return `<div class="card"><h2>${L('مركز أتمتة الأعمال', 'Business Automation Center')}</h2><p class="muted">${L('جار التحميل...', 'Loading...')}</p></div>`; }
+    const canEdit = ctx.can('settings.manage');
+    return `<div class="card sm-auto" id="sm-auto">
+      <h2>${L('مركز أتمتة الأعمال', 'Business Automation Center')}</h2>
+      <p class="muted">${L('تحكم في السلوك التلقائي للنظام. كل أتمتة لها تفعيل وإعدادات وتفضيلات إشعار مستقلة. تظهر الإشعارات داخل التطبيق في المركز الذكي ولوحة التحكم.',
+        'Control what runs automatically. Each automation has its own switch, settings and notification preferences. Notifications appear inside the app, in the Smart Center and on the dashboard.')}</p>
+      <div class="err" id="sm-auto-err" hidden></div>
+      ${AUTOMATIONS.map((def) => {
+        const cfg = a[def.key];
+        return `<details class="sm-auto-item" ${cfg.enabled ? '' : ''}>
+          <summary><label class="sm-switch"><input type="checkbox" data-au="${def.key}.enabled" ${cfg.enabled ? 'checked' : ''} ${canEdit ? '' : 'disabled'}><span></span></label>
+            <div><b>${esc(ar() ? def.ar : def.en)}</b><small>${esc(def.hint[ar() ? 0 : 1])}</small></div></summary>
+          <div class="sm-auto-body">
+            ${def.fields.map(([f, type, la, le]) => type === 'bool'
+              ? `<label class="row"><input type="checkbox" data-au="${def.key}.${f}" ${cfg[f] ? 'checked' : ''} ${canEdit ? '' : 'disabled'}> <span>${esc(ar() ? la : le)}</span></label>`
+              : `<label class="field"><span>${esc(ar() ? la : le)}</span><input type="number" min="0" step="${type === 'money' ? '0.01' : '1'}" data-au="${def.key}.${f}" data-type="${type}"
+                value="${type === 'money' ? (cfg[f] / 100).toFixed(2) : cfg[f]}" ${canEdit ? '' : 'disabled'}></label>`).join('')}
+            ${def.key === 'sales_report' ? `<label class="field"><span>${L('الفترة', 'Period')}</span><select data-au="sales_report.period" ${canEdit ? '' : 'disabled'}>
+              ${[['daily', 'يومي', 'Daily'], ['weekly', 'أسبوعي', 'Weekly'], ['monthly', 'شهري', 'Monthly']].map(([v, x, y]) => `<option value="${v}" ${cfg.period === v ? 'selected' : ''}>${ar() ? x : y}</option>`).join('')}</select></label>` : ''}
+            <div class="sm-pref"><b>${L('تفضيلات الإشعار', 'Notification preferences')}</b>
+              <label class="row"><input type="checkbox" data-au="${def.key}.notify" ${cfg.notify ? 'checked' : ''} ${canEdit ? '' : 'disabled'}> <span>${L('إشعار داخل التطبيق', 'In-app notification')}</span></label>
+              <label class="field"><span>${L('أقل مستوى للإشعار', 'Minimum level')}</span><select data-au="${def.key}.severity_min" ${canEdit ? '' : 'disabled'}>
+                ${['info', 'warn', 'critical'].map((v) => `<option value="${v}" ${cfg.severity_min === v ? 'selected' : ''}>${esc(SEV[v][ar() ? 0 : 1])}</option>`).join('')}</select></label>
+            </div>
+          </div></details>`;
+      }).join('')}
+      ${canEdit ? `<button class="btn" id="sm-auto-save">${L('حفظ الأتمتة', 'Save automations')}</button>` : ''}
+    </div>`;
+  }
+  function wireAutomation() {
+    document.getElementById('sm-auto-save')?.addEventListener('click', async () => {
+      const out = {};
+      document.querySelectorAll('[data-au]').forEach((el) => {
+        const [key, field] = el.dataset.au.split('.');
+        out[key] ||= {};
+        if (el.type === 'checkbox') out[key][field] = el.checked;
+        else if (el.dataset.type === 'money') out[key][field] = Math.round(Number(el.value || 0) * 100);
+        else if (el.type === 'number') out[key][field] = Math.round(Number(el.value || 0));
+        else out[key][field] = el.value;
+      });
+      try {
+        state.automation = (await api('PUT', '/api/automation', { automation: out })).automation;
+        if (state.smart) state.smart.data = null;
+        toast(L('تم حفظ الأتمتة', 'Automations saved'));
+      } catch (e) {
+        const box = document.getElementById('sm-auto-err'); if (box) { box.textContent = e.message; box.hidden = false; }
+      }
+    });
+  }
+
+  // Compact attention card for the dashboard.
+  function dashboardCard() {
+    const s = sm();
+    if (!s.dashLoaded && !s.dashLoading) {
+      s.dashLoading = true;
+      api('GET', '/api/insights').then((d) => { s.data = d; s.dashLoaded = true; s.dashLoading = false; ctx.render(); }).catch(() => { s.dashLoading = false; });
+    }
+    const d = s.data; if (!d) return '';
+    const list = d.notifications.filter((n) => n.group !== 'daily_summary' && n.group !== 'sales_report').slice(0, 4);
+    if (!list.length) return '';
+    return `<div class="card sm-dash"><div class="sm-row"><h2>${L('يحتاج انتباهك', 'Needs your attention')}</h2>
+      <button class="btn line sm" data-sm-go="insights">${L('المركز الذكي', 'Smart Center')}</button></div>
+      <ul class="sm-list">${list.map((n) => `<li>${chip(SEV, n.severity)}<span>${esc(ar() ? n.ar : n.en)}</span></li>`).join('')}</ul></div>`;
+  }
+  function wireDashboardCard() {
+    document.querySelectorAll('.sm-dash [data-sm-go]').forEach((b) => b.addEventListener('click', () => { state.view = b.dataset.smGo; ctx.render(); }));
+  }
+
+  return { viewSmart, wireSmart, automationCard, wireAutomation, dashboardCard, wireDashboardCard };
+}

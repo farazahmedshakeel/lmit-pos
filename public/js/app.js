@@ -1,4 +1,5 @@
 import { qrSvg } from './qr.js';
+import { initSmart } from './smart.js';
 
 // ---------- state ----------
 const state = {
@@ -17,6 +18,8 @@ const state = {
 };
 const $app = document.getElementById('app');
 const $modal = document.getElementById('modal-root');
+let _smart = null;
+const smart = () => (_smart ||= initSmart({ state, esc, api, sar, toast, can, render: () => render() }));
 
 const T = {
   ar: {
@@ -743,7 +746,7 @@ function render() {
   if (state.needsOnboarding) { renderOnboarding(); return; }
   if (!state.dataReady) { renderSkeleton(); return; }
   const featureOf = {
-    dashboard: 'dashboard', reports: 'dashboard', pos: 'pos', inventory: 'inventory', products: 'inventory',
+    dashboard: 'dashboard', reports: 'dashboard', insights: 'dashboard', pos: 'pos', inventory: 'inventory', products: 'inventory',
     sales: 'sales', customers: 'sales', suppliers: 'sales', purchases: 'sales', expenses: 'sales', cash: 'sales',
     employees: 'settings', branches: 'settings', settings: 'settings',
   };
@@ -751,13 +754,13 @@ function render() {
   const groups = [
     ['nav_sales_group', ['dashboard', 'pos', 'sales', 'customers']],
     ['nav_stock_group', ['inventory', 'purchases', 'suppliers']],
-    ['nav_money_group', ['cash', 'expenses', 'reports']],
+    ['nav_money_group', ['cash', 'expenses', 'reports', 'insights']],
     ['nav_admin_group', ['employees', 'branches', 'settings']],
-  ].map(([title, ids]) => [title, ids.filter((id) => allowed(id))]).filter(([, ids]) => ids.length);
+  ].map(([title, ids]) => [title, ids.filter((id) => allowed(id) && (id !== 'insights' || can('reports.view')))]).filter(([, ids]) => ids.length);
   const labels = {
     dashboard: t('dashboard'), pos: t('pos'), sales: t('sales'), customers: t('customers'),
     inventory: t('inventory'), purchases: t('purchases'), suppliers: t('suppliers'),
-    cash: t('cash_register'), expenses: t('expenses'), reports: t('reports'),
+    cash: t('cash_register'), expenses: t('expenses'), reports: t('reports'), insights: state.lang === 'ar' ? 'المركز الذكي' : 'Smart Center',
     employees: t('employees'), branches: t('branches'), settings: t('settings'),
   };
   const visibleTabs = groups.flatMap(([, ids]) => ids);
@@ -832,6 +835,7 @@ function renderView() {
   if (state.view === 'inventory' || state.view === 'products') return viewInventory();
   if (state.view === 'sales') return viewSales();
   if (state.view === 'reports') return viewReportsPro();
+  if (state.view === 'insights') return smart().viewSmart();
   if (state.view === 'dashboard') return viewDashboard();
   if (state.view === 'customers') return viewCustomers();
   if (state.view === 'suppliers') return viewSuppliers();
@@ -2992,6 +2996,7 @@ function viewSettings() {
         <a href="#settings-business">${t('settings_group_business')}</a>
         <a href="#settings-store">${t('settings_group_store')}</a>
         ${can('settings.manage') ? `<a href="#settings-receipt">${t('settings_group_receipt')}</a>` : ''}
+        ${can('settings.manage') ? `<a href="#settings-automation">${state.lang === 'ar' ? 'الأتمتة' : 'Automation'}</a>` : ''}
         <a href="#settings-system">${t('settings_group_system')}</a>
       </nav>
     </header>
@@ -3070,8 +3075,13 @@ function viewSettings() {
       ${designerCard()}
     </section>` : ''}
 
+    ${can('settings.manage') ? `<section class="settings-block" id="settings-automation">
+      ${sectionHead('04', state.lang === 'ar' ? 'الأتمتة' : 'Automation', state.lang === 'ar' ? 'تحكم في التنبيهات والتقارير التلقائية' : 'Control automatic alerts and reports')}
+      ${smart().automationCard()}
+    </section>` : ''}
+
     <section class="settings-block" id="settings-system">
-      ${sectionHead('04', t('settings_group_system'), t('settings_group_system_hint'))}
+      ${sectionHead('05', t('settings_group_system'), t('settings_group_system_hint'))}
       <div class="settings-two-col">
         <div class="card">
           <h2>${t('data_tools')}</h2>
@@ -3114,6 +3124,7 @@ function previewReceipt() {
   void r;
 }
 function wireSettings() {
+  smart().wireAutomation();
   document.getElementById('se-save')?.addEventListener('click', async () => {
     try {
       const logo = document.getElementById('se-logo-value').value;
@@ -3524,6 +3535,7 @@ function viewDashboard() {
       <input type="date" id="dash-from" value="${esc(state.range.from)}">
       <input type="date" id="dash-to" value="${esc(state.range.to)}">
       <button class="btn line sm" id="dash-apply">${t('apply') || t('show')}</button>`) }
+    ${can('reports.view') ? smart().dashboardCard() : ''}
     <div class="stats">
       ${kpi(t('today_sales'), signedSar(T2.netSales ?? T2.total), `${T2.count} ${t('transactions')}`, goAttr('sales'))}
       ${kpi(t('gross_sales'), signedSar(T2.grossNet ?? T2.total), '', goAttr('sales'))}
@@ -3563,6 +3575,7 @@ function viewDashboard() {
 }
 
 function wireDashboard() {
+  smart().wireDashboardCard();
   const load = async () => { await loadDashboard(); render(); };
   $app.querySelectorAll('[data-go]').forEach((el) => {
     el.addEventListener('click', (e) => { if (e.target.closest('button, a, input')) return; e.stopPropagation(); goTo(el); });
@@ -4626,6 +4639,7 @@ render = function () {
   else if (state.view === 'inventory') wireInventory();
   else if (state.view === 'sales') wireSales();
   else if (state.view === 'reports') wireReportsPro();
+  else if (state.view === 'insights') smart().wireSmart();
   else if (state.view === 'dashboard') wireDashboard();
   else if (state.view === 'customers') wireParty('customers');
   else if (state.view === 'suppliers') wireParty('suppliers');
