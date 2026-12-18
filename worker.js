@@ -2171,8 +2171,65 @@ export class Pos extends DurableObject {
           throw { status: 400, code: 'bad_kind', message: 'Unknown report.' };
       }
     })();
-    const totalKey = rows.reduce((sum, r) => sum + Number(r.total || 0), 0);
-    return { ...base, rows, total: totalKey, currency: 'SAR' };
+    const out = this.netOfReturns(kind, rows, from, to, branch.id);
+    const primary = { profit: 'profit', inventory: 'retail_value' }[kind] || 'total';
+    const totalKey = out.reduce((sum, r) => sum + Number(r[primary] || 0), 0);
+    return { ...base, rows: out, total: totalKey, currency: 'SAR' };
+  }
+
+  // Sales reports show sales, the refunds paid back in the same range, and the net kept.
+  // Every figure that is a money total comes out after refunds so the columns add up.
+  netOfReturns(kind, rows, from, to, branchId) {
+    const range = 'r.ts BETWEEN ? AND ? AND r.branch_id=?';
+    if (kind === 'sales_daily' || kind === 'vat') {
+      const refunds = this.all(`SELECT date(r.ts/1000,'unixepoch') AS day, SUM(r.total) AS total, SUM(r.vat) AS vat, SUM(r.net) AS net
+        FROM returns r WHERE ${range} GROUP BY day`, from, to, branchId);
+      const map = new Map(rows.map((r) => [r.day, r]));
+      for (const f of refunds) {
+        if (!map.has(f.day)) {
+          const blank = kind === 'sales_daily'
+            ? { day: f.day, count: 0, total: 0, net: 0, vat: 0, discount: 0 } : { day: f.day, net: 0, vat: 0, total: 0 };
+          map.set(f.day, blank);
+        }
+      }
+      const refundByDay = new Map(refunds.map((f) => [f.day, f]));
+      return [...map.values()].sort((a, b) => String(a.day).localeCompare(String(b.day))).map((r) => {
+        const f = refundByDay.get(r.day) || { total: 0, vat: 0, net: 0 };
+        const sales = Number(r.total || 0);
+        const row = { ...r, sales, refunds: f.total, total: sales - f.total, net: Number(r.net || 0) - f.net, vat: Number(r.vat || 0) - f.vat };
+        // keep a stable column order: day, count, sales, refunds, total, net, vat, discount
+        const { day, count, discount } = row;
+        return kind === 'sales_daily'
+          ? { day, count, sales: row.sales, refunds: row.refunds, total: row.total, net: row.net, vat: row.vat, discount }
+          : { day, sales: row.sales, refunds: row.refunds, net: row.net, vat: row.vat, total: row.total };
+      });
+    }
+    if (kind === 'payments') {
+      const refunds = this.all(`SELECT CASE r.refund_method WHEN 'account' THEN 'credit' ELSE r.refund_method END AS method,
+        SUM(r.total) AS total FROM returns r WHERE ${range} GROUP BY method`, from, to, branchId);
+      const map = new Map(rows.map((r) => [r.method, { method: r.method, count: r.count, sales: Number(r.total || 0) }]));
+      for (const f of refunds) if (!map.has(f.method)) map.set(f.method, { method: f.method, count: 0, sales: 0 });
+      const refundBy = new Map(refunds.map((f) => [f.method, f.total]));
+      return [...map.values()].map((r) => {
+        const refunded = refundBy.get(r.method) || 0;
+        return { method: r.method, count: r.count, sales: r.sales, refunds: refunded, total: r.sales - refunded };
+      }).sort((a, b) => b.total - a.total);
+    }
+    if (kind === 'products' || kind === 'categories') {
+      const key = kind === 'products' ? 'name_en' : "COALESCE(p.category,'')";
+      const refunds = this.all(`SELECT ${key} AS name, SUM(ri.qty) AS qty, SUM(ri.line_total) AS total
+        FROM return_items ri JOIN returns r ON r.id=ri.return_id LEFT JOIN products p ON p.id=ri.product_id
+        WHERE ${range} GROUP BY name`.replace('name_en', 'ri.name_en'), from, to, branchId);
+      const map = new Map(rows.map((r) => [r.name, { name: r.name, sold_qty: Number(r.qty || 0), sales: Number(r.total || 0), net: r.net }]));
+      for (const f of refunds) if (!map.has(f.name)) map.set(f.name, { name: f.name, sold_qty: 0, sales: 0, net: 0 });
+      const refundBy = new Map(refunds.map((f) => [f.name, f]));
+      return [...map.values()].map((r) => {
+        const f = refundBy.get(r.name) || { qty: 0, total: 0 };
+        const out = { name: r.name, qty: r.sold_qty - f.qty, sales: r.sales, refunds: f.total, total: r.sales - f.total };
+        return out;
+      }).sort((a, b) => b.total - a.total);
+    }
+    return rows;
   }
 
   freshZatca() {
