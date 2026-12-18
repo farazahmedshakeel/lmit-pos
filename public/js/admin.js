@@ -37,6 +37,7 @@ async function boot() {
 async function loadTenants() {
   const data = await api('GET', '/api/admin/tenants');
   state.tenants = data.tenants || [];
+  try { state.requests = (await api('GET', '/api/admin/requests')).requests || []; } catch { state.requests = []; }
   if (data.featureDefs) state.featureDefs = data.featureDefs;
 }
 
@@ -96,6 +97,23 @@ function render() {
         <div class="stat"><div class="v">${sar(subscriptionValue)}</div><div class="k">Active subscription value</div></div>
         <div class="stat"><div class="v">${endingSoon}</div><div class="k">Ending in 30 days</div></div>
       </div>
+      <div class="card" style="margin-bottom:14px">
+        <div class="actions" style="justify-content:space-between;align-items:center">
+          <h2 style="margin:0">Approval requests (${(state.requests || []).length})</h2>
+          <a class="btn line sm" href="/api/admin/backup-all">Download all stores backup</a>
+        </div>
+        <p class="muted">Stores cannot delete or reset their own data. Approving a request carries it out immediately.</p>
+        <div style="overflow:auto"><table class="list">
+          <thead><tr><th>Store</th><th>Request</th><th>Requested by</th><th>When</th><th></th></tr></thead>
+          <tbody>${(state.requests || []).map((r) => `<tr>
+            <td><b>${esc(r.tenant_name)}</b><div class="store-link">s/${esc(r.tenant_slug)}</div></td>
+            <td>${r.kind === 'reset_account' ? '<b>Reset all account data</b>' : esc(r.kind.replace('_', ' '))}<div class="store-link">${esc(r.label)}</div></td>
+            <td>${esc(r.requested_by)}</td><td>${fmtDateTime(r.ts)}</td>
+            <td><div class="actions"><button class="btn danger sm" data-approve="${r.tenant_id}:${r.id}">Approve</button>
+              <button class="btn line sm" data-reject="${r.tenant_id}:${r.id}">Reject</button></div></td>
+          </tr>`).join('') || '<tr><td colspan="5" class="muted">No pending requests.</td></tr>'}</tbody>
+        </table></div>
+      </div>
       <div class="admin-grid">
         <div class="card">
           <h2>All subscriptions</h2>
@@ -130,6 +148,14 @@ function render() {
   document.getElementById('admin-logout').addEventListener('click', logout);
   document.getElementById('admin-account').addEventListener('click', changeAdminAccount);
   document.getElementById('create-store').addEventListener('submit', createStore);
+  for (const [attr, verb] of [['approve', 'approve'], ['reject', 'reject']]) {
+    $app.querySelectorAll(`[data-${attr}]`).forEach((b) => b.addEventListener('click', async () => {
+      const [tid, rid] = b.dataset[attr].split(':');
+      if (verb === 'approve' && !confirm('Approve this request? The data is deleted right away.')) return;
+      try { await api('POST', `/api/admin/tenants/${tid}/requests/${rid}/${verb}`, {}); await loadTenants(); render(); }
+      catch (e) { alert(e.message); }
+    }));
+  }
   $app.querySelectorAll('[data-reset]').forEach((b) => b.addEventListener('click', () => resetPassword(Number(b.dataset.reset))));
   $app.querySelectorAll('[data-toggle]').forEach((b) => b.addEventListener('click', () => toggleStore(Number(b.dataset.toggle))));
   $app.querySelectorAll('[data-access]').forEach((b) => b.addEventListener('click', () => editAccess(Number(b.dataset.access))));
