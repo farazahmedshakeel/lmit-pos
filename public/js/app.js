@@ -1,6 +1,7 @@
 import { qrSvg } from './qr.js';
 import { initSmart } from './smart.js';
 import { openLabelDesigner } from './labels.js';
+import { pickPaper, withPaper, thermalCss } from './paper.js';
 import { initOffline, newRef, enqueue, pendingCount } from './offline.js';
 
 // ---------- state ----------
@@ -2500,7 +2501,7 @@ function stockAdjustForm(product) {
 
 function showPrintTable(title, headers, rows) {
   const head = headers.map((h) => `<th>${esc(h)}</th>`).join('');
-  const body = rows.map((row) => `<tr>${row.map((cell) => `<td>${cell}</td>`).join('')}</tr>`).join('');
+  const body = rows.map((row) => `<tr>${row.map((cell, i) => `<td data-l="${esc(headers[i] || '')}">${cell}</td>`).join('')}</tr>`).join('');
   $modal.innerHTML = `
   <div class="modal-back"><div class="modal">
     <div class="row no-print" style="margin-bottom:12px"><h2 class="grow">${esc(title)}</h2>
@@ -2512,7 +2513,17 @@ function showPrintTable(title, headers, rows) {
   </div></div>`;
   applyPrintPage('a4');
   document.getElementById('pt-close').addEventListener('click', () => { $modal.innerHTML = ''; });
-  document.getElementById('pt-print').addEventListener('click', () => window.print());
+  document.getElementById('pt-print').addEventListener('click', async () => {
+    const paper = await pickPaper(state.lang);
+    if (!paper) return;
+    const css = paper === 'a4' ? '' : thermalCss(paper, true, '#modal-root');
+    const st = document.createElement('style');
+    st.textContent = paper === 'a4' ? '' : `@media print{@page{size:${paper}mm auto;margin:0}#modal-root .card{padding:3mm!important;border:0!important;box-shadow:none!important}${css}}`;
+    document.head.appendChild(st);
+    const cleanup = () => { st.remove(); window.removeEventListener('afterprint', cleanup); };
+    window.addEventListener('afterprint', cleanup);
+    window.print();
+  });
 }
 
 function showPriceList() {
@@ -4128,8 +4139,7 @@ function printClosing(session) {
       <tr class="tot"><td>${t('cash_diff')}</td><td>${money(session.difference || 0)}</td></tr>
     </table>
     <script>window.onload=()=>window.print();</script></body></html>`;
-  const w = window.open('', '_blank');
-  if (w) { w.document.write(html); w.document.close(); }
+  openPaperPrint(html, false);
 }
 
 // ---------- employees ----------
@@ -4330,7 +4340,7 @@ function reportFootRow(kind, rows, cols) {
   const sums = reportTotals(kind, rows, cols);
   let labelDone = false;
   const cells = cols.map((c) => {
-    if (c in sums) return `<td><b>${MONEY_COLS.has(c) ? money(sums[c]) : esc(String(Math.round(sums[c] * 100) / 100))}</b></td>`;
+    if (c in sums) return `<td data-l="${esc(colLabel(c))}"><b>${MONEY_COLS.has(c) ? money(sums[c]) : esc(String(Math.round(sums[c] * 100) / 100))}</b></td>`;
     if (!labelDone) { labelDone = true; return `<td><b>${esc(t('total'))}</b></td>`; }
     return '<td></td>';
   });
@@ -4448,12 +4458,17 @@ function printReport() {
     <h1>${esc(seller.name || seller.name_ar || '')}: ${reportLabel(state.reportKind)}</h1>
     <div class="muted">${state.reportRange.from} → ${state.reportRange.to}</div>
     <table><thead><tr>${cols.map((c) => `<th>${esc(colLabel(c))}</th>`).join('')}</tr></thead><tbody>
-    ${rows.map((r) => `<tr>${cols.map((c) => `<td>${reportCell(c, r[c])}</td>`).join('')}</tr>`).join('')}</tbody>
+    ${rows.map((r) => `<tr>${cols.map((c) => `<td data-l="${esc(colLabel(c))}">${reportCell(c, r[c])}</td>`).join('')}</tr>`).join('')}</tbody>
     ${reportFootRow(state.reportKind, rows, cols)}</table>
     <div class="muted" style="margin-top:8px">${esc(t('transactions'))}: ${rows.length}</div>
     <script>window.onload=()=>window.print();</script></body></html>`;
+  openPaperPrint(html, true);
+}
+async function openPaperPrint(html, stack) {
+  const paper = await pickPaper(state.lang);
+  if (!paper) return;
   const w = window.open('', '_blank');
-  if (w) { w.document.write(html); w.document.close(); }
+  if (w) { w.document.write(withPaper(html, paper, stack)); w.document.close(); }
 }
 
 // ---------- receipt designer ----------
