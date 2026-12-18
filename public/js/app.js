@@ -2324,8 +2324,9 @@ function wireInventory() {
   $app.querySelectorAll('[data-edit]').forEach((b) => b.addEventListener('click', () =>
     productForm(state.products.find((p) => p.id === Number(b.dataset.edit)))));
   $app.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
-    const prod = state.products.find((p) => p.id === Number(b.dataset.del));
-    requestApproval('delete_product', Number(b.dataset.del), `${t('req_delete_label')}: ${prod ? (state.lang === 'ar' ? prod.name_ar || prod.name_en : prod.name_en || prod.name_ar) : ''}`);
+    if (!confirm(`${t('del')}?`)) return;
+    try { await api('DELETE', `/api/products/${b.dataset.del}`); await loadData(); render(); }
+    catch (e) { alert(e.message); }
   }));
   $app.querySelectorAll('[data-stock]').forEach((b) => b.addEventListener('click', async () => {
     const [id, delta] = b.dataset.stock.split(':').map(Number);
@@ -3827,7 +3828,9 @@ function wireExpenses() {
   if (!state.loaded.expenses) { loadExpenses().then(() => render()).catch((e) => toast(e.message, true)); return; }
   document.getElementById('exp-add')?.addEventListener('click', expenseForm);
   $app.querySelectorAll('[data-exp-del]').forEach((b) => b.addEventListener('click', async () => {
-    requestApproval('delete_expense', Number(b.dataset.expDel), `${t('req_delete_label')}: ${t('expenses')} #${b.dataset.expDel}`);
+    if (!confirm(t('confirm_delete'))) return;
+    try { await api('DELETE', `/api/expenses/${b.dataset.expDel}`); state.loaded.expenses = false; render(); }
+    catch (e) { toast(e.message, true); }
   }));
 }
 
