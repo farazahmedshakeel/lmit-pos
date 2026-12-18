@@ -325,6 +325,7 @@ export class Pos extends DurableObject {
       for (const [col, type] of [
         ['zatca_icv', 'INTEGER'], ['zatca_pih', 'TEXT'], ['zatca_hash', 'TEXT'],
         ['zatca_xml', 'TEXT'], ['zatca_status', 'TEXT'], ['zatca_reported_at', 'INTEGER'], ['zatca_report', 'TEXT'],
+        ['client_ref', 'TEXT'],
       ]) if (!cols.includes(col)) this.sql.exec(`ALTER TABLE sales ADD COLUMN ${col} ${type}`);
       const pcols = this.sql.exec('PRAGMA table_info(products)').toArray().map((c) => c.name);
       if (!pcols.includes('cafe_id')) this.sql.exec('ALTER TABLE products ADD COLUMN cafe_id INTEGER');
@@ -2424,6 +2425,13 @@ export class Pos extends DurableObject {
     if (!Array.isArray(body.items) || !body.items.length) throw { status: 400, code: 'invalid', message: 'Cart is empty.' };
     const store = { ...DEFAULT_SETTINGS.store, ...this.getSetting('store') };
     const vatEnabled = store.vat_enabled !== false;
+    const clientRef = typeof body.client_ref === 'string' ? body.client_ref.slice(0, 64) : '';
+    if (clientRef) {
+      // A sale queued while offline may be retried; the same reference never creates a second invoice.
+      const dup = this.one('SELECT * FROM sales WHERE client_ref=?', clientRef);
+      if (dup) return json({ sale: dup, items: this.all('SELECT * FROM sale_items WHERE sale_id=?', dup.id),
+        payments: this.all('SELECT * FROM payments WHERE sale_id=?', dup.id), change: dup.change_due || 0, customer: null, duplicate: true });
+    }
     const branch = this.branchFor(user, body.branch_id);
     const items = [];
     const priceOverrides = [];
@@ -2572,6 +2580,7 @@ export class Pos extends DurableObject {
         // offline: stays pending, retried from Settings > ZATCA
       }
     }
+    if (clientRef) this.sql.exec('UPDATE sales SET client_ref=? WHERE id=?', clientRef, id);
     const sale = this.one('SELECT * FROM sales WHERE id=?', id);
     if (zatcaStatus) sale.zatca_status = zatcaStatus;
     this.audit(user, 'sale.create', 'sale', id, { total, payment: paymentLabel }, branch.id);

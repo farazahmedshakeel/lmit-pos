@@ -1,0 +1,79 @@
+// Offline sales queue. A sale made without internet is kept on this device and sent
+// to the store when the connection returns. Each sale has a reference so it can never
+// be recorded twice.
+const QUEUE = 'pos_offline_queue';
+const FAILED = 'pos_offline_failed';
+const read = (k) => { try { return JSON.parse(localStorage.getItem(k) || '[]'); } catch { return []; } };
+const write = (k, v) => localStorage.setItem(k, JSON.stringify(v));
+
+export const newRef = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`);
+export const pendingCount = () => read(QUEUE).length;
+export const failedList = () => read(FAILED);
+export const enqueue = (entry) => { const q = read(QUEUE); q.push(entry); write(QUEUE, q); };
+
+export function initOffline({ state, api, toast, render, loadData, openModal, closeModal, sar, esc }) {
+  const ar = () => state.lang === 'ar';
+  const L = (a, e) => (ar() ? a : e);
+  let flushing = false;
+  let pill = document.getElementById('net-pill');
+  if (!pill) {
+    pill = document.createElement('button');
+    pill.id = 'net-pill'; pill.type = 'button'; pill.hidden = true;
+    document.body.appendChild(pill);
+  }
+  const paint = () => {
+    const n = pendingCount(); const f = failedList().length; const off = !navigator.onLine;
+    pill.hidden = !(off || n || f);
+    pill.className = f ? 'bad' : off ? 'warn' : 'ok';
+    pill.textContent = f ? L(`${f} عمليات تحتاج مراجعة`, `${f} sales need review`)
+      : off ? L(`بدون إنترنت${n ? ` · ${n} بانتظار الإرسال` : ''}`, `Offline${n ? ` · ${n} waiting to sync` : ''}`)
+        : L(`جار إرسال ${n} عمليات`, `Syncing ${n} sales`);
+  };
+  async function flush() {
+    if (flushing || !state.authed || !navigator.onLine) { paint(); return; }
+    flushing = true;
+    let sent = 0;
+    try {
+      for (;;) {
+        const q = read(QUEUE);
+        if (!q.length) break;
+        const item = q[0];
+        try {
+          await api('POST', '/api/sales', item.body);
+          sent++;
+        } catch (e) {
+          if (e.offline) break;
+          const failed = failedList(); failed.push({ ...item, error: e.message }); write(FAILED, failed);
+        }
+        write(QUEUE, read(QUEUE).slice(1));
+        paint();
+      }
+    } finally { flushing = false; }
+    if (sent) {
+      toast(L(`تم إرسال ${sent} عمليات بيع كانت محفوظة بدون إنترنت`, `${sent} offline sales were synced`));
+      try { state.report = null; state.dashboard = null; state.loaded = {}; await loadData(); render(); } catch { /* next cycle */ }
+    }
+    paint();
+  }
+  function reviewFailed() {
+    const list = failedList();
+    if (!list.length) return;
+    openModal(`<h2>${L('عمليات لم تُسجل', 'Sales that could not be recorded')}</h2>
+      <p class="muted">${L('هذه المبيعات رفضها النظام عند الإرسال، مثلاً بسبب نفاد المخزون. راجعها ثم احذفها بعد معالجتها.', 'The store rejected these when syncing, for example because stock ran out. Review each one, then dismiss it.')}</p>
+      ${list.map((x, i) => `<div class="card" style="margin-bottom:8px"><b>${new Date(x.at).toLocaleString(ar() ? 'ar-SA' : 'en-GB')}</b> · ${sar(x.total || 0)}
+        <div class="muted">${esc(x.error)}</div><div class="muted">${esc((x.lines || []).join('، '))}</div>
+        <button class="btn line sm" data-dismiss="${i}">${L('حذف من القائمة', 'Dismiss')}</button></div>`).join('')}
+      <button class="btn line" id="off-close">${L('إغلاق', 'Close')}</button>`);
+    document.getElementById('off-close').addEventListener('click', () => { closeModal(); paint(); });
+    document.querySelectorAll('[data-dismiss]').forEach((b) => b.addEventListener('click', () => {
+      const l = failedList(); l.splice(Number(b.dataset.dismiss), 1); write(FAILED, l); paint(); closeModal(); reviewFailed();
+    }));
+  }
+  pill.addEventListener('click', () => { if (failedList().length) reviewFailed(); else flush(); });
+  window.addEventListener('online', () => { paint(); flush(); });
+  window.addEventListener('offline', paint);
+  setInterval(() => { if (pendingCount()) flush(); }, 20000);
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+  paint();
+  return { flush, paint };
+}
