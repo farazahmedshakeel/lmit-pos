@@ -14,9 +14,7 @@ const state = {
   posSel: [], posActive: -1, posView: localStorage.getItem('pos_catalog_view') === 'list' ? 'list' : 'grid', lastSale: null, posStock: 'all', posSort: 'name', posLimit: 80, posFiltersOpen: false, posDetailsOpen: false, focusScan: false, cashier: '',
   posMode: 'all', posAdv: { code: '', supplier: '', unit: '' }, posStats: null,
   posFavs: (() => { try { return JSON.parse(localStorage.getItem('pos_favorites') || '[]').map(Number).filter(Boolean); } catch { return []; } })(),
-  navCollapsed: localStorage.getItem('pos_nav_collapsed') === '1' || localStorage.getItem('pos_sidebar_hidden') === '1',
-  navClosed: (() => { try { return JSON.parse(localStorage.getItem('pos_nav_closed') || '{}') || {}; } catch { return {}; } })(),
-  sidebarHidden: localStorage.getItem('pos_nav_collapsed') === '1' || localStorage.getItem('pos_sidebar_hidden') === '1',
+  sidebarHidden: localStorage.getItem('pos_sidebar_hidden') === '1',
   stockQuery: '', stockView: 'all',
   category: '', query: '', invQuery: '', invBy: 'all', invSort: 'name', invCategory: '',
   view: 'dashboard', sales: [], report: null, dashboard: null, loaded: {},
@@ -888,7 +886,8 @@ function navIcon(name) {
 }
 const NAV_SECTIONS = [
   { id: 'sales', labelKey: 'nav_sales_group', items: [
-    { view: 'pos', icon: 'cart', labelKey: 'nav_sell', feature: 'pos', perm: 'pos.use' },
+    { view: 'dashboard', icon: 'dashboard', labelKey: 'dashboard', feature: 'dashboard' },
+    { view: 'pos', icon: 'cart', labelKey: 'pos', feature: 'pos' },
     { view: 'sales', icon: 'receipt', labelKey: 'nav_sales_history', feature: 'sales', anyPerm: ['reports.view', 'sales.return', 'sales.void'] },
     { view: 'held', icon: 'pause', labelKey: 'held_invoices', feature: 'pos', perm: 'pos.use' },
     { view: 'customers', icon: 'users', labelKey: 'customers', feature: 'sales' },
@@ -912,7 +911,6 @@ const NAV_SECTIONS = [
     { view: 'insights', icon: 'sparkles', labelKey: 'nav_smart_center', feature: 'dashboard', perm: 'reports.view' },
   ] },
   { id: 'management', labelKey: 'nav_admin_group', items: [
-    { view: 'dashboard', icon: 'dashboard', labelKey: 'dashboard', feature: 'dashboard', perm: 'reports.view' },
     { key: 'team_group', icon: 'shield', labelKey: 'employees_roles', feature: 'settings', perm: 'employees.manage', children: [
       { view: 'employees', icon: 'users', labelKey: 'employees', perm: 'employees.manage' },
       { view: 'roles', icon: 'shield', labelKey: 'roles_permissions', perm: 'employees.manage' },
@@ -950,10 +948,6 @@ function navModel() {
   }
   return { sections, views };
 }
-function persistNavClosed() {
-  try { localStorage.setItem('pos_nav_closed', JSON.stringify(state.navClosed)); } catch { /* storage can be blocked */ }
-}
-
 function render() {
   document.documentElement.lang = state.lang;
   document.documentElement.dir = state.lang === 'ar' ? 'rtl' : 'ltr';
@@ -964,73 +958,24 @@ function render() {
   const visibleTabs = model.views;
   if (!visibleTabs.includes(state.view)) state.view = visibleTabs[0] || 'none';
   const itemLabel = (it) => it.label || t(it.labelKey);
-  const navEntry = (it, child = false) => {
-    const label = itemLabel(it);
-    if (it.children) {
-      const active = it.children.some((c) => c.view === state.view);
-      const open = !state.navClosed[it.key];
-      return `<div class="side-sub${open ? ' is-open' : ''}${active ? ' has-active' : ''}" data-sub="${it.key}">
-        <button type="button" class="side-item side-parent" data-sub-toggle="${it.key}" aria-expanded="${open}" data-tip="${esc(label)}" title="${esc(label)}">
-          <span class="si-ico">${navIcon(it.icon)}</span><span class="si-label">${esc(label)}</span><span class="si-chev">${navIcon('chevron')}</span>
-        </button>
-        <div class="side-sub-items">${it.children.map((c) => navEntry(c, true)).join('')}</div>
-      </div>`;
-    }
-    const active = state.view === it.view;
-    return `<button type="button" class="side-item${child ? ' side-child' : ''}${active ? ' is-active' : ''}" data-view="${it.view}"${active ? ' aria-current="true"' : ''} data-tip="${esc(label)}" title="${esc(label)}">
-      <span class="si-ico">${navIcon(it.icon)}</span><span class="si-label">${esc(label)}</span>
-    </button>`;
-  };
-  const nav = `<nav class="side-nav" aria-label="${esc(t('app'))}">${model.sections.map((sec) => {
-    const closed = !!state.navClosed[sec.id];
-    return `<div class="side-sec${closed ? ' is-closed' : ''}" data-sec="${sec.id}">
-      <button type="button" class="side-sec-head" data-sec-toggle="${sec.id}" aria-expanded="${!closed}"><span>${esc(t(sec.labelKey))}</span>${navIcon('chevron')}</button>
-      <div class="side-sec-items">${sec.items.map((it) => navEntry(it)).join('')}</div>
-    </div>`;
-  }).join('')}</nav>`;
-  const online = typeof navigator === 'undefined' ? true : navigator.onLine;
-  const activeBranches = state.branches.filter((b) => b.active !== 0);
-  const branchName = activeBranches.find((b) => b.id === state.branchId)?.name || activeBranches[0]?.name || `${t('nav_branch')} 01`;
-  const branchPicker = activeBranches.length > 1
-    ? `<select id="branch-pick" class="branch-pick" aria-label="${t('branches')}">${activeBranches.map((b) => `<option value="${b.id}"${b.id === state.branchId ? ' selected' : ''}>${esc(b.name)}</option>`).join('')}</select>`
-    : `<span class="side-branch-name" title="${esc(branchName)}">${esc(branchName)}</span>`;
-  const userName = state.user?.name || t(`role_${state.user?.role || 'owner'}`);
-  const userRole = t(`role_${state.user?.role || 'owner'}`);
-  const initial = (userName || '?').trim().charAt(0) || '?';
-  const collapseLabel = t(state.navCollapsed ? 'nav_expand' : 'nav_collapse');
+  const flatItems = (items) => items.flatMap((it) => (it.children ? it.children : [it]));
+  const nav = model.sections.map((sec) => `<div class="side-group">
+      <div class="side-title">${esc(t(sec.labelKey))}</div>
+      ${flatItems(sec.items).map((it) => `<button type="button" data-view="${it.view}" aria-current="${state.view === it.view}">${esc(itemLabel(it))}</button>`).join('')}
+    </div>`).join('');
+  const branchPicker = state.branches.length > 1 ? `<select id="branch-pick" class="branch-pick" aria-label="${t('branches')}">${
+    state.branches.filter((b) => b.active !== 0).map((b) => `<option value="${b.id}"${b.id === state.branchId ? ' selected' : ''}>${esc(b.name)}</option>`).join('')}</select>` : '';
   $app.innerHTML = `
-    <div class="app-shell${state.navCollapsed ? ' nav-collapsed side-collapsed' : ''}">
+    <div class="app-shell${state.sidebarHidden && state.view === 'pos' ? ' side-collapsed' : ''}">
       <aside class="sidebar" id="sidebar">
-        <div class="side-head">
-          <div class="side-brand">
-            <img class="side-logo side-logo-full" src="/brand/social/sns-pos-sidebar-dark-1700x780.png" alt="SnS POS" width="918" height="565">
-            <img class="side-logo-mark" src="/brand/app-icon.svg" alt="SnS POS" width="34" height="34">
-            <span class="side-brand-sub">${state.lang === 'ar' ? 'إدارة التجزئة' : 'Retail Management'}</span>
-          </div>
-          <button type="button" class="side-collapse" id="nav-collapse" aria-pressed="${state.navCollapsed}" title="${esc(collapseLabel)}" aria-label="${esc(collapseLabel)}" data-tip="${esc(collapseLabel)}">${navIcon('panel')}</button>
-        </div>
-        ${nav}
+        <div class="side-brand"><img class="side-logo" src="/brand/social/sns-pos-sidebar-dark-1700x780.png" alt="SnS POS" width="918" height="565"></div>
+        <nav class="side-nav">${nav}</nav>
         <div class="side-foot">
-          <div class="side-branch">
-            ${branchPicker}
-            <button type="button" class="side-mini-btn" data-nav-expand data-tip="${esc(`${t('nav_branch')}: ${branchName}`)}" title="${esc(`${t('nav_branch')}: ${branchName}`)}" aria-label="${esc(`${t('nav_branch')}: ${branchName}`)}">${navIcon('store')}</button>
-          </div>
-          <div class="side-conn ${online ? 'is-on' : 'is-off'}" id="side-conn" data-tip="${t(online ? 'nav_online' : 'nav_offline')}" title="${t(online ? 'nav_online' : 'nav_offline')}">
-            <span class="si-ico">${navIcon('cloud')}</span><span class="si-label">${t(online ? 'nav_online' : 'nav_offline')}</span>
-          </div>
-          <div class="side-profile">
-            <button type="button" class="side-profile-btn" id="profile-btn" aria-haspopup="true" aria-expanded="false" data-tip="${esc(`${userName} - ${userRole}`)}" title="${esc(`${userName} - ${userRole}`)}">
-              <span class="side-avatar">${esc(initial)}</span>
-              <span class="side-profile-text"><b>${esc(userName)}</b><small>${esc(userRole)}</small></span>
-              <span class="si-chev">${navIcon('chevron')}</span>
-            </button>
-            <div class="side-profile-menu" id="profile-menu" hidden>
-              <div class="side-menu-head"><b>${esc(userName)}</b><small>${esc(userRole)}</small></div>
-              <button type="button" id="quick-btn">${navIcon('sparkles')}<span>${t('quick_actions')}</span><kbd>Ctrl K</kbd></button>
-              <button type="button" id="lang-btn">${navIcon('globe')}<span>${t('lang')}</span></button>
-              <button type="button" id="logout-btn">${navIcon('logout')}<span>${t('logout')}</span></button>
-            </div>
-          </div>
+          ${branchPicker}
+          <span class="who">${esc(state.user?.name || '')}</span>
+          <button class="ghost quick-launch" id="quick-btn">${t('quick_actions')} <kbd>Ctrl K</kbd></button>
+          <button class="ghost" id="lang-btn">${t('lang')}</button>
+          <button class="ghost" id="logout-btn">${t('logout')}</button>
         </div>
       </aside>
       <div class="side-scrim" id="side-scrim"></div>
@@ -1056,48 +1001,8 @@ function render() {
     if (state.view === 'pos') state.focusScan = true;
     document.getElementById('sidebar')?.classList.remove('open');
     document.getElementById('side-scrim')?.classList.remove('show');
-    const menu = document.getElementById('profile-menu');
-    if (menu) menu.hidden = true;
     render();
   }));
-  $app.querySelectorAll('[data-sec-toggle]').forEach((b) => b.addEventListener('click', () => {
-    const id = b.dataset.secToggle;
-    const closed = !state.navClosed[id];
-    state.navClosed[id] = closed;
-    persistNavClosed();
-    b.closest('.side-sec')?.classList.toggle('is-closed', closed);
-    b.setAttribute('aria-expanded', String(!closed));
-  }));
-  $app.querySelectorAll('[data-sub-toggle]').forEach((b) => b.addEventListener('click', () => {
-    const key = b.dataset.subToggle;
-    if (state.navCollapsed) {
-      setNavCollapsed(false);
-      state.navClosed[key] = false;
-      persistNavClosed();
-      const sub = b.closest('.side-sub');
-      sub?.classList.add('is-open');
-      sub?.classList.remove('is-closed');
-      b.setAttribute('aria-expanded', 'true');
-      return;
-    }
-    const open = !state.navClosed[key];
-    state.navClosed[key] = open;
-    persistNavClosed();
-    const sub = b.closest('.side-sub');
-    sub?.classList.toggle('is-open', !open);
-    sub?.classList.toggle('is-closed', open);
-    b.setAttribute('aria-expanded', String(!open));
-  }));
-  document.getElementById('nav-collapse')?.addEventListener('click', () => setNavCollapsed(!state.navCollapsed));
-  $app.querySelectorAll('[data-nav-expand]').forEach((b) => b.addEventListener('click', () => setNavCollapsed(false)));
-  const profileBtn = document.getElementById('profile-btn');
-  const profileMenu = document.getElementById('profile-menu');
-  profileBtn?.addEventListener('click', (event) => {
-    event.stopPropagation();
-    const open = profileMenu.hidden;
-    profileMenu.hidden = !open;
-    profileBtn.setAttribute('aria-expanded', String(open));
-  });
   const picker = document.getElementById('branch-pick');
   if (picker) picker.addEventListener('change', async () => {
     state.branchId = Number(picker.value);
@@ -1419,7 +1324,7 @@ function viewPos() {
   <div class="pos-screen">
     <header class="pos-bar">
       <div class="pos-bar-id">
-        <button type="button" class="pos-menu-btn" id="pos-side-toggle" aria-pressed="${state.navCollapsed ? 'true' : 'false'}" title="${t(state.navCollapsed ? 'pos_show_menu' : 'pos_hide_menu')} (Ctrl+B)" aria-label="${t(state.navCollapsed ? 'pos_show_menu' : 'pos_hide_menu')}">☰</button>
+        <button type="button" class="pos-menu-btn" id="pos-side-toggle" aria-pressed="${state.sidebarHidden ? 'true' : 'false'}" title="${t(state.sidebarHidden ? 'pos_show_menu' : 'pos_hide_menu')} (Ctrl+B)" aria-label="${t(state.sidebarHidden ? 'pos_show_menu' : 'pos_hide_menu')}">☰</button>
         <div class="pos-bar-title"><b>${t('pos')}</b><span>${t('pos_simplified_invoice')}</span></div>
         <div class="pos-bar-meta">
           <span class="pos-meta-chip"><i>${t('number')}</i><b>${t('pos_auto_number')}</b></span>
@@ -1561,39 +1466,16 @@ function viewPos() {
 }
 
 function setNavCollapsed(collapsed) {
-  state.navCollapsed = !!collapsed;
-  state.sidebarHidden = state.navCollapsed;
-  try {
-    localStorage.setItem('pos_nav_collapsed', state.navCollapsed ? '1' : '0');
-    localStorage.setItem('pos_sidebar_hidden', state.navCollapsed ? '1' : '0');
-  } catch { /* storage can be blocked */ }
-  const shell = document.querySelector('.app-shell');
-  shell?.classList.toggle('nav-collapsed', state.navCollapsed);
-  shell?.classList.toggle('side-collapsed', state.navCollapsed);
-  const navBtn = document.getElementById('nav-collapse');
-  if (navBtn) {
-    const label = t(state.navCollapsed ? 'nav_expand' : 'nav_collapse');
-    navBtn.setAttribute('aria-pressed', String(state.navCollapsed));
-    navBtn.title = label; navBtn.setAttribute('aria-label', label);
-  }
+  state.sidebarHidden = !!collapsed;
+  try { localStorage.setItem('pos_sidebar_hidden', state.sidebarHidden ? '1' : '0'); } catch { /* storage can be blocked */ }
+  document.querySelector('.app-shell')?.classList.toggle('side-collapsed', state.sidebarHidden && state.view === 'pos');
   const btn = document.getElementById('pos-side-toggle');
   if (btn) {
-    const label = t(state.navCollapsed ? 'pos_show_menu' : 'pos_hide_menu');
-    btn.setAttribute('aria-pressed', String(state.navCollapsed));
+    const label = t(state.sidebarHidden ? 'pos_show_menu' : 'pos_hide_menu');
+    btn.setAttribute('aria-pressed', String(state.sidebarHidden));
     btn.title = `${label} (Ctrl+B)`;
     btn.setAttribute('aria-label', label);
   }
-}
-function paintSideConn() {
-  const online = navigator.onLine;
-  document.querySelectorAll('.side-conn').forEach((el) => {
-    el.classList.toggle('is-on', online);
-    el.classList.toggle('is-off', !online);
-    const label = t(online ? 'nav_online' : 'nav_offline');
-    const text = el.querySelector('.si-label');
-    if (text) text.textContent = label;
-    el.dataset.tip = label; el.title = label;
-  });
 }
 
 async function loadPosStats() {
@@ -2130,7 +2012,7 @@ async function holdAndNew() {
 }
 
 function togglePosSidebar() {
-  setNavCollapsed(!state.navCollapsed);
+  setNavCollapsed(!state.sidebarHidden);
 }
 
 async function pendingInvoicesModal() {
@@ -5507,7 +5389,7 @@ function accountTable(rows, kind) {
     <tbody>${rows.map((r) => `<tr>
       <td><b>${esc(r.name)}</b></td>
       <td dir="ltr">${esc(r.phone || '-')}</td>
-      <td dir="ltr"><b class="${r.balance > 0 ? 'bal-due' : ''}">${esc(sar(r.balance || 0))}</b></td>
+      <td dir="ltr"><b class="${r.balance > 0 ? 'bal-due' : ''}">${r.balance > 0 ? sar(r.balance) : money(0)}</b></td>
       ${pay ? `<td><button type="button" class="btn sm" data-acc-pay="${kind}:${r.id}">${t('pay')}</button></td>` : ''}
     </tr>`).join('')}</tbody>
   </table></div>`;
@@ -5521,8 +5403,8 @@ function viewAccounts() {
     <div class="card">
       <p class="muted" style="font-size:12.5px;margin-top:0">${t('accounts_hint')}</p>
       <div class="acc-grid">
-        <div class="acc-box"><small>${t('receivables')}</small><b dir="ltr">${esc(sar(recv))}</b><span>${customers.length} ${t('customers')}</span></div>
-        <div class="acc-box"><small>${t('payables')}</small><b dir="ltr">${esc(sar(pay))}</b><span>${suppliers.length} ${t('suppliers')}</span></div>
+        <div class="acc-box"><small>${t('receivables')}</small><b dir="ltr">${sar(recv)}</b><span>${customers.length} ${t('customers')}</span></div>
+        <div class="acc-box"><small>${t('payables')}</small><b dir="ltr">${sar(pay)}</b><span>${suppliers.length} ${t('suppliers')}</span></div>
       </div>
     </div>
     <div class="card"><h3>${t('receivables')} <small class="muted">(${t('customers')})</small></h3>${accountTable(customers, 'customers') || `<p class="muted">${t('no_receivables')}</p>`}</div>
@@ -5544,7 +5426,7 @@ function viewRoles() {
   const perms = state.perms || [];
   const roles = Object.entries(state.roles || {}).map(([id, list]) => ({ id, permissions: Array.isArray(list) ? list : [] }));
   const matrix = perms.map((p) => `<tr>
-      <td><b>${esc(permLabel(p))}</b><div class="muted" style="font-size:11.5px" dir="ltr">${esc(p)}</div></td>
+      <td><b>${esc(permLabel(p))}</b></td>
       ${roles.map((r) => `<td class="role-cell">${r.permissions.includes(p) ? `<span class="role-yes" aria-label="yes">✓</span>` : `<span class="muted" aria-label="no">-</span>`}</td>`).join('')}
     </tr>`).join('');
   const counts = (state.employees || []).reduce((map, e) => { map[e.role] = (map[e.role] || 0) + 1; return map; }, {});
@@ -5651,50 +5533,6 @@ document.addEventListener('keydown', (event) => {
 });
 window.addEventListener('beforeunload', (event) => {
   if (state.view === 'pos' && state.cart.length) { event.preventDefault(); event.returnValue = ''; }
-});
-let navTipEl = null;
-function hideNavTip() {
-  if (navTipEl) { navTipEl.remove(); navTipEl = null; }
-}
-function showNavTip(target) {
-  if (!state.navCollapsed || window.innerWidth <= 900) return;
-  const text = target.getAttribute('data-tip');
-  if (!text) return;
-  hideNavTip();
-  navTipEl = document.createElement('div');
-  navTipEl.className = 'nav-tip';
-  navTipEl.textContent = text;
-  document.body.appendChild(navTipEl);
-  const rect = target.getBoundingClientRect();
-  const tipRect = navTipEl.getBoundingClientRect();
-  const rtl = document.documentElement.dir === 'rtl';
-  const gap = 10;
-  const left = Math.max(8, Math.min(rtl ? rect.left - tipRect.width - gap : rect.right + gap, window.innerWidth - tipRect.width - 8));
-  const top = Math.max(8, Math.min(rect.top + rect.height / 2 - tipRect.height / 2, window.innerHeight - tipRect.height - 8));
-  navTipEl.style.left = `${Math.round(left)}px`;
-  navTipEl.style.top = `${Math.round(top)}px`;
-  navTipEl.classList.add('show');
-}
-document.addEventListener('pointerover', (event) => {
-  const target = event.target instanceof Element ? event.target.closest('.sidebar [data-tip]') : null;
-  if (target) showNavTip(target); else hideNavTip();
-});
-document.addEventListener('pointerleave', hideNavTip);
-document.addEventListener('focusin', (event) => {
-  const target = event.target instanceof Element ? event.target.closest('.sidebar [data-tip]') : null;
-  if (target) showNavTip(target);
-});
-document.addEventListener('focusout', hideNavTip);
-window.addEventListener('scroll', hideNavTip, true);
-window.addEventListener('online', () => paintSideConn());
-window.addEventListener('offline', () => paintSideConn());
-document.addEventListener('click', (event) => {
-  const menu = document.getElementById('profile-menu');
-  if (!menu || menu.hidden) return;
-  const target = event.target;
-  if (target instanceof Element && (target.closest('#profile-menu') || target.closest('#profile-btn'))) return;
-  menu.hidden = true;
-  document.getElementById('profile-btn')?.setAttribute('aria-expanded', 'false');
 });
 
 const oldRender = render;
