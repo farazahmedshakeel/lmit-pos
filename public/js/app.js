@@ -3,6 +3,11 @@ import { initSmart } from './smart.js';
 import { openLabelDesigner } from './labels.js';
 import { pickPaper, withPaper, thermalCss } from './paper.js';
 import { initOffline, newRef, enqueue, pendingCount } from './offline.js';
+import { parseProductRows } from './import.js';
+import { initPrinting } from './printing.js';
+import { initPrintersUI } from './printers-ui.js';
+import { initAlerts } from './alerts.js';
+import { initRecovery } from './recovery.js';
 
 // ---------- state ----------
 const state = {
@@ -16,6 +21,7 @@ const state = {
   category: '', query: '', invQuery: '', invBy: 'all', invSort: 'name', invCategory: '',
   view: 'dashboard', sales: [], report: null, dashboard: null, loaded: {},
   customers: [], suppliers: [], purchases: [], expenses: [], employees: [], held: [], cash: null,
+  printers: [], printJobs: [], alertsData: null,
   reportKind: 'sales_daily', reportRows: null, reportRange: { from: todayStr(), to: todayStr() },
   range: { from: todayStr(), to: todayStr() },
 };
@@ -790,6 +796,7 @@ function render() {
           ${branchPicker}
           <span class="who">${esc(state.user?.name || '')}</span>
           <button class="ghost quick-launch" id="quick-btn">${t('quick_actions')} <kbd>Ctrl K</kbd></button>
+          ${alertsUI ? alertsUI.bellHtml() : ''}
           <button class="ghost" id="lang-btn">${t('lang')}</button>
           <button class="ghost" id="logout-btn">${t('logout')}</button>
         </div>
@@ -1641,6 +1648,7 @@ async function openCashPanel() {
         <div class="row" style="margin:12px 0">
           <button class="btn line grow" id="cp-deposit">${t('deposit')}</button>
           <button class="btn line grow" id="cp-withdraw" ${can('cash.withdraw') ? '' : 'disabled'}>${t('withdraw')}</button>
+          <button class="btn line grow" id="cp-handover">${state.lang === 'ar' ? 'تسليم الصندوق' : 'Handover'}</button>
           <button class="btn grow" id="cp-close-reg" ${can('register.close') ? '' : 'disabled'}>${t('close_register')}</button>
         </div>
         ${s.moves?.length ? `<h3 class="sub-title">${t('pos_cash_moves')}</h3><div class="cash-moves">${s.moves.slice(-8).reverse().map((m) => `<div><span>${fmtTime(m.ts)} · ${esc(m.reason)}</span><b class="${m.amount < 0 ? 'neg' : 'pos'}">${sar(m.amount)}</b></div>`).join('')}</div>` : ''}`
@@ -1650,6 +1658,7 @@ async function openCashPanel() {
     document.getElementById('cp-done').addEventListener('click', closeModal);
     document.getElementById('cp-deposit')?.addEventListener('click', () => cashMoveForm('deposit', reload));
     document.getElementById('cp-withdraw')?.addEventListener('click', () => cashMoveForm('withdraw', reload));
+    document.getElementById('cp-handover')?.addEventListener('click', () => handoverForm(reload));
     document.getElementById('cp-close-reg')?.addEventListener('click', () => closeRegisterForm(reload));
     document.getElementById('cp-open-reg')?.addEventListener('click', () => openRegisterForm(reload));
   } catch (e) { toast(e.message, true); }
@@ -1847,6 +1856,17 @@ async function submitSale(extra = {}, opts = {}) {
       res = await api('POST', '/api/sales', body);
     } catch (e) {
       if (!e.offline) throw e;
+      const store = state.settings.store || {};
+      const ar = state.lang === 'ar';
+      // Offline operation is configurable per store. Only eligible sales are queued.
+      if (store.offline_enabled === false) throw new Error(ar ? 'البيع بدون إنترنت غير مفعل لهذا المتجر.' : 'Offline sales are disabled for this store.');
+      if (payment === 'credit') throw new Error(ar ? 'البيع الآجل يحتاج اتصالاً بالإنترنت.' : 'Credit sales need an internet connection.');
+      if (store.offline_cash_only !== false && payment !== 'cash') throw new Error(ar ? 'بدون إنترنت، الدفع النقدي فقط مسموح.' : 'While offline, only cash payments are allowed.');
+      for (const l of state.cart) {
+        const prod = state.products.find((p) => p.id === l.id);
+        if (prod && !store.allow_negative && (Number(prod.stock) || 0) < l.qty)
+          throw new Error(ar ? `${prod.name_ar || prod.name_en}: المخزون ${prod.stock} فقط.` : `${prod.name_en || prod.name_ar} has only ${prod.stock} left.`);
+      }
       return saveSaleOffline(body, summary);
     }
     state.lastSale = { sale: res.sale, items: res.items };
@@ -2226,6 +2246,7 @@ function showReceipt(sale, items, autoPrint = false, settings = state.settings) 
     <div class="row no-print" style="margin-bottom:10px">
       <h2 class="grow">${t('number')} ${esc(sale.number)}</h2>
       ${sale.status === 'completed' ? `<button class="btn danger sm" id="void-btn">${t('void')}</button>` : ''}
+      <button class="btn line sm" id="copy-btn">${state.lang === 'ar' ? 'نسخة مكررة' : 'Duplicate'}</button>
       <button class="btn brass" id="print-btn">${t('print')}</button>
       <button class="btn line" id="close-btn">${t('close')}</button>
     </div>
@@ -2238,16 +2259,28 @@ function showReceipt(sale, items, autoPrint = false, settings = state.settings) 
     requestAnimationFrame(syncPrintPage);
     waitForReceiptAssets(receiptRoot).then(syncPrintPage);
   }
-  let printing = false;
-  const printAndClose = async () => {
-    if (printing) return;
-    printing = true;
+  let busy = false;
+  const browserPrint = async () => {
     const done = () => { $modal.innerHTML = ''; state.focusScan = state.view === 'pos'; };
     window.addEventListener('afterprint', done, { once: true });
-    try { await printReceiptDocument(settings, $modal.querySelector('.receipt')); }
-    finally { printing = false; }
+    await printReceiptDocument(settings, $modal.querySelector('.receipt'));
   };
-  document.getElementById('print-btn').addEventListener('click', printAndClose);
+  const printAndClose = async (opts = {}) => {
+    if (busy) return;
+    busy = true;
+    try {
+      // Network printer configured for the branch: send through the printing service.
+      // Without one, keep the existing browser print flow unchanged.
+      const net = printing ? await printing.printSaleReceipt(sale, items, { duplicate: !!opts.duplicate }) : { fallback: true };
+      if (net.fallback) { await browserPrint(); return; }
+      if (net.ok) {
+        toast(net.duplicate ? net.message : (state.lang === 'ar' ? 'تمت الطباعة' : 'Printed'));
+        $modal.innerHTML = ''; state.focusScan = state.view === 'pos';
+      }
+    } finally { busy = false; }
+  };
+  document.getElementById('print-btn').addEventListener('click', () => printAndClose());
+  document.getElementById('copy-btn')?.addEventListener('click', () => printAndClose({ duplicate: true }));
   document.getElementById('close-btn').addEventListener('click', () => { $modal.innerHTML = ''; });
   document.getElementById('void-btn')?.addEventListener('click', async () => {
     if (!confirm(t('confirm_void'))) return;
@@ -2579,88 +2612,18 @@ function exportProductsCsv() {
   downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), `sns-products-${todayStr()}.csv`);
 }
 
-function detectDelimiter(text) {
-  const line = String(text).split(/\r?\n/).find((row) => row.trim()) || '';
-  const counts = { '\t': 0, ',': 0, ';': 0 };
-  let quoted = false;
-  for (const ch of line) {
-    if (ch === '"') quoted = !quoted;
-    else if (!quoted && ch in counts) counts[ch]++;
-  }
-  return ['\t', ';', ','].reduce((best, d) => (counts[d] > counts[best] ? d : best), ',');
-}
-
-function parseCsv(text) {
-  const delimiter = detectDelimiter(text);
-  const rows = [];
-  let row = [], cell = '', quoted = false;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (quoted) {
-      if (ch === '"') {
-        if (text[i + 1] === '"') { cell += '"'; i++; }
-        else quoted = false;
-      } else cell += ch;
-    } else if (ch === '"') quoted = true;
-    else if (ch === delimiter) { row.push(cell); cell = ''; }
-    else if (ch === '\n') { row.push(cell); rows.push(row); row = []; cell = ''; }
-    else if (ch !== '\r') cell += ch;
-  }
-  if (cell.length || row.length) { row.push(cell); rows.push(row); }
-  return rows.filter((r) => r.some((c) => String(c).trim()));
-}
-
 async function importProductsCsv(file) {
   try {
-    const rows = parseCsv(await file.text());
-    if (rows.length < 2) throw new Error(t('import_hint'));
-    const header = rows[0].map((h) => String(h).replace(/^\uFEFF/, '').trim().toLowerCase().replace(/[\s-]+/g, '_'));
-    const col = (...names) => {
-      for (const name of names) {
-        const index = header.findIndex((h) => h === name);
-        if (index >= 0) return index;
-      }
-      return -1;
-    };
-    const iBarcode = col('barcode', 'code', 'ean', 'الباركود');
-    const iAr = col('name_ar', 'arabic_name', 'name', 'product_name', 'product', 'item_name', 'item', 'الاسم_بالعربية', 'الاسم', 'اسم_المنتج');
-    const iEn = col('name_en', 'english_name', 'english', 'الاسم_بالإنجليزية');
-    const iCategory = col('category', 'group', 'department', 'القسم', 'المجموعة');
-    const iUnit = col('unit', 'uom', 'measure', 'الوحدة');
-    const iPrice = col('price', 'sale_price', 'selling_price', 'unit_price', 'retail_price', 'السعر', 'سعر_البيع');
-    const iCost = col('cost', 'cost_price', 'purchase_price', 'buy_price', 'سعر_التكلفة');
-    const iStock = col('stock', 'quantity', 'qty', 'stock_qty', 'on_hand', 'المخزون', 'الكمية');
-    const iLow = col('low_stock', 'low', 'min_stock', 'reorder_level', 'alert_qty', 'حد_التنبيه');
-    const iExpiry = col('expiry', 'expiry_date', 'expiration', 'expire_date', 'تاريخ_الانتهاء');
-    const iStop = col('stop_sale', 'disabled', 'stopped', 'إيقاف_البيع');
-    const iNote = col('note', 'notes', 'description', 'ملاحظة');
-    const iDiscount = col('discount', 'discount_pct', 'discount_percent', 'خصم');
-    const iTax = col('tax', 'vat', 'vat_pct', 'tax_rate', 'vat_rate', 'ضريبة');
-    const iActive = col('active', 'enabled', 'فعال');
-    if (iAr < 0 && iEn < 0) throw new Error(t('import_hint'));
-    const products = rows.slice(1).map((row) => {
-      const value = (index) => index >= 0 ? String(row[index] ?? '').trim() : '';
-      const active = value(iActive);
-      return {
-        barcode: value(iBarcode),
-        name_ar: value(iAr),
-        name_en: value(iEn),
-        category: value(iCategory),
-        unit: value(iUnit),
-        price: toHalalas(value(iPrice)),
-        cost: toHalalas(value(iCost)),
-        stock: Math.round(Number(value(iStock)) || 0),
-        low_stock: value(iLow) === '' ? 5 : Math.round(Number(value(iLow)) || 0),
-        expiry: value(iExpiry),
-        stop_sale: ['1', 'true', 'yes'].includes(value(iStop).toLowerCase()),
-        note: value(iNote),
-        discount: Math.round(Number(value(iDiscount)) || 0),
-        tax: value(iTax) === '' ? 15 : Math.round(Number(value(iTax)) || 0),
-        active: active === '' ? true : !['0', 'false', 'no', 'archived'].includes(active.toLowerCase()),
-      };
-    });
-    const res = await api('POST', '/api/products/import', { products });
-    alert(`${t('import_csv')} ✓  +${res.inserted}  ↻${res.updated}`);
+    const parsed = parseProductRows(await file.text(), { vatIncluded: state.settings.store?.vat_included !== false });
+    if (!parsed.products.length) throw new Error(t('import_hint'));
+    const CHUNK = 1500;
+    let inserted = 0, updated = 0;
+    for (let i = 0; i < parsed.products.length; i += CHUNK) {
+      const res = await api('POST', '/api/products/import', { products: parsed.products.slice(i, i + CHUNK), branch_id: state.branchId });
+      inserted += res.inserted || 0; updated += res.updated || 0;
+    }
+    const skipped = parsed.skipped ? `\n${state.lang === 'ar' ? 'صفوف بلا اسم تم تخطيها' : 'Rows without a name skipped'}: ${parsed.skipped}` : '';
+    alert(`${t('import_csv')} ✓  +${inserted}  ↻${updated}${skipped}`);
     await loadData();
     render();
   } catch (e) {
@@ -3065,6 +3028,7 @@ function viewSettings() {
         <a href="#settings-store">${t('settings_group_store')}</a>
         ${can('settings.manage') ? `<a href="#settings-receipt">${t('settings_group_receipt')}</a>` : ''}
         ${can('settings.manage') ? `<a href="#settings-automation">${state.lang === 'ar' ? 'الأتمتة' : 'Automation'}</a>` : ''}
+        ${can('settings.manage') ? `<a href="#settings-printers">${state.lang === 'ar' ? 'الأجهزة والطابعات' : 'Devices & printers'}</a>` : ''}
         <a href="#settings-system">${t('settings_group_system')}</a>
       </nav>
     </header>
@@ -3129,6 +3093,10 @@ function viewSettings() {
         <label class="row" style="margin:4px 0"><input type="checkbox" id="st-loss" ${st.allow_loss ? 'checked' : ''}> <span>${t('allow_loss')}</span></label>
         <label class="row" style="margin:4px 0"><input type="checkbox" id="st-profit" ${st.show_profit ? 'checked' : ''}> <span>${t('show_profit')}</span></label>
         <label class="row" style="margin:4px 0"><input type="checkbox" id="st-merge" ${st.merge_returns ? 'checked' : ''}> <span>${t('merge_returns')}</span></label>
+        <div class="settings-subhead">${state.lang === 'ar' ? 'العمل بدون إنترنت' : 'Offline operation'}</div>
+        <label class="row" style="margin:4px 0"><input type="checkbox" id="st-offline" ${st.offline_enabled !== false ? 'checked' : ''}> <span>${state.lang === 'ar' ? 'السماح ببيع الفواتير المؤهلة عند انقطاع الإنترنت' : 'Allow eligible sales while the internet is down'}</span></label>
+        <label class="row" style="margin:4px 0"><input type="checkbox" id="st-offline-cash" ${st.offline_cash_only !== false ? 'checked' : ''}> <span>${state.lang === 'ar' ? 'بدون إنترنت: الدفع النقدي فقط' : 'Offline: cash payments only'}</span></label>
+        <p class="muted" style="font-size:12px;margin:0 0 6px">${state.lang === 'ar' ? 'تُرسل الفواتير المحفوظة تلقائياً عند عودة الاتصال، ولا تتكرر الفاتورة أو تُخصم مرة ثانية.' : 'Queued sales sync automatically when the connection returns. The same sale is never recorded or deducted twice.'}</p>
         <button class="btn" id="store-save" style="margin-top:10px">${t('save')}</button>
       </div>
       <div class="card" id="zatca-card" ${state.features?.includes('zatca') ? '' : 'hidden'}>
@@ -3146,10 +3114,16 @@ function viewSettings() {
     ${can('settings.manage') ? `<section class="settings-block" id="settings-automation">
       ${sectionHead('04', state.lang === 'ar' ? 'الأتمتة' : 'Automation', state.lang === 'ar' ? 'تحكم في التنبيهات والتقارير التلقائية' : 'Control automatic alerts and reports')}
       ${smart().automationCard()}
+      ${alertsUI ? alertsUI.settingsCard() : ''}
+    </section>` : ''}
+
+    ${can('settings.manage') ? `<section class="settings-block" id="settings-printers">
+      ${sectionHead('05', state.lang === 'ar' ? 'الأجهزة · الطابعات' : 'Devices · Printers', state.lang === 'ar' ? 'طابعات شبكة ESC/POS ووكيل الطباعة و iPads' : 'Network ESC/POS printers, the print agent and iPad printing')}
+      <div id="settings-printers-body">${printersUI ? printersUI.sectionHtml() : ''}</div>
     </section>` : ''}
 
     <section class="settings-block" id="settings-system">
-      ${sectionHead('05', t('settings_group_system'), t('settings_group_system_hint'))}
+      ${sectionHead('06', t('settings_group_system'), t('settings_group_system_hint'))}
       <div class="settings-two-col">
         <div class="card">
           <h2>${t('data_tools')}</h2>
@@ -3255,6 +3229,8 @@ function wireSettings() {
           allow_loss: document.getElementById('st-loss').checked,
           show_profit: document.getElementById('st-profit').checked,
           merge_returns: document.getElementById('st-merge').checked,
+          offline_enabled: document.getElementById('st-offline').checked,
+          offline_cash_only: document.getElementById('st-offline-cash').checked,
           vat_included: document.getElementById('st-vat-included').checked,
           vat_enabled: document.getElementById('st-vat-enabled').checked,
         },
@@ -4028,6 +4004,8 @@ function viewCash() {
   if (!c) return `<div class="card muted">${t('loading')}</div>`;
   const s = c.session;
   const closed = c.recent.filter((r) => r.status === 'closed');
+  const handovers = c.handovers || [];
+  const arC = state.lang === 'ar';
   return `
     ${pageHead(t('cash_register'))}
     ${s ? `<div class="card">
@@ -4036,6 +4014,7 @@ function viewCash() {
         <div class="row">
           <button class="btn line sm" id="cash-withdraw">${t('withdraw')}</button>
           <button class="btn line sm" id="cash-deposit">${t('deposit')}</button>
+          <button class="btn line sm" id="cash-handover">${arC ? 'تسليم الصندوق' : 'Handover'}</button>
           <button class="btn sm" id="cash-close">${t('close_register')}</button>
         </div>
       </div>
@@ -4063,6 +4042,14 @@ function viewCash() {
         <td>${sar(r.expected || 0)}</td><td>${sar(r.counted || 0)}</td><td>${sar(r.difference || 0)}</td>
         <td style="text-align:end"><button class="btn line sm" data-closing="${r.id}">${t('closing_report')}</button></td>
       </tr>`).join('') : emptyRow(8)}</tbody></table>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <h2>${arC ? 'سجل تسليم الصندوق' : 'Cashier handovers'}</h2>
+      <table class="list"><thead><tr><th>${t('time')}</th><th>${arC ? 'من' : 'From'}</th><th>${arC ? 'إلى' : 'To'}</th><th>${t('expected_cash')}</th><th>${t('counted_cash')}</th><th>${t('cash_diff')}</th><th>${arC ? 'ملاحظة' : 'Note'}</th></tr></thead>
+      <tbody>${handovers.length ? handovers.map((h) => `<tr>
+        <td>${when(h.ts)}</td><td>${esc(h.from_employee || '')}</td><td>${esc(h.to_employee || '')}</td>
+        <td>${sar(h.expected || 0)}</td><td>${sar(h.counted || 0)}</td><td>${sar(h.difference || 0)}</td><td>${esc(h.note || '')}</td>
+      </tr>`).join('') : `<tr><td colspan="7" class="muted">${arC ? 'لا توجد عمليات تسليم بعد.' : 'No handovers yet.'}</td></tr>`}</tbody></table>
     </div>`;
 }
 
@@ -4077,6 +4064,7 @@ function wireCash() {
   document.getElementById('cash-withdraw')?.addEventListener('click', () => cashMoveForm('withdraw', reload));
   document.getElementById('cash-deposit')?.addEventListener('click', () => cashMoveForm('deposit', reload));
   document.getElementById('cash-close')?.addEventListener('click', () => closeRegisterForm(reload));
+  document.getElementById('cash-handover')?.addEventListener('click', () => handoverForm(reload));
   $app.querySelectorAll('[data-closing]').forEach((b) => b.addEventListener('click', () => {
     const row = state.cash.recent.find((r) => r.id === Number(b.dataset.closing));
     printClosing(row);
@@ -4130,8 +4118,48 @@ function closeRegisterForm(done) {
   });
 }
 
+async function handoverForm(done) {
+  const s = state.cash?.session;
+  const ar = state.lang === 'ar';
+  if (!s) { toast(ar ? 'افتح الصندوق أولاً.' : 'Open the register first.', true); return; }
+  let employees = [];
+  try { const info = await api('GET', '/api/state'); employees = (info.employees || []).filter((e) => e.name !== s.employee); } catch { /* ignore */ }
+  openModal(`<h2>${ar ? 'تسليم الصندوق لموظف آخر' : 'Cashier handover'}</h2>
+    <p class="muted" style="font-size:12.5px">${ar ? 'ينتقل الصندوق المفتوح إلى الموظف المختار مع توثيق عدّ النقد. تستمر الفواتير في نفس جلسة الصندوق.' : 'The open register moves to the chosen employee with a documented cash count. Sales continue in the same register session.'}</p>
+    <div class="err" id="ho-err" hidden></div>
+    <div class="cash-stats"><div><span>${ar ? 'الموظف الحالي' : 'Current employee'}</span><b>${esc(s.employee || '-')}</b></div>
+      <div><span>${t('expected_cash')}</span><b>${sar(s.expectedCash)}</b></div></div>
+    <label class="field"><span class="req">${ar ? 'الموظف المستلم' : 'Receiving employee'}</span>
+      <select id="ho-to">${employees.length ? employees.map((e) => `<option value="${esc(e.name)}">${esc(e.name)}</option>`).join('') : `<option value="">${ar ? 'لا يوجد موظفون آخرون' : 'No other employees'}</option>`}</select></label>
+    <label class="field"><span class="req">${ar ? 'النقد المعدود (ر.س)' : 'Counted cash (SAR)'}</span><input id="ho-counted" type="number" min="0" step="0.5" value="${money(s.expectedCash)}"></label>
+    <label class="field"><span>${ar ? 'ملاحظة' : 'Note'}</span><input id="ho-note" maxlength="300"></label>
+    <div class="row" style="margin-top:14px"><button class="btn grow" id="ho-save">${ar ? 'تسليم الصندوق' : 'Hand over register'}</button><button class="btn line" id="ho-cancel">${t('cancel')}</button></div>`);
+  document.getElementById('ho-cancel').addEventListener('click', closeModal);
+  document.getElementById('ho-save').addEventListener('click', async () => {
+    try {
+      if (!employees.length) throw new Error(ar ? 'أضف موظفاً آخر أولاً من صفحة الموظفين.' : 'Add another employee first on the Employees page.');
+      const res = await api('POST', '/api/cash/handover', {
+        session_id: s.id, to_employee: document.getElementById('ho-to').value,
+        counted: toHalalas(document.getElementById('ho-counted').value), note: document.getElementById('ho-note').value.trim(), branch_id: state.branchId,
+      });
+      closeModal();
+      toast(ar ? `تم تسليم الصندوق إلى ${res.handover.to_employee}` : `Register handed over to ${res.handover.to_employee}`);
+      await done();
+    } catch (e) { modalError('ho-err', e); }
+  });
+}
+
 function printClosing(session) {
   if (!session) return;
+  // A network printer configured for this branch receives a structured register report.
+  if (printing) {
+    const printer = printing.defaultPrinter(state.branchId);
+    if (printer && printer.transport !== 'browser') {
+      printing.printDocument(printer, printing.buildReportDoc(session), { type: 'register_report' })
+        .then((res) => { if (res.ok) toast(state.lang === 'ar' ? 'تمت طباعة تقرير الصندوق' : 'Register report printed'); });
+      return;
+    }
+  }
   const settings = state.settings.seller || {};
   const html = `<!doctype html><html dir="${state.lang === 'ar' ? 'rtl' : 'ltr'}"><head><meta charset="utf-8">
     <title>${t('closing_report')}</title><style>
@@ -4660,7 +4688,11 @@ function wireDesigner() {
 
 // wire the consolidated receipt designer on the settings screen
 const baseWireSettings = wireSettings;
-wireSettings = function () { baseWireSettings(); wireDesigner(); };
+wireSettings = function () {
+  baseWireSettings(); wireDesigner();
+  alertsUI?.wireSettingsCard();
+  if (printersUI) { printersUI.wire(); printersUI.initSection(); }
+};
 
 // ---------- router wiring ----------
 document.addEventListener('keydown', (event) => {
@@ -4721,7 +4753,24 @@ render = function () {
   else if (state.view === 'employees') wireEmployees();
   else if (state.view === 'branches') wireBranches();
   else if (state.view === 'settings') wireSettings();
+  alertsUI?.wireBell();
+  recovery?.save();
 };
-let offline = null;
-boot().then(() => { offline = initOffline({ state, api, toast, render: () => render(), loadData, openModal, closeModal, sar, esc }); offline.flush(); });
+let offline = null, recovery = null, printing = null, printersUI = null, alertsUI = null;
+boot().then(() => {
+  printing = initPrinting({ state, api, toast, sar, money, esc });
+  printersUI = initPrintersUI({ state, api, esc, toast, openModal, closeModal, can, printing });
+  alertsUI = initAlerts({ state, api, toast, openModal, closeModal, sar, can, esc, render: () => render(), navigate: (view) => { state.view = view; render(); } });
+  recovery = initRecovery({ state, render: () => render(), openModal, closeModal, toast, sar, money, esc });
+  offline = initOffline({ state, api, toast, render: () => render(), loadData, openModal, closeModal, sar, esc });
+  if (state.authed && state.dataReady) {
+    printing.loadPrinters().catch(() => {});
+    alertsUI.load();
+    if (state.view === 'settings') printersUI.initSection();
+    alertsUI.wireBell();
+    setTimeout(() => recovery.offer(), 400);
+  }
+  setInterval(() => { if (state.authed && state.dataReady) alertsUI.load(); }, 60000);
+  offline.flush();
+});
 
