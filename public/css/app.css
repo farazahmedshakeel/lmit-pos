@@ -1068,3 +1068,17 @@ kbd { font-family: inherit; }
 .paper-opts .btn{display:flex;flex-direction:column;gap:2px;padding:12px 4px;font-weight:700}
 .paper-opts small{font-weight:400;font-size:11px;opacity:.8}
 @media print{.paper-back{display:none!important}}
+
+/* Operational alerts and printer management */
+.alerts-btn { position: relative; }
+.alerts-badge { display: inline-block; margin-inline-start: 6px; background: var(--danger, #b23a2c); color: #fff; border-radius: 999px; padding: 0 6px; font-size: 11px; font-weight: 700; line-height: 16px; }
+.alerts-list { display: flex; flex-direction: column; gap: 8px; max-height: 50vh; overflow: auto; }
+.alert-row { display: flex; gap: 10px; align-items: flex-start; padding: 9px 10px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.alert-row.read { opacity: .65; }
+.alert-row.warn { border-inline-start: 3px solid #c58a2a; }
+.alert-row.critical { border-inline-start: 3px solid var(--danger); }
+.alert-row .grow { flex: 1; min-width: 0; }
+.alert-head { display: flex; align-items: center; gap: 8px; margin-bottom: 2px; }
+.printer-agent { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0 10px; padding: 7px 10px; border: 1px dashed var(--line); border-radius: 10px; }
+.printer-info { font-size: 12px; margin-top: 10px; line-height: 1.6; }
+.printer-info b { color: var(--ink); }

@@ -62,11 +62,22 @@ export function initOffline({ state, api, toast, render, loadData, openModal, cl
       <p class="muted">${L('هذه المبيعات رفضها النظام عند الإرسال، مثلاً بسبب نفاد المخزون. راجعها ثم احذفها بعد معالجتها.', 'The store rejected these when syncing, for example because stock ran out. Review each one, then dismiss it.')}</p>
       ${list.map((x, i) => `<div class="card" style="margin-bottom:8px"><b>${new Date(x.at).toLocaleString(ar() ? 'ar-SA' : 'en-GB')}</b> · ${sar(x.total || 0)}
         <div class="muted">${esc(x.error)}</div><div class="muted">${esc((x.lines || []).join('، '))}</div>
-        <button class="btn line sm" data-dismiss="${i}">${L('حذف من القائمة', 'Dismiss')}</button></div>`).join('')}
+        <div class="row" style="margin-top:6px">
+          <button class="btn sm" data-retry-sale="${i}">${L('إعادة الإرسال', 'Retry sync')}</button>
+          <button class="btn line sm" data-dismiss="${i}">${L('حذف من القائمة', 'Dismiss')}</button>
+        </div></div>`).join('')}
       <button class="btn line" id="off-close">${L('إغلاق', 'Close')}</button>`);
     document.getElementById('off-close').addEventListener('click', () => { closeModal(); paint(); });
     document.querySelectorAll('[data-dismiss]').forEach((b) => b.addEventListener('click', () => {
       const l = failedList(); l.splice(Number(b.dataset.dismiss), 1); write(FAILED, l); paint(); closeModal(); reviewFailed();
+    }));
+    document.querySelectorAll('[data-retry-sale]').forEach((b) => b.addEventListener('click', () => {
+      // Re-queue with the same client reference, so the server can never create a second invoice.
+      const l = failedList();
+      const item = l.splice(Number(b.dataset.retrySale), 1)[0];
+      write(FAILED, l);
+      if (item) enqueue({ at: item.at, body: item.body, total: item.total, lines: item.lines });
+      closeModal(); paint(); flush();
     }));
   }
   pill.addEventListener('click', () => { if (failedList().length) reviewFailed(); else flush(); });

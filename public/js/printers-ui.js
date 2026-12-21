@@ -1,0 +1,293 @@
+// Settings > Devices > Printers interface.
+
+const TRANSPORTS = [
+  ['agent', 'Windows Agent (ESC/POS TCP)', 'وكيل Windows (ESC/POS عبر الشبكة)'],
+  ['epson_epos', 'Epson ePOS-Print (iPad supported)', 'Epson ePOS-Print (يدعم iPad)'],
+  ['star_webprnt', 'Star WebPRNT (iPad supported)', 'Star WebPRNT (يدعم iPad)'],
+  ['browser', 'Browser / AirPrint (system dialog)', 'المتصفح / AirPrint (نافذة النظام)'],
+];
+const MANUFACTURERS = ['Epson', 'Star', 'Xprinter', 'Bixolon', 'Rongta', 'Sunmi', 'Gprinter', 'Generic ESC/POS'];
+const ENCODINGS = [['cp1256', 'Windows-1256 (Arabic)'], ['cp1252', 'Windows-1252 (Latin)'], ['utf8', 'UTF-8']];
+
+export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, can, printing }) {
+  const ar = () => state.lang === 'ar';
+  const L = (a, e) => (ar() ? a : e);
+  const fmt = (ts) => (ts ? new Date(ts).toLocaleString(ar() ? 'ar-SA' : 'en-GB') : '-');
+  let agentState = { checked: false, ok: false, error: '' };
+
+  async function load() {
+    try {
+      const [p, j] = await Promise.all([api('GET', '/api/printers'), api('GET', '/api/print-jobs?limit=20')]);
+      state.printers = p.printers || [];
+      state.printJobs = j.jobs || [];
+    } catch { /* keep the last list */ }
+    return state.printers;
+  }
+  function branchName(id) {
+    return (state.branches || []).find((b) => b.id === Number(id))?.name || `#${id || 1}`;
+  }
+  function transportLabel(p) {
+    const t = TRANSPORTS.find((x) => x[0] === p.transport);
+    return t ? (ar() ? t[2] : t[1]) : p.transport;
+  }
+  function statusPill(p) {
+    if (!p.enabled) return `<span class="pill no">${L('معطلة', 'Disabled')}</span>`;
+    if (p.last_status === 'online') return `<span class="pill">${L('متصل', 'Online')}</span>`;
+    if (p.last_status === 'offline') return `<span class="pill no">${L('غير متصل', 'Offline')}</span>`;
+    return `<span class="pill partial">${L('لم يُختبر', 'Not tested')}</span>`;
+  }
+  function jobsRows() {
+    const jobs = state.printJobs || [];
+    if (!jobs.length) return `<tr><td colspan="6" class="muted">${L('لا يوجد سجل طباعة بعد.', 'No print jobs yet.')}</td></tr>`;
+    const typeLabel = { receipt: ['فاتورة', 'Receipt'], duplicate: ['نسخة', 'Duplicate'], refund: ['مرتجع', 'Refund'], register_report: ['تقرير صندوق', 'Register report'], kitchen_ticket: ['تذكرة مطبخ', 'Kitchen ticket'], label: ['ملصق', 'Label'], test: ['اختبار', 'Test'] };
+    const st = { pending: ['بانتظار', 'Pending'], processing: ['قيد الإرسال', 'Processing'], completed: ['تمت', 'Completed'], failed: ['فشلت', 'Failed'] };
+    return jobs.map((j) => `<tr>
+      <td>${fmt(j.ts)}</td>
+      <td>${esc(j.printer_name || '')}</td>
+      <td>${esc(ar() ? (typeLabel[j.type]?.[0] || j.type) : (typeLabel[j.type]?.[1] || j.type))}</td>
+      <td><span class="pill ${j.status === 'failed' ? 'no' : j.status === 'completed' ? '' : 'partial'}">${esc(ar() ? (st[j.status]?.[0] || j.status) : (st[j.status]?.[1] || j.status))}</span>${j.error ? `<div class="muted" style="font-size:11px;max-width:260px">${esc(j.error)}</div>` : ''}</td>
+      <td>${esc(j.created_by || '')}</td>
+      <td style="text-align:end">${j.status === 'failed' ? `<button class="btn line sm" data-job-retry="${j.id}">${L('إعادة', 'Retry')}</button>` : ''}</td>
+    </tr>`).join('');
+  }
+  function sectionHtml() {
+    if (!can('settings.manage')) return '';
+    const list = state.printers || [];
+    const rows = list.map((p) => `<tr>
+      <td><b>${esc(p.name)}</b>${p.is_default ? ` <span class="pill">${L('افتراضي', 'Default')}</span>` : ''}${p.last_error ? `<div class="muted" style="font-size:11px">${esc(p.last_error)}</div>` : ''}</td>
+      <td><div dir="ltr">${esc(p.transport === 'browser' ? 'Browser' : `${p.host}${p.port ? `:${p.port}` : ''}`)}</div><small class="muted">${esc(transportLabel(p))}</small></td>
+      <td>${esc(branchName(p.branch_id))}${p.terminal ? `<br><small class="muted">${esc(p.terminal)}</small>` : ''}</td>
+      <td dir="ltr">${esc(p.paper_width)}mm · ×${p.copies || 1}</td>
+      <td>${statusPill(p)}<br><small class="muted">${p.last_ok_at ? `${L('آخر اختبار', 'Last OK')}: ${fmt(p.last_ok_at)}` : L('لم يُختبر', 'Never tested')}</small></td>
+      <td class="inv-actions">
+        ${p.transport !== 'browser' ? `<button class="btn line sm" data-printer-test="${p.id}">${L('اختبار الاتصال', 'Test')}</button>` : ''}
+        <button class="btn line sm" data-printer-receipt="${p.id}">${L('طباعة اختبار', 'Test receipt')}</button>
+        <button class="btn line sm" data-printer-edit="${p.id}">${L('تعديل', 'Edit')}</button>
+        <button class="btn sm danger" data-printer-del="${p.id}">${L('حذف', 'Delete')}</button>
+      </td>
+    </tr>`).join('');
+    return `<div class="card">
+      <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
+        <div><h2 style="margin:0">${L('الطابعات', 'Printers')}</h2>
+          <p class="muted" style="font-size:12px;margin:2px 0 0">${L('طابعات الحرارة عبر الشبكة (ESC/POS) للفواتير وتقارير الصندوق. تُحفظ إعدادات كل طابعة في المتجر.', 'Network thermal receipt printers (ESC/POS) for receipts and register reports. Each printer is saved in the store.')}</p></div>
+        <div class="row">
+          <button class="btn line sm" id="pr-agent-btn">${L('وكيل الطباعة', 'Print agent')}</button>
+          <button class="btn brass sm" id="pr-add">${L('إضافة طابعة', 'Add printer')}</button>
+        </div>
+      </div>
+      <div class="printer-agent" id="pr-agent-status">
+        ${agentState.checked ? (agentState.ok
+          ? `<span class="pill">${L('وكيل Windows متصل', 'Windows agent connected')}</span> <small class="muted">${esc(agentState.url || '')}</small>`
+          : `<span class="pill no">${L('وكيل Windows غير متصل', 'Windows agent not detected')}</span> <small class="muted">${esc(agentState.error || '')}</small>`) : `<small class="muted">${L('جار التحقق من وكيل الطباعة...', 'Checking print agent...')}</small>`}
+      </div>
+      <div class="prod-table-wrap"><table class="list">
+        <thead><tr><th>${L('الطابعة', 'Printer')}</th><th>${L('العنوان', 'Address')}</th><th>${L('الفرع', 'Branch')}</th><th>${L('الورق', 'Paper')}</th><th>${L('الحالة', 'Status')}</th><th></th></tr></thead>
+        <tbody>${rows || `<tr><td colspan="6" class="muted">${L('لا توجد طابعات. أضف طابعة شبكة أو استخدم نافذة طباعة المتصفح.', 'No printers yet. Add a network printer or use the browser print dialog.')}</td></tr>`}</tbody>
+      </table></div>
+      <div class="printer-info muted">
+        <b>${L('iPad / Safari:', 'iPad / Safari:')}</b>
+        ${L('المتصفح لا يستطيع الاتصال بطابعة عبر TCP مباشرة. استخدم طابعة تدعم Epson ePOS-Print أو Star WebPRNT عبر الشبكة، أو وكيل طباعة محلي. AirPrint متاح كخيار إضافي عبر نافذة الطباعة فقط، ولا يدعم قص الورق أو درج النقود.', 'Safari cannot open raw TCP printer connections. Use a printer that supports Epson ePOS-Print or Star WebPRNT on the network, or a local print relay. AirPrint is an extra option through the system dialog only; it does not cut paper or open the cash drawer.')}
+      </div>
+    </div>
+    <div class="card">
+      <h2>${L('سجل الطباعة', 'Print history')}</h2>
+      <div class="prod-table-wrap"><table class="list">
+        <thead><tr><th>${L('الوقت', 'Time')}</th><th>${L('الطابعة', 'Printer')}</th><th>${L('النوع', 'Type')}</th><th>${L('الحالة', 'Status')}</th><th>${L('بواسطة', 'By')}</th><th></th></tr></thead>
+        <tbody id="pr-jobs-body">${jobsRows()}</tbody>
+      </table></div>
+    </div>`;
+  }
+
+  async function refreshAgent() {
+    const h = await printing.agentHealth();
+    agentState = { checked: true, ok: h.ok, error: h.error || '', url: h.url || printing.getAgentConfig?.().url };
+    const el = document.getElementById('pr-agent-status');
+    if (el) el.innerHTML = h.ok
+      ? `<span class="pill">${L('وكيل Windows متصل', 'Windows agent connected')}</span> <small class="muted">${esc(h.url || '')} · v${esc(h.version || '')}</small>`
+      : `<span class="pill no">${L('وكيل Windows غير متصل', 'Windows agent not detected')}</span> <small class="muted">${esc(agentState.error || '')}</small>`;
+    return h;
+  }
+
+  function agentModal() {
+    const cfg = printing.getAgentConfig ? printing.getAgentConfig() : { url: '', token: '' };
+    openModal(`<h2>${L('وكيل الطباعة', 'SnS Print Agent')}</h2>
+      <p class="muted" style="font-size:12.5px">${L('وكيل خفيف يعمل في الخلفية على جهاز Windows ويرسل أوامر ESC/POS إلى طابعات الشبكة. ثبّته من مجلد agent في المشروع ثم أدخل العنوان والرمز هنا.', 'A small background service for Windows that sends ESC/POS to network printers. Install it from the agent folder in the project, then enter its address and token here.')}</p>
+      <label class="field"><span>${L('عنوان الوكيل المحلي', 'Local agent address')}</span><input id="ag-url" dir="ltr" value="${esc(cfg.url)}" placeholder="http://127.0.0.1:17890"></label>
+      <label class="field"><span>${L('رمز الوكيل', 'Agent token')}</span><input id="ag-token" dir="ltr" type="password" autocomplete="off" value="${esc(cfg.token)}" placeholder="${L('نفس الرمز في config.json', 'Same token as config.json')}"></label>
+      <p class="muted" style="font-size:12px">${L('لا يُرسل الرمز إلى الإنترنت؛ يُستخدم فقط للاتصال بالوكيل على هذا الجهاز.', 'The token is never sent to the internet; it is only used for the agent on this device.')}</p>
+      <div class="err" id="ag-err" hidden></div>
+      <div class="row" style="margin-top:12px">
+        <button class="btn line grow" id="ag-test">${L('اختبار الاتصال', 'Test connection')}</button>
+        <button class="btn grow" id="ag-save">${L('حفظ', 'Save')}</button>
+        <button class="btn line" id="ag-cancel">${L('إلغاء', 'Cancel')}</button>
+      </div>`);
+    document.getElementById('ag-cancel').addEventListener('click', closeModal);
+    document.getElementById('ag-save').addEventListener('click', async () => {
+      printing.setAgentConfig({ url: document.getElementById('ag-url').value.trim(), token: document.getElementById('ag-token').value.trim() });
+      const h = await refreshAgent();
+      if (h.ok) { toast(L('تم الحفظ والاتصال بالوكيل', 'Saved and connected to the agent')); closeModal(); }
+      else { const e = document.getElementById('ag-err'); e.textContent = h.error || L('تعذر الاتصال بالوكيل', 'Agent not reachable'); e.hidden = false; }
+    });
+    document.getElementById('ag-test').addEventListener('click', async () => {
+      printing.setAgentConfig({ url: document.getElementById('ag-url').value.trim(), token: document.getElementById('ag-token').value.trim() });
+      const h = await refreshAgent();
+      const e = document.getElementById('ag-err');
+      e.textContent = h.ok ? L('الوكيل يعمل', 'Agent is running') : (h.error || L('تعذر الاتصال بالوكيل', 'Agent not reachable'));
+      e.hidden = false; e.style.color = h.ok ? 'var(--ok)' : '';
+    });
+  }
+
+  function printerForm(existing) {
+    const p = existing || {
+      name: '', transport: 'agent', host: '', port: 9100, manufacturer: 'Generic ESC/POS', model: '',
+      branch_id: state.branchId || 1, terminal: '', paper_width: '80', copies: 1, autocut: true,
+      encoding: 'cp1256', arabic: true, drawer: false, is_default: (state.printers || []).length === 0, enabled: true,
+    };
+    const branches = (state.branches && state.branches.length ? state.branches : [{ id: 1, name: 'Main' }]);
+    openModal(`<h2>${existing ? L('تعديل طابعة', 'Edit printer') : L('إضافة طابعة', 'Add printer')}</h2>
+      <div class="err" id="prf-err" hidden></div>
+      <div class="settings-form-grid">
+        <label class="field"><span class="req">${L('اسم الطابعة', 'Printer name')}</span><input id="prf-name" value="${esc(p.name)}" placeholder="${L('طابعة الكاشير', 'Cashier printer')}"></label>
+        <label class="field"><span>${L('نوع الاتصال', 'Connection type')}</span><select id="prf-transport">${TRANSPORTS.map(([v, e, a]) => `<option value="${v}" ${p.transport === v ? 'selected' : ''}>${esc(ar() ? a : e)}</option>`).join('')}</select></label>
+        <label class="field"><span>${L('الفرع', 'Branch')}</span><select id="prf-branch">${branches.map((b) => `<option value="${b.id}" ${Number(p.branch_id) === Number(b.id) ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select></label>
+        <label class="field"><span>${L('الجهاز / الطرفية', 'Terminal')}</span><input id="prf-terminal" value="${esc(p.terminal || '')}" placeholder="${L('كاشير 1', 'Counter 1')}"></label>
+        <label class="field" id="prf-host-wrap"><span class="req">${L('عنوان IP', 'IP address')}</span><input id="prf-host" dir="ltr" value="${esc(p.host || '')}" placeholder="192.168.1.50"></label>
+        <label class="field" id="prf-port-wrap"><span>${L('المنفذ', 'Port')}</span><input id="prf-port" dir="ltr" type="number" min="1" max="65535" value="${Number(p.port) || 9100}"></label>
+        <label class="field"><span>${L('الشركة المصنعة', 'Manufacturer')}</span><select id="prf-make">${MANUFACTURERS.map((m) => `<option value="${m}" ${p.manufacturer === m ? 'selected' : ''}>${m}</option>`).join('')}</select></label>
+        <label class="field"><span>${L('الطراز', 'Model')}</span><input id="prf-model" dir="ltr" value="${esc(p.model || '')}" placeholder="TM-T88VI"></label>
+        <label class="field"><span>${L('عرض الورق', 'Paper width')}</span><select id="prf-paper">${['58', '80'].map((w) => `<option value="${w}" ${String(p.paper_width) === w ? 'selected' : ''}>${w} mm</option>`).join('')}</select></label>
+        <label class="field"><span>${L('عدد النسخ', 'Copies')}</span><input id="prf-copies" type="number" min="1" max="5" value="${Number(p.copies) || 1}"></label>
+        <label class="field"><span>${L('الترميز', 'Encoding')}</span><select id="prf-enc">${ENCODINGS.map(([v, l]) => `<option value="${v}" ${p.encoding === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      </div>
+      <div class="row" style="gap:14px;flex-wrap:wrap;margin:8px 0">
+        <label class="row"><input type="checkbox" id="prf-arabic" ${p.arabic !== 0 && p.arabic !== false ? 'checked' : ''}> <span>${L('دعم النص العربي', 'Arabic text support')}</span></label>
+        <label class="row"><input type="checkbox" id="prf-cut" ${p.autocut !== 0 && p.autocut !== false ? 'checked' : ''}> <span>${L('قص الورق تلقائياً (إن دعمتها الطابعة)', 'Auto paper cut (if supported)')}</span></label>
+        <label class="row"><input type="checkbox" id="prf-drawer" ${p.drawer ? 'checked' : ''}> <span>${L('فتح درج النقود عند الدفع النقدي', 'Open cash drawer on cash payment')}</span></label>
+        <label class="row"><input type="checkbox" id="prf-default" ${p.is_default ? 'checked' : ''}> <span>${L('الطابعة الافتراضية للفواتير', 'Default receipt printer')}</span></label>
+        <label class="row"><input type="checkbox" id="prf-enabled" ${p.enabled !== 0 && p.enabled !== false ? 'checked' : ''}> <span>${L('مفعلة', 'Enabled')}</span></label>
+      </div>
+      <p class="muted" style="font-size:12px">${L('القص ودرج النقود والترميز العربي تعتمد على طراز الطابعة وبرنامجها. لا يُعتبر الأمر ناجحاً إلا بعد تأكيد الطابعة.', 'Cutting, cash drawer and Arabic encoding depend on the printer model and firmware. A command is not reported as successful until the printer confirms it.')}</p>
+      <div class="row" style="margin-top:10px">
+        <button class="btn grow" id="prf-save">${L('حفظ', 'Save')}</button>
+        <button class="btn line" id="prf-cancel">${L('إلغاء', 'Cancel')}</button>
+      </div>`);
+    const syncTransport = () => {
+      const t = document.getElementById('prf-transport').value;
+      const net = t !== 'browser';
+      document.getElementById('prf-host-wrap').hidden = !net;
+      document.getElementById('prf-port-wrap').hidden = !net;
+      const port = document.getElementById('prf-port');
+      if (!existing && net) port.value = t === 'agent' ? 9100 : 80;
+      if (t === 'epson_epos' || t === 'star_webprnt') {
+        document.getElementById('prf-arabic').checked = false;
+      }
+    };
+    document.getElementById('prf-transport').addEventListener('change', syncTransport);
+    syncTransport();
+    document.getElementById('prf-cancel').addEventListener('click', closeModal);
+    document.getElementById('prf-save').addEventListener('click', async () => {
+      const err = document.getElementById('prf-err');
+      err.hidden = true;
+      const transport = document.getElementById('prf-transport').value;
+      const host = document.getElementById('prf-host').value.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
+      const port = Number(document.getElementById('prf-port').value);
+      const name = document.getElementById('prf-name').value.trim();
+      if (!name) { err.textContent = L('أدخل اسم الطابعة.', 'Enter a printer name.'); err.hidden = false; return; }
+      if (transport !== 'browser') {
+        if (!/^[A-Za-z0-9.\-:\[\]]+$/.test(host)) { err.textContent = L('أدخل عنوان IP أو اسم جهاز صحيح بدون http.', 'Enter a valid IP address or hostname without http.'); err.hidden = false; return; }
+        if (!Number.isInteger(port) || port < 1 || port > 65535) { err.textContent = L('أدخل منفذاً صحيحاً بين 1 و 65535.', 'Enter a valid port between 1 and 65535.'); err.hidden = false; return; }
+      }
+      const body = {
+        name, transport, host: transport === 'browser' ? '' : host, port: transport === 'browser' ? 0 : port,
+        manufacturer: document.getElementById('prf-make').value, model: document.getElementById('prf-model').value.trim(),
+        branch_id: Number(document.getElementById('prf-branch').value), terminal: document.getElementById('prf-terminal').value.trim(),
+        paper_width: document.getElementById('prf-paper').value, copies: Number(document.getElementById('prf-copies').value) || 1,
+        autocut: document.getElementById('prf-cut').checked, encoding: document.getElementById('prf-enc').value,
+        arabic: document.getElementById('prf-arabic').checked, drawer: document.getElementById('prf-drawer').checked,
+        is_default: document.getElementById('prf-default').checked, enabled: document.getElementById('prf-enabled').checked,
+      };
+      try {
+        await printing.savePrinter(existing ? { ...body, id: existing.id } : body);
+        await load();
+        closeModal(); renderPrintersSection();
+        toast(L('تم حفظ الطابعة', 'Printer saved'));
+      } catch (e) { err.textContent = e.message; err.hidden = false; }
+    });
+  }
+
+  async function testConnection(p) {
+    if (p.transport === 'agent') {
+      try {
+        const res = await printing.agentProbe(p.host, Number(p.port) || 9100);
+        await printing.reportStatus(p.id, !!res.ok, res.ok ? '' : (res.error || 'No connection'), 'test');
+        toast(res.ok ? L('الطابعة متصلة', 'Printer is reachable') : (res.error || L('تعذر الاتصال بالطابعة', 'Printer is not reachable')), !res.ok);
+      } catch (e) {
+        await printing.reportStatus(p.id, false, e.message, 'test');
+        toast(e.message, true);
+      }
+    } else {
+      // ePOS / WebPRNT: the browser can only confirm an HTTP response. Safari may
+      // block cross-origin reads; in that case the user must send a test receipt.
+      const port = Number(p.port) || 80;
+      const url = `http://${p.host}${port !== 80 ? `:${port}` : ''}/`;
+      try {
+        const ctrl = new AbortController(); const timer = setTimeout(() => ctrl.abort(), 5000);
+        let res;
+        try { res = await fetch(url, { mode: 'cors', signal: ctrl.signal }); } finally { clearTimeout(timer); }
+        const ok = res.type !== 'opaque';
+        await printing.reportStatus(p.id, ok, ok ? '' : 'Opaque reply; send a test receipt to confirm.', 'test');
+        toast(ok ? L('الطابعة تستجيب على الشبكة. أرسل إيصال اختبار للتأكيد.', 'Printer answers on the network. Send a test receipt to confirm.') : L('لا يمكن تأكيد رد الطابعة من المتصفح. أرسل إيصال اختبار.', 'The browser cannot confirm the device reply. Send a test receipt.'), !ok);
+      } catch {
+        await printing.reportStatus(p.id, false, 'Connection test failed or blocked by CORS', 'test');
+        toast(L('تعذر اختبار الاتصال من المتصفح. تأكد من العنوان أو أرسل إيصال اختبار.', 'Could not test from the browser. Check the address or send a test receipt.'), true);
+      }
+    }
+    await load();
+    renderPrintersSection();
+  }
+
+  function renderPrintersSection() {
+    const host = document.getElementById('settings-printers-body');
+    if (host) { host.innerHTML = sectionHtml(); wire(); }
+  }
+
+  function wire() {
+    document.getElementById('pr-add')?.addEventListener('click', () => printerForm(null));
+    document.getElementById('pr-agent-btn')?.addEventListener('click', agentModal);
+    document.querySelectorAll('[data-printer-edit]').forEach((b) => b.addEventListener('click', () => {
+      const p = (state.printers || []).find((x) => x.id === Number(b.dataset.printerEdit));
+      if (p) printerForm(p);
+    }));
+    document.querySelectorAll('[data-printer-del]').forEach((b) => b.addEventListener('click', async () => {
+      if (!confirm(L('حذف هذه الطابعة؟', 'Delete this printer?'))) return;
+      try { await printing.deletePrinter(Number(b.dataset.printerDel)); await load(); renderPrintersSection(); }
+      catch (e) { toast(e.message, true); }
+    }));
+    document.querySelectorAll('[data-printer-test]').forEach((b) => b.addEventListener('click', async () => {
+      const p = (state.printers || []).find((x) => x.id === Number(b.dataset.printerTest));
+      if (p) await testConnection(p);
+    }));
+    document.querySelectorAll('[data-printer-receipt]').forEach((b) => b.addEventListener('click', async () => {
+      const p = (state.printers || []).find((x) => x.id === Number(b.dataset.printerReceipt));
+      if (!p) return;
+      if (p.transport === 'browser') { toast(L('طابعة المتصفح تستخدم نافذة الطباعة العادية.', 'Browser printers use the normal print dialog.')); return; }
+      const res = await printing.testReceipt(p);
+      if (res.ok) toast(L('تمت طباعة إيصال الاختبار', 'Test receipt printed'));
+      await load(); renderPrintersSection();
+    }));
+    document.querySelectorAll('[data-job-retry]').forEach((b) => b.addEventListener('click', async () => {
+      const job = (state.printJobs || []).find((j) => j.id === Number(b.dataset.jobRetry));
+      if (!job) return;
+      await printing.retryJob(job);
+      await load(); renderPrintersSection();
+    }));
+  }
+
+  async function initSection() {
+    await load();
+    renderPrintersSection();
+    refreshAgent();
+  }
+
+  return { load, sectionHtml, wire, initSection, refreshAgent, renderPrintersSection, agentState: () => agentState };
+}

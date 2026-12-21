@@ -138,6 +138,33 @@ CREATE TABLE IF NOT EXISTS held_carts(
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, employee TEXT NOT NULL DEFAULT '',
   label TEXT NOT NULL DEFAULT '', payload TEXT NOT NULL, branch_id INTEGER NOT NULL DEFAULT 1
 );
+CREATE TABLE IF NOT EXISTS alerts(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, type TEXT NOT NULL,
+  severity TEXT NOT NULL DEFAULT 'warn', title TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '',
+  branch_id INTEGER NOT NULL DEFAULT 1, ref TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'unread', read_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS cash_handovers(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL, ts INTEGER NOT NULL,
+  from_employee TEXT NOT NULL DEFAULT '', to_employee TEXT NOT NULL DEFAULT '',
+  counted INTEGER NOT NULL DEFAULT 0, expected INTEGER NOT NULL DEFAULT 0, difference INTEGER NOT NULL DEFAULT 0,
+  note TEXT NOT NULL DEFAULT '', branch_id INTEGER NOT NULL DEFAULT 1, created_by TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS printers(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, transport TEXT NOT NULL DEFAULT 'agent',
+  host TEXT NOT NULL DEFAULT '', port INTEGER NOT NULL DEFAULT 0, manufacturer TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL DEFAULT '', branch_id INTEGER NOT NULL DEFAULT 1, terminal TEXT NOT NULL DEFAULT '',
+  paper_width TEXT NOT NULL DEFAULT '80', copies INTEGER NOT NULL DEFAULT 1, autocut INTEGER NOT NULL DEFAULT 1,
+  encoding TEXT NOT NULL DEFAULT 'cp1256', arabic INTEGER NOT NULL DEFAULT 1, drawer INTEGER NOT NULL DEFAULT 0,
+  is_default INTEGER NOT NULL DEFAULT 0, enabled INTEGER NOT NULL DEFAULT 1,
+  last_status TEXT NOT NULL DEFAULT '', last_ok_at INTEGER, last_error TEXT NOT NULL DEFAULT '', last_error_at INTEGER,
+  created_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS print_jobs(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL, ts INTEGER NOT NULL, type TEXT NOT NULL DEFAULT 'receipt',
+  printer_id INTEGER, printer_name TEXT NOT NULL DEFAULT '', sale_id INTEGER, status TEXT NOT NULL DEFAULT 'pending',
+  attempts INTEGER NOT NULL DEFAULT 0, payload TEXT NOT NULL DEFAULT '{}', error TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL DEFAULT '', branch_id INTEGER NOT NULL DEFAULT 1, completed_at INTEGER, updated_at INTEGER
+);
 `;
 
 const DEFAULT_SETTINGS = {
@@ -149,6 +176,12 @@ const DEFAULT_SETTINGS = {
     phone: '', email: '', currency: 'SAR', currency_decimals: 2, quantity_decimals: 2,
     allow_negative: false, expiry_alert: true, allow_loss: false, show_profit: false, merge_returns: false,
     vat_included: true, vat_enabled: true, vat_rate: 15, timezone: 'Asia/Riyadh', credit_sales: true, receipts_per_sale: 1,
+    offline_enabled: true, offline_cash_only: true,
+  },
+  alerts: {
+    low_stock: true, payment_failed: true, printer_failed: true, unusual_discount: true,
+    excessive_refund: true, register_discrepancy: true, discount_pct: 15, refund_amount: 50000,
+    refund_count: 3, cash_diff: 2000,
   },
   receipt: {
     header_ar: 'أهلاً بكم', header_en: 'Welcome',
@@ -355,6 +388,7 @@ export class Pos extends DurableObject {
       const secols = this.sql.exec('PRAGMA table_info(sessions)').toArray().map((c) => c.name);
       for (const [col, type] of [['employee_id', 'INTEGER'], ['role', "TEXT NOT NULL DEFAULT 'owner'"]])
         if (!secols.includes(col)) this.sql.exec(`ALTER TABLE sessions ADD COLUMN ${col} ${type}`);
+      try { this.sql.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_sales_client_ref ON sales(client_ref) WHERE client_ref IS NOT NULL AND client_ref <> ''"); } catch { /* older duplicate references: lookup still protects */ }
       for (const [key, value] of Object.entries(DEFAULT_SETTINGS))
         this.sql.exec('INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)', key, JSON.stringify(value));
       // The invoice barcode is opt-in. Existing tenants created by older builds
@@ -477,6 +511,62 @@ export class Pos extends DurableObject {
     const actor = user?.name || (user ? 'owner' : 'system');
     this.sql.exec('INSERT INTO audit_log(ts,actor,action,entity,entity_id,detail,branch_id) VALUES(?,?,?,?,?,?,?)',
       Date.now(), actor, action, entity, String(entityId ?? ''), typeof detail === 'string' ? detail : JSON.stringify(detail ?? ''), branchId);
+  }
+  alertSettings() {
+    const saved = this.getSetting('alerts') || {};
+    const out = { ...DEFAULT_SETTINGS.alerts };
+    for (const key of ['low_stock', 'payment_failed', 'printer_failed', 'unusual_discount', 'excessive_refund', 'register_discrepancy'])
+      if (saved[key] !== undefined) out[key] = !!saved[key];
+    for (const key of ['discount_pct', 'refund_amount', 'refund_count', 'cash_diff']) {
+      const n = Math.round(Number(saved[key]));
+      if (Number.isFinite(n) && n >= 0) out[key] = n;
+    }
+    return out;
+  }
+  raiseAlert({ type, severity = 'warn', title, detail = '', branchId = 1, ref = '', dedupe = true }) {
+    try {
+      if (dedupe) {
+        const existing = this.one("SELECT id FROM alerts WHERE type=? AND ref=? AND status<>'read'", type, String(ref || ''));
+        if (existing) return existing.id;
+      }
+      return this.run('INSERT INTO alerts(ts,type,severity,title,detail,branch_id,ref,status) VALUES(?,?,?,?,?,?,?,?)',
+        Date.now(), type, severity, String(title || '').slice(0, 200), String(detail || '').slice(0, 500), branchId || 1, String(ref || ''), 'unread');
+    } catch { return 0; }
+  }
+  printerFields(body, existing) {
+    const pickStr = (key, max, req = false) => this.vStr(body[key] !== undefined ? body[key] : (existing ? existing[key] : ''), key, { max, req });
+    const bool = (key, fallback) => {
+      const value = body[key] !== undefined ? body[key] : (existing ? existing[key] : fallback);
+      return value === true || value === 1 || value === '1' || value === 'true' ? 1 : 0;
+    };
+    const transport = ['agent', 'epson_epos', 'star_webprnt', 'browser'].includes(body.transport) ? body.transport
+      : (existing?.transport && ['agent', 'epson_epos', 'star_webprnt', 'browser'].includes(existing.transport) ? existing.transport : 'agent');
+    const name = pickStr('name', 60, true);
+    let host = '', port = 0;
+    if (transport !== 'browser') {
+      host = (body.host !== undefined ? String(body.host) : String(existing?.host || '')).trim();
+      if (!host) throw { status: 400, code: 'invalid', message: 'Enter the printer IP address or hostname.' };
+      // Only a bare IP address or hostname is valid: no http://, no path, no spaces.
+      if (/[:\/\\\s]/.test(host.replace(/^\[[0-9a-fA-F:]+\]$/, '')) || !/^[A-Za-z0-9.\-:[\]]+$/.test(host) || host.length > 100)
+        throw { status: 400, code: 'invalid', message: 'Enter a valid printer IP address or hostname without http or a path.' };
+      port = this.vInt(body.port !== undefined ? body.port : (existing?.port || (transport === 'agent' ? 9100 : 80)), 'port', { min: 1, max: 65535 });
+    }
+    const branchId = Number(body.branch_id !== undefined ? body.branch_id : (existing?.branch_id || this.defaultBranch().id));
+    if (!this.one('SELECT id FROM branches WHERE id=?', branchId)) throw { status: 400, code: 'invalid', message: 'Choose a valid branch.' };
+    const paper = String(body.paper_width !== undefined ? body.paper_width : (existing?.paper_width || '80'));
+    const encoding = body.encoding !== undefined ? body.encoding : (existing?.encoding || 'cp1256');
+    return {
+      name, transport, host, port,
+      manufacturer: pickStr('manufacturer', 40), model: pickStr('model', 60), branch_id: branchId,
+      terminal: pickStr('terminal', 40), paper_width: ['58', '80'].includes(paper) ? paper : '80',
+      copies: this.vInt(body.copies !== undefined ? body.copies : (existing?.copies ?? 1), 'copies', { min: 1, max: 5 }),
+      autocut: bool('autocut', 1), encoding: ['cp1256', 'cp1252', 'utf8'].includes(encoding) ? encoding : 'cp1256',
+      arabic: bool('arabic', 1), drawer: bool('drawer', 0), is_default: bool('is_default', 0), enabled: bool('enabled', 1),
+    };
+  }
+  printerOut(row) {
+    if (!row) return null;
+    return { ...row, autocut: !!row.autocut, arabic: !!row.arabic, drawer: !!row.drawer, is_default: !!row.is_default, enabled: !!row.enabled };
   }
 
   // Platform-owned administration calls. These are Durable Object RPC methods,
@@ -798,8 +888,9 @@ export class Pos extends DurableObject {
     if (path === '/api/products/import' && method === 'POST') {
       const importer = await this.requireUser(request, 'products.manage');
       const body = await this.readBody(request);
-      if (!Array.isArray(body.products) || !body.products.length || body.products.length > 5000)
-        throw { status: 400, code: 'invalid', message: 'Send between 1 and 5000 products.' };
+      if (!Array.isArray(body.products) || !body.products.length || body.products.length > 25000)
+        throw { status: 400, code: 'invalid', message: 'Send between 1 and 25000 products.' };
+      const branch = this.branchFor(importer, body.branch_id);
       const result = this.ctx.storage.transactionSync(() => {
         let inserted = 0, updated = 0;
         for (const [index, raw] of body.products.entries()) {
@@ -811,6 +902,7 @@ export class Pos extends DurableObject {
           const product = {
             name_ar: nameAr || nameEn, name_en: nameEn || nameAr,
             category: this.vStr(raw.category ?? '', `row ${row} category`, { max: 60 }),
+            sku: this.vStr(raw.sku ?? '', `row ${row} sku`, { max: 60 }),
             barcode,
             unit: this.vStr(raw.unit ?? '', `row ${row} unit`, { max: 30 }),
             price: this.vInt(raw.price ?? 0, `row ${row} price`, { max: 100_000_000 }),
@@ -820,6 +912,7 @@ export class Pos extends DurableObject {
             expiry: this.vStr(raw.expiry ?? '', `row ${row} expiry`, { max: 20 }),
             stop_sale: raw.stop_sale === true || raw.stop_sale === 1 || ['1', 'true', 'yes'].includes(String(raw.stop_sale).toLowerCase()) ? 1 : 0,
             note: this.vStr(raw.note ?? '', `row ${row} note`, { max: 200 }),
+            description: this.vStr(raw.description ?? '', `row ${row} description`, { max: 400 }),
             discount: this.vInt(raw.discount ?? 0, `row ${row} discount`, { min: 0, max: 100 }),
             tax: this.vInt(raw.tax ?? 15, `row ${row} tax`, { min: 0, max: 100 }),
             active: raw.active === false || raw.active === 0 || ['0', 'false', 'no', 'archived'].includes(String(raw.active).toLowerCase()) ? 0 : 1,
@@ -827,17 +920,22 @@ export class Pos extends DurableObject {
           };
           const existing = barcode ? this.one('SELECT * FROM products WHERE barcode=?', barcode) : null;
           if (existing) {
-            this.sql.exec('UPDATE products SET name_ar=?,name_en=?,category=?,barcode=?,unit=?,price=?,cost=?,stock=?,low_stock=?,expiry=?,stop_sale=?,note=?,discount=?,tax=?,active=?,sort=? WHERE id=?',
-              product.name_ar, product.name_en, product.category, product.barcode, product.unit, product.price, product.cost, product.stock, product.low_stock, product.expiry, product.stop_sale, product.note, product.discount, product.tax, product.active, product.sort, existing.id);
-            this.setStock(existing.id, this.defaultBranch().id, product.stock, { kind: 'import', employee: importer.name });
+            this.sql.exec(`UPDATE products SET name_ar=?,name_en=?,category=?,sku=?,barcode=?,unit=?,price=?,cost=?,stock=?,low_stock=?,
+              expiry=?,stop_sale=?,note=?,description=?,discount=?,tax=?,active=?,sort=? WHERE id=?`,
+              product.name_ar, product.name_en, product.category, product.sku || existing.sku || '', product.barcode, product.unit, product.price, product.cost, product.stock, product.low_stock,
+              product.expiry, product.stop_sale, product.note, product.description || existing.description || '', product.discount, product.tax, product.active, product.sort, existing.id);
+            this.setStock(existing.id, branch.id, product.stock, { kind: 'import', employee: importer.name });
             updated++;
           } else {
-            const newId = this.run('INSERT INTO products(name_ar,name_en,category,barcode,unit,price,cost,stock,low_stock,expiry,stop_sale,note,discount,tax,active,sort) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-              product.name_ar, product.name_en, product.category, product.barcode, product.unit, product.price, product.cost, product.stock, product.low_stock, product.expiry, product.stop_sale, product.note, product.discount, product.tax, product.active, product.sort);
-            this.setStock(newId, this.defaultBranch().id, product.stock, { kind: 'import', employee: importer.name });
+            const newId = this.run(`INSERT INTO products(name_ar,name_en,category,sku,barcode,unit,price,cost,stock,low_stock,expiry,stop_sale,note,description,discount,tax,active,sort)
+              VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+              product.name_ar, product.name_en, product.category, product.sku, product.barcode, product.unit, product.price, product.cost, product.stock, product.low_stock,
+              product.expiry, product.stop_sale, product.note, product.description, product.discount, product.tax, product.active, product.sort);
+            this.setStock(newId, branch.id, product.stock, { kind: 'import', employee: importer.name });
             inserted++;
           }
         }
+        this.audit(importer, 'products.import', 'product', 0, { inserted, updated, branch: branch.id }, branch.id);
         return { inserted, updated };
       });
       return json({ ok: true, ...result });
@@ -994,7 +1092,7 @@ export class Pos extends DurableObject {
         const store = { ...DEFAULT_SETTINGS.store, ...this.getSetting('store') };
         const receipt = this.receiptSettings();
         return json({
-          settings: { seller, store, receipt, prefix: this.getSetting('prefix') || 'SNS' },
+          settings: { seller, store, receipt, prefix: this.getSetting('prefix') || 'SNS', alerts: this.alertSettings() },
           branches: this.all('SELECT id,name,phone,address,active FROM branches ORDER BY id'),
         });
       }
@@ -1041,7 +1139,22 @@ export class Pos extends DurableObject {
             credit_sales: st.credit_sales ?? current.credit_sales,
             vat_included: st.vat_included ?? current.vat_included,
             vat_enabled: st.vat_enabled ?? current.vat_enabled,
+            offline_enabled: st.offline_enabled ?? current.offline_enabled,
+            offline_cash_only: st.offline_cash_only ?? current.offline_cash_only,
           });
+        }
+        if (body.alerts) {
+          const cur = this.alertSettings();
+          const a = body.alerts;
+          const next = { ...cur };
+          for (const key of ['low_stock', 'payment_failed', 'printer_failed', 'unusual_discount', 'excessive_refund', 'register_discrepancy'])
+            if (a[key] !== undefined) next[key] = !!a[key];
+          const bounds = { discount_pct: 100, refund_amount: 100_000_000, refund_count: 1000, cash_diff: 100_000_000 };
+          for (const [key, max] of Object.entries(bounds)) {
+            const n = Math.round(Number(a[key]));
+            if (a[key] !== undefined && Number.isFinite(n) && n >= 0) next[key] = Math.min(max, n);
+          }
+          this.setSetting('alerts', next);
         }
         if (body.receipt) {
           const current = this.receiptSettings();
@@ -1091,7 +1204,7 @@ export class Pos extends DurableObject {
         const receipt = this.receiptSettings();
         const account = this.getSetting('account') || {};
         return json({
-          settings: { seller, store, receipt, prefix: this.getSetting('prefix') || 'SNS' },
+          settings: { seller, store, receipt, prefix: this.getSetting('prefix') || 'SNS', alerts: this.alertSettings() },
           account: { email: account.email || '' },
         });
       }
@@ -1734,6 +1847,7 @@ export class Pos extends DurableObject {
         session: session ? this.sessionSummary(session) : null,
         recent: this.all('SELECT * FROM cash_sessions ORDER BY id DESC LIMIT 20'),
         registers: this.all('SELECT DISTINCT register FROM cash_sessions'),
+        handovers: this.all('SELECT * FROM cash_handovers WHERE branch_id=? ORDER BY id DESC LIMIT 20', branch.id),
       });
     }
     if (path === '/api/cash/open' && method === 'POST') {
@@ -1779,6 +1893,15 @@ export class Pos extends DurableObject {
       this.sql.exec(`UPDATE cash_sessions SET status='closed', closed_at=?, counted=?, expected=?, difference=?, note=?, closed_by=? WHERE id=?`,
         Date.now(), counted, expected, difference, this.vStr(body.note ?? '', 'note', { max: 300 }), user.name || 'owner', session.id);
       this.audit(user, 'register.close', 'cash_session', session.id, { counted, expected, difference }, session.branch_id);
+      const closeCfg = this.alertSettings();
+      const allowedDiff = Number(closeCfg.cash_diff ?? 2000);
+      if (closeCfg.register_discrepancy && allowedDiff >= 0 && Math.abs(difference) >= allowedDiff && difference !== 0) {
+        this.raiseAlert({
+          type: 'register_discrepancy', severity: Math.abs(difference) >= allowedDiff * 3 ? 'critical' : 'warn',
+          title: `Register closing difference ${money(difference)}`, detail: `${session.register} · counted ${money(counted)} vs expected ${money(expected)}`,
+          branchId: session.branch_id, ref: `close-${session.id}`,
+        });
+      }
       return json({ session: this.sessionSummary(this.one('SELECT * FROM cash_sessions WHERE id=?', session.id)) });
     }
     if (path === '/api/cash/reopen' && method === 'POST') {
@@ -1792,6 +1915,52 @@ export class Pos extends DurableObject {
         reopened_at=?, reopen_reason=? WHERE id=?`, Date.now(), reason, session.id);
       this.audit(user, 'register.reopen', 'cash_session', session.id, { reason }, session.branch_id);
       return json({ session: this.sessionSummary(this.one('SELECT * FROM cash_sessions WHERE id=?', session.id)) });
+    }
+    if (path === '/api/cash/handover' && method === 'POST') {
+      // Cashier handover: the open register moves to another employee with a documented cash count.
+      const user = await this.requireUser(request, 'pos.use');
+      const body = await this.readBody(request);
+      const branch = this.branchFor(user, body.branch_id);
+      const session = body.session_id
+        ? this.one('SELECT * FROM cash_sessions WHERE id=?', Number(body.session_id))
+        : (body.register
+          ? this.one("SELECT * FROM cash_sessions WHERE status='open' AND branch_id=? AND register=?", branch.id, this.vStr(body.register, 'register', { max: 40 }) || 'main')
+          : this.openSession(branch.id));
+      if (!session) throw { status: 404, code: 'not_found', message: 'No open register.' };
+      if (session.status !== 'open') throw { status: 409, code: 'already_closed', message: 'Register already closed.' };
+      const toRaw = body.to_employee ?? body.to_employee_id ?? '';
+      const target = this.one('SELECT * FROM employees WHERE active=1 AND (id=? OR name=?)', Number(toRaw) || -1, String(toRaw).trim());
+      if (!target) throw { status: 400, code: 'invalid', message: 'Choose an active employee for the handover.' };
+      if ((target.name || '') === (session.employee || '')) throw { status: 400, code: 'invalid', message: 'The register is already with this employee.' };
+      const counted = this.vInt(body.counted, 'counted', { max: 100_000_000 });
+      const expected = this.sessionSummary(session).expectedCash;
+      const difference = counted - expected;
+      const note = this.vStr(body.note ?? '', 'note', { max: 300 });
+      const handoverId = this.ctx.storage.transactionSync(() => {
+        this.sql.exec('UPDATE cash_sessions SET employee=? WHERE id=?', target.name, session.id);
+        return this.run(`INSERT INTO cash_handovers(session_id,ts,from_employee,to_employee,counted,expected,difference,note,branch_id,created_by)
+          VALUES(?,?,?,?,?,?,?,?,?,?)`, session.id, Date.now(), session.employee || '', target.name, counted, expected, difference, note, session.branch_id, user.name || 'owner');
+      });
+      this.audit(user, 'register.handover', 'cash_session', session.id, { from: session.employee || '', to: target.name, counted, expected, difference }, session.branch_id);
+      const hoCfg = this.alertSettings();
+      const hoAllowed = Number(hoCfg.cash_diff ?? 2000);
+      if (hoCfg.register_discrepancy && hoAllowed >= 0 && Math.abs(difference) >= hoAllowed && difference !== 0) {
+        this.raiseAlert({
+          type: 'register_discrepancy', severity: Math.abs(difference) >= hoAllowed * 3 ? 'critical' : 'warn',
+          title: `Register handover difference ${money(difference)}`,
+          detail: `${session.employee || '-'} → ${target.name} · counted ${money(counted)} vs expected ${money(expected)}`,
+          branchId: session.branch_id, ref: `handover-${handoverId}`, dedupe: false,
+        });
+      }
+      return json({
+        ok: true, handover: this.one('SELECT * FROM cash_handovers WHERE id=?', handoverId),
+        session: this.sessionSummary(this.one('SELECT * FROM cash_sessions WHERE id=?', session.id)),
+      }, 201);
+    }
+    if (path === '/api/cash/handovers' && method === 'GET') {
+      const user = await this.requireUser(request, 'reports.view');
+      const branch = this.branchFor(user, url.searchParams.get('branch'));
+      return json({ handovers: this.all('SELECT * FROM cash_handovers WHERE branch_id=? ORDER BY id DESC LIMIT 50', branch.id) });
     }
     const cashReportMatch = /^\/api\/cash\/(\d+)$/.exec(path);
     if (cashReportMatch && method === 'GET') {
@@ -1954,6 +2123,170 @@ export class Pos extends DurableObject {
       this.sql.exec('DELETE FROM held_carts WHERE id=?', held.id);
       this.audit(user, 'held.delete', 'held_cart', held.id, { employee: held.employee, label: held.label }, held.branch_id || 1);
       return json({ ok: true });
+    }
+
+    // ---------- operational alerts ----------
+    if (path === '/api/alerts' && method === 'GET') {
+      const user = await this.requireUser(request, 'reports.view');
+      const branch = this.branchFor(user, url.searchParams.get('branch'));
+      const alerts = this.all('SELECT * FROM alerts WHERE branch_id=? ORDER BY id DESC LIMIT 100', branch.id);
+      const lowStock = this.all(`SELECT p.id,p.name_ar,p.name_en,p.low_stock,COALESCE(sl.qty,p.stock) AS stock FROM products p
+        LEFT JOIN stock_levels sl ON sl.product_id=p.id AND sl.branch_id=?
+        WHERE p.active=1 AND COALESCE(sl.qty,p.stock)<=p.low_stock ORDER BY stock ASC LIMIT 50`, branch.id);
+      return json({
+        alerts, low_stock: lowStock, settings: this.alertSettings(),
+        unread: alerts.filter((a) => a.status !== 'read').length + lowStock.length,
+      });
+    }
+    const alertReadMatch = /^\/api\/alerts\/(\d+)\/read$/.exec(path);
+    if (alertReadMatch && method === 'POST') {
+      await this.requireUser(request, 'reports.view');
+      this.sql.exec("UPDATE alerts SET status='read', read_at=? WHERE id=?", Date.now(), Number(alertReadMatch[1]));
+      return json({ ok: true });
+    }
+    if (path === '/api/alerts/read-all' && method === 'POST') {
+      const user = await this.requireUser(request, 'reports.view');
+      const branch = this.branchFor(user, url.searchParams.get('branch'));
+      this.sql.exec("UPDATE alerts SET status='read', read_at=? WHERE status<>'read' AND branch_id=?", Date.now(), branch.id);
+      return json({ ok: true });
+    }
+
+    // ---------- printers ----------
+    if (path === '/api/printers' && method === 'GET') {
+      const user = await this.requireUser(request);
+      const onlyBranch = user.branchId && !user.permissions.includes('settings.manage') ? user.branchId : null;
+      const rows = onlyBranch
+        ? this.all('SELECT * FROM printers WHERE branch_id=? ORDER BY is_default DESC, id', onlyBranch)
+        : this.all('SELECT * FROM printers ORDER BY is_default DESC, id');
+      return json({ printers: rows.map((r) => this.printerOut(r)) });
+    }
+    if (path === '/api/printers' && method === 'POST') {
+      const user = await this.requireUser(request, 'settings.manage');
+      const body = await this.readBody(request);
+      const p = this.printerFields(body, null);
+      const now = Date.now();
+      const id = this.ctx.storage.transactionSync(() => {
+        if (p.is_default) this.sql.exec('UPDATE printers SET is_default=0 WHERE branch_id=?', p.branch_id);
+        return this.run(`INSERT INTO printers(name,transport,host,port,manufacturer,model,branch_id,terminal,paper_width,copies,
+          autocut,encoding,arabic,drawer,is_default,enabled,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          p.name, p.transport, p.host, p.port, p.manufacturer, p.model, p.branch_id, p.terminal, p.paper_width, p.copies,
+          p.autocut, p.encoding, p.arabic, p.drawer, p.is_default, p.enabled, now, now);
+      });
+      this.audit(user, 'printer.create', 'printer', id, { name: p.name, transport: p.transport }, p.branch_id);
+      return json({ printer: this.printerOut(this.one('SELECT * FROM printers WHERE id=?', id)) }, 201);
+    }
+    const printerMatch = /^\/api\/printers\/(\d+)$/.exec(path);
+    if (printerMatch) {
+      const existing = this.one('SELECT * FROM printers WHERE id=?', Number(printerMatch[1]));
+      if (method === 'PUT') {
+        const user = await this.requireUser(request, 'settings.manage');
+        if (!existing) throw { status: 404, code: 'not_found', message: 'Printer not found.' };
+        const body = await this.readBody(request);
+        const p = this.printerFields(body, existing);
+        this.ctx.storage.transactionSync(() => {
+          if (p.is_default) this.sql.exec('UPDATE printers SET is_default=0 WHERE branch_id=? AND id<>?', p.branch_id, existing.id);
+          this.sql.exec(`UPDATE printers SET name=?,transport=?,host=?,port=?,manufacturer=?,model=?,branch_id=?,terminal=?,
+            paper_width=?,copies=?,autocut=?,encoding=?,arabic=?,drawer=?,is_default=?,enabled=?,updated_at=? WHERE id=?`,
+            p.name, p.transport, p.host, p.port, p.manufacturer, p.model, p.branch_id, p.terminal,
+            p.paper_width, p.copies, p.autocut, p.encoding, p.arabic, p.drawer, p.is_default, p.enabled, Date.now(), existing.id);
+        });
+        this.audit(user, 'printer.update', 'printer', existing.id, { name: p.name }, p.branch_id);
+        return json({ printer: this.printerOut(this.one('SELECT * FROM printers WHERE id=?', existing.id)) });
+      }
+      if (method === 'DELETE') {
+        const user = await this.requireUser(request, 'settings.manage');
+        if (!existing) throw { status: 404, code: 'not_found', message: 'Printer not found.' };
+        this.sql.exec('DELETE FROM printers WHERE id=?', existing.id);
+        this.audit(user, 'printer.delete', 'printer', existing.id, { name: existing.name }, existing.branch_id);
+        return json({ ok: true });
+      }
+    }
+    const printerStatusMatch = /^\/api\/printers\/(\d+)\/status$/.exec(path);
+    if (printerStatusMatch && method === 'POST') {
+      await this.requireUser(request, 'pos.use');
+      const printer = this.one('SELECT * FROM printers WHERE id=?', Number(printerStatusMatch[1]));
+      if (!printer) throw { status: 404, code: 'not_found', message: 'Printer not found.' };
+      const body = await this.readBody(request);
+      const ok = body.ok === true;
+      const message = this.vStr(body.message ?? '', 'message', { max: 300 });
+      const now = Date.now();
+      if (ok) this.sql.exec("UPDATE printers SET last_status='online', last_ok_at=?, last_error='', updated_at=? WHERE id=?", now, now, printer.id);
+      else this.sql.exec("UPDATE printers SET last_status='offline', last_error=?, last_error_at=?, updated_at=? WHERE id=?", message || 'Printer did not respond', now, now, printer.id);
+      if (!ok) {
+        const cfg = this.alertSettings();
+        if (cfg.printer_failed) this.raiseAlert({
+          type: 'printer_failed', severity: 'warn', title: `Printer failed: ${printer.name}`,
+          detail: `${message || 'No response'}${body.kind === 'test' ? ' (connection test)' : ''}`,
+          branchId: printer.branch_id, ref: `printer-${printer.id}`,
+        });
+      }
+      return json({ printer: this.printerOut(this.one('SELECT * FROM printers WHERE id=?', printer.id)) });
+    }
+
+    // ---------- print jobs ----------
+    if (path === '/api/print-jobs' && method === 'GET') {
+      const user = await this.requireUser(request);
+      const limit = Math.min(Number(url.searchParams.get('limit')) || 30, 100);
+      const status = url.searchParams.get('status');
+      const branchId = user.branchId && !user.permissions.includes('settings.manage') ? user.branchId : null;
+      const cols = 'id,job_id,ts,type,printer_id,printer_name,sale_id,status,attempts,error,created_by,branch_id,completed_at';
+      const where = [];
+      const params = [];
+      if (status) { where.push('status=?'); params.push(status); }
+      if (branchId) { where.push('branch_id=?'); params.push(branchId); }
+      const rows = this.all(`SELECT ${cols} FROM print_jobs${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY id DESC LIMIT ?`, ...params, limit);
+      return json({ jobs: rows });
+    }
+    if (path === '/api/print-jobs' && method === 'POST') {
+      const user = await this.requireUser(request, 'pos.use');
+      const body = await this.readBody(request);
+      const jobKey = String(body.job_id || '');
+      if (!/^[A-Za-z0-9-]{8,64}$/.test(jobKey)) throw { status: 400, code: 'invalid', message: 'Invalid print job id.' };
+      const dup = this.one('SELECT id,job_id,ts,type,printer_id,printer_name,sale_id,status,attempts,error,created_by,branch_id,completed_at FROM print_jobs WHERE job_id=?', jobKey);
+      if (dup) return json({ job: dup, duplicate: true });
+      const printer = this.one('SELECT * FROM printers WHERE id=?', Number(body.printer_id));
+      if (!printer) throw { status: 404, code: 'not_found', message: 'Printer not found.' };
+      if (!printer.enabled) throw { status: 409, code: 'printer_disabled', message: 'This printer is disabled.' };
+      if (user.branchId && Number(printer.branch_id) !== Number(user.branchId))
+        throw { status: 403, code: 'permission', message: 'This printer belongs to another branch.' };
+      const types = ['receipt', 'duplicate', 'refund', 'register_report', 'label', 'kitchen_ticket', 'test'];
+      const type = types.includes(body.type) ? body.type : 'receipt';
+      const payload = JSON.stringify(body.payload ?? {}).slice(0, 200_000);
+      const now = Date.now();
+      const id = this.run(`INSERT INTO print_jobs(job_id,ts,type,printer_id,printer_name,sale_id,status,attempts,payload,created_by,branch_id,updated_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, jobKey, now, type, printer.id, printer.name, body.sale_id ? Number(body.sale_id) : null, 'pending', 0, payload, user.name || 'owner', printer.branch_id, now);
+      const row = this.one('SELECT id,job_id,ts,type,printer_id,printer_name,sale_id,status,attempts,error,created_by,branch_id,completed_at FROM print_jobs WHERE id=?', id);
+      return json({ job: { ...row, payload: this.parseJson(payload, {}) } }, 201);
+    }
+    const jobMatch = /^\/api\/print-jobs\/(\d+)$/.exec(path);
+    if (jobMatch && method === 'PATCH') {
+      await this.requireUser(request, 'pos.use');
+      const job = this.one('SELECT * FROM print_jobs WHERE id=?', Number(jobMatch[1]));
+      if (!job) throw { status: 404, code: 'not_found', message: 'Print job not found.' };
+      const body = await this.readBody(request);
+      if (!['pending', 'processing', 'completed', 'failed'].includes(body.status))
+        throw { status: 400, code: 'invalid', message: 'Unknown job status.' };
+      const error = this.vStr(body.error ?? '', 'error', { max: 300 });
+      const now = Date.now();
+      this.sql.exec('UPDATE print_jobs SET status=?, error=?, attempts=attempts+?, completed_at=?, updated_at=? WHERE id=?',
+        body.status, error, body.status === 'failed' ? 1 : 0, body.status === 'completed' ? now : null, now, job.id);
+      if (body.status === 'failed') {
+        const cfg = this.alertSettings();
+        if (cfg.printer_failed) this.raiseAlert({
+          type: 'printer_failed', severity: 'warn', title: `Print failed: ${job.printer_name}`,
+          detail: error || 'The printer did not confirm the job.', branchId: job.branch_id, ref: `printer-${job.printer_id}`,
+        });
+      }
+      return json({ job: this.one('SELECT id,job_id,ts,type,printer_id,printer_name,sale_id,status,attempts,error,created_by,branch_id,completed_at FROM print_jobs WHERE id=?', job.id) });
+    }
+    const jobRetryMatch = /^\/api\/print-jobs\/(\d+)\/retry$/.exec(path);
+    if (jobRetryMatch && method === 'POST') {
+      await this.requireUser(request, 'pos.use');
+      const job = this.one('SELECT * FROM print_jobs WHERE id=?', Number(jobRetryMatch[1]));
+      if (!job) throw { status: 404, code: 'not_found', message: 'Print job not found.' };
+      if (job.status === 'completed') throw { status: 409, code: 'already_printed', message: 'This job is already completed.' };
+      this.sql.exec("UPDATE print_jobs SET status='pending', error='', attempts=attempts+1, updated_at=? WHERE id=?", Date.now(), job.id);
+      return json({ job: { ...job, status: 'pending', error: '', attempts: job.attempts + 1, payload: this.parseJson(job.payload, {}) } });
     }
 
     // ---------- reports ----------
@@ -2134,6 +2467,19 @@ export class Pos extends DurableObject {
         return returnId;
       });
       this.audit(user, 'sale.return', 'return', id, { total, sale: sale?.id || null }, branch.id);
+      const retCfg = this.alertSettings();
+      if (retCfg.excessive_refund) {
+        const dayStart = Math.floor((Date.now() + 3 * 3600_000) / 86_400_000) * 86_400_000 - 3 * 3600_000;
+        const today = this.one('SELECT COUNT(*) AS n, COALESCE(SUM(total),0) AS total FROM returns WHERE branch_id=? AND ts>=?', branch.id, dayStart);
+        if (total >= Number(retCfg.refund_amount ?? 50000) || today.n > Number(retCfg.refund_count ?? 3)) {
+          this.raiseAlert({
+            type: 'excessive_refund', severity: 'warn',
+            title: `Refund ${money(total)} by ${user.name || 'owner'}`,
+            detail: `Returns today: ${today.n} (${money(today.total)})`,
+            branchId: branch.id, ref: `return-${id}`, dedupe: false,
+          });
+        }
+      }
       return json({ return: this.one('SELECT * FROM returns WHERE id=?', id), items: this.all('SELECT * FROM return_items WHERE return_id=?', id) }, 201);
     })();
   }
@@ -2485,8 +2831,15 @@ export class Pos extends DurableObject {
     }
     if (creditSale && !customer) throw { status: 400, code: 'customer_required', message: 'Choose a customer for a credit sale.' };
     const paidTotal = creditSale ? 0 : payments.reduce((sum, p) => sum + p.amount, 0);
-    if (!creditSale && paidTotal < total)
+    if (!creditSale && paidTotal < total) {
+      const payCfg = this.alertSettings();
+      if (payCfg.payment_failed) this.raiseAlert({
+        type: 'payment_failed', severity: 'warn', title: `Payment short by ${money(total - paidTotal)}`,
+        detail: `${user.name || 'owner'} · total ${money(total)} · offered ${money(paidTotal)}`,
+        branchId: branch.id, ref: '', dedupe: false,
+      });
       throw { status: 400, code: 'underpaid', message: `Payment is short by ${money(total - paidTotal)}.` };
+    }
     const change = creditSale ? 0 : Math.max(0, paidTotal - total);
     const paymentLabel = creditSale ? 'credit' : payments.length > 1 ? 'split' : (payments[0]?.method || 'cash');
     const iso = riyadhIso();
@@ -2528,6 +2881,8 @@ export class Pos extends DurableObject {
     }
     if (!creditSale && paidTotal < total) throw { status: 400, code: 'underpaid', message: 'Payment does not cover the total.' };
     const session = this.openSession(branch.id);
+    const lowLevels = new Map(items.map((it) => [it.product.id, Number(it.product.low_stock) || 0]));
+    const lowHits = [];
     const id = this.ctx.storage.transactionSync(() => {
       const sequence = (this.getSetting('sequence') || 0) + 1;
       this.setSetting('sequence', sequence);
@@ -2543,7 +2898,8 @@ export class Pos extends DurableObject {
         this.sql.exec(`INSERT INTO sale_items(sale_id,product_id,name_ar,name_en,qty,price,line_total,line_vat,line_net,cost,note)
           VALUES(?,?,?,?,?,?,?,?,?,?,?)`, saleId, item.product_id, item.name_ar, item.name_en, item.qty,
           item.price, item.line_total, item.line_vat, item.line_net, item.cost, item.note || '');
-        this.adjustStock(item.product_id, branch.id, -item.qty, { kind: 'sale', ref: number, employee: user.name });
+        const after = this.adjustStock(item.product_id, branch.id, -item.qty, { kind: 'sale', ref: number, employee: user.name });
+        if (lowLevels.has(item.product_id) && after <= lowLevels.get(item.product_id)) lowHits.push({ product_id: item.product_id, after });
       }
       if (priceOverrides.length)
         this.audit(user, 'sale.price_override', 'sale', saleId, { number, changes: priceOverrides }, branch.id);
@@ -2558,6 +2914,27 @@ export class Pos extends DurableObject {
       }
       return saleId;
     });
+    const saleCfg = this.alertSettings();
+    const saleNumber = this.one('SELECT number FROM sales WHERE id=?', id)?.number || '';
+    try {
+      if (saleCfg.unusual_discount && appliedDiscount > 0 && gross > 0) {
+        const pct = Math.round((appliedDiscount / gross) * 100);
+        if (pct >= Number(saleCfg.discount_pct ?? 15)) this.raiseAlert({
+          type: 'unusual_discount', severity: pct >= 30 ? 'critical' : 'warn',
+          title: `Discount ${pct}% on ${saleNumber}`, detail: `${user.name || 'owner'} · ${money(appliedDiscount)} off ${money(gross)}`,
+          branchId: branch.id, ref: `sale-${id}`, dedupe: false,
+        });
+      }
+      if (saleCfg.low_stock) for (const hit of lowHits) {
+        const prod = this.one('SELECT name_ar,name_en,low_stock FROM products WHERE id=?', hit.product_id);
+        if (prod) this.raiseAlert({
+          type: 'low_stock', severity: hit.after <= 0 ? 'critical' : 'warn',
+          title: `${prod.name_en || prod.name_ar} stock is ${hit.after}`,
+          detail: `Alert level ${prod.low_stock} · sale ${saleNumber}`,
+          branchId: branch.id, ref: `product-${hit.product_id}`,
+        });
+      }
+    } catch { /* alerts must never block a sale */ }
     let zatcaStatus = signed ? 'pending' : null;
     if (signed) {
       const env = ENVIRONMENTS[zc.env] || ENVIRONMENTS.sandbox;
