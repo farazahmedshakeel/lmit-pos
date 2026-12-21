@@ -36,7 +36,7 @@ const T = {
     vat: 'ضريبة القيمة المضافة 15%', total: 'الإجمالي المستحق',
     checkout: 'إتمام البيع', clear: 'تفريغ',
     name_ar: 'الاسم بالعربية', name_en: 'الاسم بالإنجليزية', category: 'القسم', barcode: 'الباركود',
-    import_csv: 'استيراد CSV', export_csv: 'تصدير CSV', data_tools: 'النسخ الاحتياطي والبيانات',
+    import_csv: 'استيراد CSV / TSV', export_csv: 'تصدير CSV', data_tools: 'النسخ الاحتياطي والبيانات',
     backup: 'تنزيل نسخة احتياطية', backup_hint: 'ملف JSON يحوي المنتجات والمبيعات وإعدادات المتجر.',
     restore: 'استعادة من ملف', restore_hint: 'اختر ملف نسخة احتياطية أنشأه هذا التطبيق.',
     restore_title: 'استعادة نسخة احتياطية', restore_warn: 'تستبدل الاستعادة المنتجات والمبيعات والإعدادات الحالية بمحتوى الملف. لا يمكن التراجع بعد التأكيد.',
@@ -53,7 +53,7 @@ const T = {
     onboard_vat_rate: 'نسبة الضريبة', onboard_keep_one: 'لا يمكن إزالة كل الموظفين.',
     onboard_done: 'تم حفظ بيانات المنشأة',
     about_tagline: 'كل عملية بيع، واضحة ومُدارة.',
-    import_hint: 'ملف CSV غير صالح: تأكد أنه يحتوي على عمود اسم المنتج على الأقل.',
+    import_hint: 'ملف CSV أو TSV غير صالح: تأكد أنه يحتوي على عمود اسم المنتج على الأقل.',
     unit: 'الوحدة', cost: 'سعر التكلفة', expiry: 'تاريخ الانتهاء', stop_sale: 'إيقاف البيع',
     notes: 'ملاحظة', discount_pct: 'خصم %', tax_pct: 'ضريبة %', product_card: 'بطاقة الصنف',
     price_list: 'قائمة الأسعار', print_inventory: 'طباعة A4', search_by: 'البحث في',
@@ -146,7 +146,7 @@ const T = {
     vat: 'VAT 15%', total: 'Total due',
     checkout: 'Charge', clear: 'Clear',
     name_ar: 'Arabic name', name_en: 'English name', category: 'Category', barcode: 'Barcode',
-    import_csv: 'Import CSV', export_csv: 'Export CSV', data_tools: 'Backup & data',
+    import_csv: 'Import CSV / TSV', export_csv: 'Export CSV', data_tools: 'Backup & data',
     backup: 'Download backup', backup_hint: 'A JSON file with products, sales, and store settings.',
     restore: 'Restore from file', restore_hint: 'Choose a backup file this app created.',
     restore_title: 'Restore a backup', restore_warn: 'Restoring replaces the current products, sales and settings with the contents of the file. This cannot be undone.',
@@ -163,7 +163,7 @@ const T = {
     onboard_vat_rate: 'VAT rate', onboard_keep_one: 'Keep at least one employee on the list.',
     onboard_done: 'Business details saved',
     about_tagline: 'Every sale, clearly managed.',
-    import_hint: 'That CSV file does not look right. Make sure it has at least a product name column.',
+    import_hint: 'That CSV or TSV file does not look right. Make sure it has at least a product name column.',
     unit: 'Unit', cost: 'Cost price', expiry: 'Expiry date', stop_sale: 'Stop sale',
     notes: 'Note', discount_pct: 'Discount %', tax_pct: 'VAT %', product_card: 'Product card',
     price_list: 'Price list', print_inventory: 'Print A4', search_by: 'Search in',
@@ -2368,7 +2368,7 @@ function viewInventory() {
     <div class="row" style="margin-bottom:12px">
       <button class="btn line" id="export-products">${t('export_csv')}</button>
       <button class="btn line" id="import-products">${t('import_csv')}</button>
-      <input type="file" id="import-file" accept=".csv,text/csv" hidden>
+      <input type="file" id="import-file" accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values,text/plain" hidden>
       <button class="btn line" id="price-list">${t('price_list')}</button>
       <button class="btn line" id="label-designer">${state.lang === 'ar' ? 'ملصقات الباركود' : 'Barcode labels'}</button>
       <button class="btn line" id="print-inventory">${t('print_inventory')}</button>
@@ -2579,7 +2579,19 @@ function exportProductsCsv() {
   downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), `sns-products-${todayStr()}.csv`);
 }
 
+function detectDelimiter(text) {
+  const line = String(text).split(/\r?\n/).find((row) => row.trim()) || '';
+  const counts = { '\t': 0, ',': 0, ';': 0 };
+  let quoted = false;
+  for (const ch of line) {
+    if (ch === '"') quoted = !quoted;
+    else if (!quoted && ch in counts) counts[ch]++;
+  }
+  return ['\t', ';', ','].reduce((best, d) => (counts[d] > counts[best] ? d : best), ',');
+}
+
 function parseCsv(text) {
+  const delimiter = detectDelimiter(text);
   const rows = [];
   let row = [], cell = '', quoted = false;
   for (let i = 0; i < text.length; i++) {
@@ -2590,7 +2602,7 @@ function parseCsv(text) {
         else quoted = false;
       } else cell += ch;
     } else if (ch === '"') quoted = true;
-    else if (ch === ',') { row.push(cell); cell = ''; }
+    else if (ch === delimiter) { row.push(cell); cell = ''; }
     else if (ch === '\n') { row.push(cell); rows.push(row); row = []; cell = ''; }
     else if (ch !== '\r') cell += ch;
   }
@@ -2602,23 +2614,29 @@ async function importProductsCsv(file) {
   try {
     const rows = parseCsv(await file.text());
     if (rows.length < 2) throw new Error(t('import_hint'));
-    const header = rows[0].map((h) => String(h).replace(/^\uFEFF/, '').trim().toLowerCase());
-    const col = (...names) => header.findIndex((h) => names.includes(h));
-    const iBarcode = col('barcode', 'الباركود');
-    const iAr = col('name_ar', 'arabic_name', 'الاسم بالعربية');
-    const iEn = col('name_en', 'english_name', 'الاسم بالإنجليزية');
-    const iCategory = col('category', 'القسم');
-    const iUnit = col('unit', 'الوحدة');
-    const iPrice = col('price', 'السعر');
-    const iCost = col('cost', 'سعر التكلفة');
-    const iStock = col('stock', 'المخزون');
-    const iLow = col('low_stock', 'low', 'حد التنبيه');
-    const iExpiry = col('expiry', 'تاريخ الانتهاء');
-    const iStop = col('stop_sale', 'إيقاف البيع');
-    const iNote = col('note', 'ملاحظة');
-    const iDiscount = col('discount', 'خصم');
-    const iTax = col('tax', 'vat', 'ضريبة');
-    const iActive = col('active', 'فعال');
+    const header = rows[0].map((h) => String(h).replace(/^\uFEFF/, '').trim().toLowerCase().replace(/[\s-]+/g, '_'));
+    const col = (...names) => {
+      for (const name of names) {
+        const index = header.findIndex((h) => h === name);
+        if (index >= 0) return index;
+      }
+      return -1;
+    };
+    const iBarcode = col('barcode', 'code', 'ean', 'الباركود');
+    const iAr = col('name_ar', 'arabic_name', 'name', 'product_name', 'product', 'item_name', 'item', 'الاسم_بالعربية', 'الاسم', 'اسم_المنتج');
+    const iEn = col('name_en', 'english_name', 'english', 'الاسم_بالإنجليزية');
+    const iCategory = col('category', 'group', 'department', 'القسم', 'المجموعة');
+    const iUnit = col('unit', 'uom', 'measure', 'الوحدة');
+    const iPrice = col('price', 'sale_price', 'selling_price', 'unit_price', 'retail_price', 'السعر', 'سعر_البيع');
+    const iCost = col('cost', 'cost_price', 'purchase_price', 'buy_price', 'سعر_التكلفة');
+    const iStock = col('stock', 'quantity', 'qty', 'stock_qty', 'on_hand', 'المخزون', 'الكمية');
+    const iLow = col('low_stock', 'low', 'min_stock', 'reorder_level', 'alert_qty', 'حد_التنبيه');
+    const iExpiry = col('expiry', 'expiry_date', 'expiration', 'expire_date', 'تاريخ_الانتهاء');
+    const iStop = col('stop_sale', 'disabled', 'stopped', 'إيقاف_البيع');
+    const iNote = col('note', 'notes', 'description', 'ملاحظة');
+    const iDiscount = col('discount', 'discount_pct', 'discount_percent', 'خصم');
+    const iTax = col('tax', 'vat', 'vat_pct', 'tax_rate', 'vat_rate', 'ضريبة');
+    const iActive = col('active', 'enabled', 'فعال');
     if (iAr < 0 && iEn < 0) throw new Error(t('import_hint'));
     const products = rows.slice(1).map((row) => {
       const value = (index) => index >= 0 ? String(row[index] ?? '').trim() : '';
