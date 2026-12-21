@@ -430,7 +430,8 @@ export class Pos extends DurableObject {
   }
   // Adds the ready-made grocery catalogue once, only when the platform admin enabled it for this store.
   seedStarterCatalog(actor = 'owner') {
-    if (this.getSetting('starter_catalog_seed')) return null;
+    const seeded = this.getSetting('starter_catalog_seed');
+    if (seeded && (seeded.version || 1) >= STARTER_CATALOG_VERSION) return null;
     const branch = this.defaultBranch();
     if (!branch) return null;
     const result = this.ctx.storage.transactionSync(() => {
