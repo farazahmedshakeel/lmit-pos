@@ -11,7 +11,9 @@ const state = {
   products: [], settings: { seller: {}, store: {}, receipt: {}, prefix: 'SNS' }, zatca: null, zatcaBusy: false,
   branches: [], branchId: 0,
   cart: [], cartDiscount: 0, cartCustomer: null, cartNote: '', cartPayment: 'cash', cartPaid: '',
-  posSel: [], posActive: -1, posView: localStorage.getItem('pos_catalog_view') === 'grid' ? 'grid' : 'list', lastSale: null, posStock: 'all', posSort: 'name', posLimit: 80, posFiltersOpen: false, posDetailsOpen: false, focusScan: false, cashier: '',
+  posSel: [], posActive: -1, posView: localStorage.getItem('pos_catalog_view') === 'list' ? 'list' : 'grid', lastSale: null, posStock: 'all', posSort: 'name', posLimit: 80, posFiltersOpen: false, posDetailsOpen: false, focusScan: false, cashier: '',
+  posMode: 'all', posAdv: { code: '', supplier: '', unit: '' }, posStats: null,
+  posFavs: (() => { try { return JSON.parse(localStorage.getItem('pos_favorites') || '[]').map(Number).filter(Boolean); } catch { return []; } })(),
   sidebarHidden: localStorage.getItem('pos_sidebar_hidden') === '1',
   category: '', query: '', invQuery: '', invBy: 'all', invSort: 'name', invCategory: '',
   view: 'dashboard', sales: [], report: null, dashboard: null, loaded: {},
@@ -119,7 +121,7 @@ const T = {
     receipt_phone: 'هاتف الإيصال', receipt_phone_hint: 'اتركه فارغاً لاستخدام هاتف المتجر أو رقم المنشأة.',
     quick_discount: 'خصم سريع', quick_actions: 'أوامر سريعة', quick_actions_hint: 'ابحث عن شاشة أو إجراء ثم اضغط Enter.',
     quick_actions_empty: 'لا توجد نتائج', pos_f2_charge: 'تحصيل الطلب', pos_f2_print: 'طباعة آخر إيصال',
-    pos_f2_hint: 'تحصيل الطلب، ثم طباعة الإيصال', sale_completed: 'تم إتمام البيع. اضغط F2 لطباعة الإيصال.',
+    pos_f2_hint: 'تحصيل الطلب وطباعة الإيصال', sale_completed: 'تم إتمام البيع. اضغط F5 لطباعة الإيصال.',
     receipt_language: 'لغة الإيصال', lang_auto: 'تلقائي حسب العميل',
     zatca_title: 'الفاتورة الإلكترونية: هيئة الزكاة والضريبة والجمارك',
     zatca_env: 'البيئة', zatca_env_sandbox: 'تجريبية (بوابة المطورين)', zatca_env_simulation: 'محاكاة (فاتورة)', zatca_env_production: 'الإنتاج (فاتورة)',
@@ -229,7 +231,7 @@ const T = {
     receipt_phone: 'Receipt phone', receipt_phone_hint: 'Leave empty to use the store phone or business number.',
     quick_discount: 'Quick discount', quick_actions: 'Quick actions', quick_actions_hint: 'Search for a screen or action, then press Enter.',
     quick_actions_empty: 'No results', pos_f2_charge: 'Charge order', pos_f2_print: 'Print last receipt',
-    pos_f2_hint: 'Charge the order, then print the receipt', sale_completed: 'Sale completed. Press F2 to print the receipt.',
+    pos_f2_hint: 'Charge the order and print the receipt', sale_completed: 'Sale completed. Press F5 to print the receipt.',
     receipt_language: 'Receipt language', lang_auto: 'Automatic (follow customer)',
     zatca_title: 'E-invoicing: ZATCA Phase 2',
     zatca_env: 'Environment', zatca_env_sandbox: 'Sandbox (developer portal)', zatca_env_simulation: 'Simulation (Fatoora)', zatca_env_production: 'Production (Fatoora)',
@@ -412,6 +414,35 @@ Object.assign(T.en, {
   pos_select_item_first: 'Select an invoice item first.', pos_checkout_hint: 'Complete sale',
 });
 
+Object.assign(T.ar, {
+  search_short: 'بحث', pos_catalog: 'المنتجات', pos_products: 'منتج',
+  pos_frequent: 'الأكثر مبيعاً', pos_favorites: 'المفضلة', pos_recent: 'آخر ما بيع',
+  pos_favorite: 'إضافة إلى المفضلة', pos_no_vat: 'بدون ضريبة', pos_wholesale_short: 'جملة',
+  pos_item_discounts: 'خصم الأصناف', pos_remaining: 'المتبقي', pos_amount_paid: 'المدفوع',
+  pos_charge_print: 'تحصيل وطباعة', pos_reprint_last: 'إعادة طباعة آخر إيصال', pos_drawer: 'درج النقد',
+  pos_apply_discount: 'تطبيق خصم', pos_discount_amount: 'مبلغ الخصم', pos_discount_base: 'الإجمالي قبل الخصم', pos_apply: 'تطبيق',
+  pos_processing: 'جارٍ التحصيل...', pos_empty_title: 'الفاتورة فارغة', pos_empty_hint: 'امسح باركود مباشرة أو انقر منتجاً من القائمة. F8 للبحث.',
+  pos_empty_cat: 'لا توجد منتجات في هذا القسم.', pos_empty_filter_hint: 'جرّب تعديل البحث أو الفلاتر.',
+  pos_no_products: 'لا توجد منتجات نشطة', pos_no_products_hint: 'أضف منتجات من شاشة المنتجات والمخزون.',
+  pos_no_favorites: 'لا توجد منتجات في المفضلة', pos_no_frequent: 'لا توجد مبيعات كافية لاحتساب الأكثر مبيعاً', pos_no_recent: 'لا توجد مبيعات حديثة',
+  pos_code: 'الكود / SKU / PLU', pos_price_override: 'سعر مخصص', pos_register_closed_hint: 'الصندوق مغلق. افتحه لتسجيل النقد.',
+  pos_draft_restored: 'تم استرجاع الفاتورة غير المكتملة.',
+});
+Object.assign(T.en, {
+  search_short: 'Search', pos_catalog: 'Products', pos_products: 'products',
+  pos_frequent: 'Frequently sold', pos_favorites: 'Favorites', pos_recent: 'Recently sold',
+  pos_favorite: 'Toggle favorite', pos_no_vat: 'No VAT', pos_wholesale_short: 'Wholesale',
+  pos_item_discounts: 'Item discounts', pos_remaining: 'Remaining', pos_amount_paid: 'Amount paid',
+  pos_charge_print: 'Charge & print', pos_reprint_last: 'Reprint last', pos_drawer: 'Cash drawer',
+  pos_apply_discount: 'Apply discount', pos_discount_amount: 'Discount amount', pos_discount_base: 'Subtotal before discount', pos_apply: 'Apply',
+  pos_processing: 'Processing...', pos_empty_title: 'Order is empty', pos_empty_hint: 'Scan a barcode, or pick a product from the catalogue. F8 to search.',
+  pos_empty_cat: 'No products in this category.', pos_empty_filter_hint: 'Try a different search or filter.',
+  pos_no_products: 'No active products', pos_no_products_hint: 'Add products from the Products and inventory screen.',
+  pos_no_favorites: 'No favorite products yet', pos_no_frequent: 'Not enough sales yet for frequently sold', pos_no_recent: 'No recent sales yet',
+  pos_code: 'Code / SKU / PLU', pos_price_override: 'Custom price', pos_register_closed_hint: 'Register is closed. Open it to track cash.',
+  pos_draft_restored: 'Your unfinished invoice was restored.',
+});
+
 const t = (k) => T[state.lang][k] ?? k;
 
 // Permission keys are for the API. People pick permissions, so show a plain
@@ -481,6 +512,41 @@ const tenantSlug = /^\/s\/([a-z0-9][a-z0-9-]{1,40})(\/|$)/.exec(location.pathnam
 const apiRoot = tenantSlug ? `/api/s/${tenantSlug}` : '/api';
 const csrfKey = `pos_csrf${tenantSlug ? `_${tenantSlug}` : ''}`;
 const logoKey = `pos_store_logo${tenantSlug ? `_${tenantSlug}` : ''}`;
+const draftKey = `pos_draft${tenantSlug ? `_${tenantSlug}` : ''}`;
+function savePosDraft() {
+  try {
+    if (!state.cart.length) { localStorage.removeItem(draftKey); return; }
+    localStorage.setItem(draftKey, JSON.stringify({
+      cart: state.cart, cartDiscount: state.cartDiscount, cartCustomer: state.cartCustomer,
+      cartPayment: state.cartPayment, cartNote: state.cartNote, cartPaid: state.cartPaid,
+      cartSplit: state.cartSplit, cashier: state.cashier, at: Date.now(),
+    }));
+  } catch { /* storage can be blocked or full */ }
+}
+function restorePosDraft() {
+  try {
+    const raw = localStorage.getItem(draftKey);
+    if (!raw || state.cart.length) return false;
+    const d = JSON.parse(raw);
+    if (!d || !Array.isArray(d.cart) || !d.cart.length) return false;
+    const lines = d.cart
+      .filter((l) => l && state.products.some((p) => p.id === Number(l.id)))
+      .map((l) => ({
+        ...l, id: Number(l.id), price: Number(l.price) || 0, qty: normalizeQty(l, l.qty),
+        discount: Math.max(0, Math.min(100, Number(l.discount) || 0)),
+      }));
+    if (!lines.length) { localStorage.removeItem(draftKey); return false; }
+    state.cart = lines;
+    state.cartDiscount = Math.max(0, Number(d.cartDiscount) || 0);
+    state.cartCustomer = state.customers.some((c) => c.id === Number(d.cartCustomer)) ? Number(d.cartCustomer) : null;
+    state.cartPayment = ['cash', 'card', 'mada', 'transfer', 'credit', 'split'].includes(d.cartPayment) ? d.cartPayment : 'cash';
+    state.cartNote = String(d.cartNote || '').slice(0, 300);
+    state.cartPaid = String(d.cartPaid || '');
+    state.cartSplit = d.cartSplit && typeof d.cartSplit === 'object' ? d.cartSplit : {};
+    if (d.cashier) state.cashier = String(d.cashier).slice(0, 60);
+    return true;
+  } catch { localStorage.removeItem(draftKey); return false; }
+}
 function applyLocalLogo(settings) {
   const localLogo = localStorage.getItem(logoKey);
   if (localLogo && settings?.seller) settings.seller.logo = localLogo;
@@ -533,8 +599,14 @@ async function boot() {
     if (!state.cashier && state.user?.name) state.cashier = state.user.name;
   } catch { state.authed = false; }
   if (state.authed && state.needsOnboarding) { await renderOnboarding(); return; }
-  if (state.authed) { await loadData(); state.dataReady = true; }
+  let draftRestored = false;
+  if (state.authed) {
+    await loadData(); state.dataReady = true;
+    draftRestored = restorePosDraft();
+    if (draftRestored) { state.view = 'pos'; state.focusScan = true; }
+  }
   render();
+  if (draftRestored) setTimeout(() => toast(t('pos_draft_restored')), 300);
 }
 async function loadData() {
   const query = state.branchId ? `?branch=${state.branchId}` : '';
@@ -692,7 +764,7 @@ async function renderOnboarding() {
   });
   document.getElementById('ob-logout').addEventListener('click', async () => {
     try { await api('POST', '/api/logout'); } catch { /* ignore */ }
-    localStorage.removeItem(csrfKey); localStorage.removeItem(logoKey);
+    localStorage.removeItem(csrfKey); localStorage.removeItem(logoKey); localStorage.removeItem(draftKey);
     location.reload();
   });
   document.querySelectorAll('[data-team]').forEach((button) => button.addEventListener('click', () => {
@@ -834,7 +906,7 @@ function render() {
   });
   document.getElementById('logout-btn').addEventListener('click', async () => {
     try { await api('POST', '/api/logout'); } catch { /* ignore */ }
-    navigator.serviceWorker?.controller?.postMessage('clear-api'); state.authed = false; state.csrf = null; localStorage.removeItem(csrfKey); localStorage.removeItem(logoKey);
+    navigator.serviceWorker?.controller?.postMessage('clear-api'); state.authed = false; state.csrf = null; localStorage.removeItem(csrfKey); localStorage.removeItem(logoKey); localStorage.removeItem(draftKey);
     location.reload();
   });
 }
@@ -903,7 +975,8 @@ function renderAuth() {
 
 // ---------- POS ----------
 function cartLineNet(l) {
-  return Math.round((Number(l.price) || 0) * (100 - (Number(l.discount) || 0)) / 100) * (Number(l.qty) || 0);
+  const unitNet = Math.round((Number(l.price) || 0) * (100 - (Number(l.discount) || 0)) / 100);
+  return Math.round(unitNet * (Number(l.qty) || 0));
 }
 function cartSummary(cart, cartDiscount = 0, vatOn = true) {
   const gross = cart.reduce((sum, l) => sum + cartLineNet(l), 0);
@@ -915,22 +988,110 @@ function cartSummary(cart, cartDiscount = 0, vatOn = true) {
   return { gross, discount, total, vat, net: total - vat };
 }
 
+function posProductName(p) {
+  return state.lang === 'ar' ? (p.name_ar || p.name_en || '') : (p.name_en || p.name_ar || '');
+}
+function posCatParts(cat) {
+  const c = String(cat || '').trim();
+  const m = /^(.+?)\s*(?:\/|>)\s*(.+)$/.exec(c);
+  return m ? { root: m[1].trim(), child: m[2].trim(), full: c } : { root: c, child: '', full: c };
+}
+function posCatMatch(pCat, selected) {
+  if (!selected) return true;
+  if (pCat === selected) return true;
+  return pCat.startsWith(`${selected} / `) || pCat.startsWith(`${selected}>`) || pCat.startsWith(`${selected}/`) || pCat.startsWith(`${selected} >`);
+}
+// Weighted and measured items allow decimal quantities; counted items stay whole.
+const WEIGHT_UNIT_RE = /(^|[^a-z])(kg|kgs?|kilogram|kilograms|g|gm|gram|grams|lb|lbs|oz|l|ltr|litre|liter|litres|liters|ml|mtr|meter|metre|m|cm)([^a-z]|$)|كجم|كيلو|كيلوغرام|كيلوجرام|جرام|غرام|لتر|مل|متر/i;
+function isWeightUnit(unit) { return WEIGHT_UNIT_RE.test(String(unit || '')); }
+function roundQty(q) { return Math.round((Number(q) || 0) * 1000) / 1000; }
+function fmtQty(q) {
+  const n = roundQty(q);
+  return Number.isInteger(n) ? String(n) : String(n);
+}
+function qtyStepFor(l) { return isWeightUnit(l?.unit) ? 0.5 : 1; }
+function normalizeQty(l, value) {
+  const decimal = isWeightUnit(l?.unit);
+  let q = Number(value);
+  if (!Number.isFinite(q) || q <= 0) q = decimal ? 0.001 : 1;
+  if (!decimal) q = Math.round(q);
+  q = decimal ? roundQty(q) : Math.round(q);
+  const min = decimal ? 0.001 : 1;
+  return Math.max(min, Math.min(999, q));
+}
+
 function viewPos() {
   const vatOn = state.settings.store?.vat_enabled !== false;
-  const cats = [...new Set(state.products.filter((p) => p.active).map((p) => p.category).filter(Boolean))];
+  const activeProducts = state.products.filter((p) => p.active);
+  const stats = state.posStats || { frequent: [], recent: [] };
+  const frequentIds = (stats.frequent || []).map((x) => Number(x.id));
+  const recentIds = (stats.recent || []).map((x) => Number(x.id));
+  const favs = (state.posFavs || []).map(Number);
+  const mode = state.posMode || 'all';
   const query = state.query.trim().toLowerCase();
-  let visible = state.products.filter((p) => p.active
-    && (!state.category || p.category === state.category)
-    && (!query || `${p.name_ar} ${p.name_en} ${p.barcode || ''} ${p.sku || ''}`.toLowerCase().includes(query))
-    && (!state.posStock || state.posStock === 'all'
-      || (state.posStock === 'out' ? p.stock <= 0 : state.posStock === 'low' ? p.stock > 0 && p.stock <= p.low_stock : p.stock > 0)));
+  const adv = state.posAdv || {};
+  const codeQ = String(adv.code || '').trim().toLowerCase();
+  const supplierNames = new Map((state.suppliers || []).map((s) => [Number(s.id), s.name]));
+
+  // Category tree built from existing category text ("Parent / Child" or "Parent > Child").
+  const roots = new Map();
+  for (const p of activeProducts) {
+    const { root, child, full } = posCatParts(p.category);
+    if (!root) continue;
+    const info = roots.get(root) || { count: 0, children: new Map() };
+    info.count += 1;
+    if (child) info.children.set(full, (info.children.get(full) || 0) + 1);
+    roots.set(root, info);
+  }
+  const rootNames = [...roots.keys()].sort((a, b) => a.localeCompare(b, state.lang === 'ar' ? 'ar' : 'en'));
+  const units = [...new Set(activeProducts.map((p) => String(p.unit || '').trim()).filter(Boolean))].sort();
+  const supplierIds = [...new Set(activeProducts.map((p) => Number(p.supplier_id) || 0).filter(Boolean))];
+
+  let visible = activeProducts.filter((p) => {
+    if (mode === 'frequent' && !frequentIds.includes(p.id)) return false;
+    if (mode === 'recent' && !recentIds.includes(p.id)) return false;
+    if (mode === 'favorites' && !favs.includes(p.id)) return false;
+    if (mode === 'category' && !posCatMatch(String(p.category || ''), state.category)) return false;
+    if (query && !`${p.name_ar || ''} ${p.name_en || ''} ${p.barcode || ''} ${p.sku || ''} ${p.variant_label || ''}`.toLowerCase().includes(query)) return false;
+    if (codeQ && !`${p.sku || ''} ${p.barcode || ''} ${p.variant_label || ''} ${p.id}`.toLowerCase().includes(codeQ)) return false;
+    if (adv.supplier && String(p.supplier_id || '') !== String(adv.supplier)) return false;
+    if (adv.unit && String(p.unit || '').trim() !== String(adv.unit)) return false;
+    if (state.posStock && state.posStock !== 'all') {
+      if (state.posStock === 'out' ? p.stock > 0 : state.posStock === 'low' ? !(p.stock > 0 && p.stock <= p.low_stock) : !(p.stock > 0)) return false;
+    }
+    return true;
+  });
   if (state.posSort === 'price') visible = visible.slice().sort((a, b) => a.price - b.price);
   else if (state.posSort === 'stock') visible = visible.slice().sort((a, b) => b.stock - a.stock);
-  else if (state.posSort === 'name') visible = visible.slice().sort((a, b) =>
-    (state.lang === 'ar' ? a.name_ar : a.name_en || a.name_ar).localeCompare(state.lang === 'ar' ? b.name_ar : b.name_en || b.name_ar));
-  const count = (c) => state.products.filter((p) => p.active && (!c || p.category === c)).length;
-  const chips = [`<button data-cat="" aria-current="${!state.category}">${t('all')} <i>${count('')}</i></button>`]
-    .concat(cats.map((c) => `<button data-cat="${esc(c)}" aria-current="${state.category === c}">${esc(c)} <i>${count(c)}</i></button>`)).join('');
+  else if (state.posSort === 'name') {
+    if (mode === 'frequent') visible = visible.slice().sort((a, b) => frequentIds.indexOf(a.id) - frequentIds.indexOf(b.id));
+    else if (mode === 'recent') visible = visible.slice().sort((a, b) => recentIds.indexOf(a.id) - recentIds.indexOf(b.id));
+    else visible = visible.slice().sort((a, b) => posProductName(a).localeCompare(posProductName(b), state.lang === 'ar' ? 'ar' : 'en'));
+  }
+
+  const countIn = (list) => activeProducts.filter((p) => list.includes(p.id)).length;
+  const modeChip = (m, label, count, title = '') =>
+    `<button type="button" class="pos-cat-chip" data-pos-mode="${m}" aria-current="${mode === m}"${title ? ` title="${esc(title)}"` : ''}>${esc(label)} <i>${count}</i></button>`;
+  const currentRoot = mode === 'category' ? posCatParts(state.category).root : '';
+  const chips = [
+    modeChip('all', t('all'), activeProducts.length),
+    modeChip('frequent', t('pos_frequent'), countIn(frequentIds)),
+    modeChip('favorites', t('pos_favorites'), countIn(favs)),
+    modeChip('recent', t('pos_recent'), countIn(recentIds)),
+    ...rootNames.map((root) => `<button type="button" class="pos-cat-chip" data-cat="${esc(root)}" aria-current="${mode === 'category' && currentRoot === root}">${esc(root)} <i>${roots.get(root).count}</i></button>`),
+  ].join('');
+  let subcats = '';
+  if (mode === 'category') {
+    const info = roots.get(currentRoot);
+    if (info && info.children.size) {
+      subcats = `<div class="pos-subcats">
+        <button type="button" data-subcat="${esc(currentRoot)}" aria-current="${state.category === currentRoot}">${t('all')}</button>
+        ${[...info.children.entries()].sort((a, b) => a[0].localeCompare(b[0], state.lang === 'ar' ? 'ar' : 'en'))
+          .map(([full, count]) => `<button type="button" data-subcat="${esc(full)}" aria-current="${state.category === full}">${esc(posCatParts(full).child)} <i>${count}</i></button>`).join('')}
+      </div>`;
+    }
+  }
+
   const card = (p) => {
     const out = p.stock <= 0;
     const low = !out && p.stock <= p.low_stock;
@@ -938,132 +1099,148 @@ function viewPos() {
     const stopped = !!p.stop_sale;
     const off = out || noPrice || stopped;
     const inCart = state.cart.find((l) => l.id === p.id);
-    const name = state.lang === 'ar' ? p.name_ar : p.name_en || p.name_ar;
-    return `<button class="product${off ? ' is-out' : ''}${inCart ? ' in-cart' : ''}${state.posView === 'list' ? ' product-row' : ''}" data-add="${p.id}" ${off ? 'disabled' : ''}>
-      <span class="p-body"><span class="p-name" lang="${state.lang}">${esc(name)}</span>
-        <span class="p-sub" dir="auto">${esc(p.barcode || p.sku || (state.lang === 'ar' ? p.name_en : p.name_ar) || '')}</span></span>
-      <span class="p-price"><span>${noPrice ? t('set_price') : money(p.price)}</span>
-        <span class="badge${out ? ' out' : low ? ' low' : ''}">${inCart ? '× ' + inCart.qty : stopped ? t('stop_sale') : out ? t('out') : low ? t('low') : p.stock}</span></span>
-    </button>`;
+    const fav = favs.includes(p.id);
+    const name = posProductName(p);
+    const unit = String(p.unit || '').trim();
+    const code = p.barcode || p.sku || '';
+    const tags = [
+      Number(p.discount) > 0 ? `<span class="pc-tag disc">-${Number(p.discount)}%</span>` : '',
+      vatOn && Number(p.tax ?? 15) === 0 ? `<span class="pc-tag">${t('pos_no_vat')}</span>` : '',
+      Number(p.wholesale) > 0 ? `<span class="pc-tag">${t('pos_wholesale_short')} ${money(p.wholesale)}</span>` : '',
+    ].join('');
+    const stockLabel = stopped ? t('stop_sale') : out ? t('out') : low ? `${t('low')} ${fmtQty(p.stock)}` : fmtQty(p.stock);
+    return `<div class="pcard${off ? ' is-out' : ''}${inCart ? ' in-cart' : ''}${state.posView === 'list' ? ' is-list' : ''}">
+      <button type="button" class="pcard-main" data-add="${p.id}" ${off ? 'disabled' : ''} title="${esc(name)}">
+        <span class="pc-name">${esc(name)}</span>
+        <span class="pc-price">${noPrice ? t('set_price') : money(p.price)}${unit ? `<small class="pc-unit">/ ${esc(unit)}</small>` : ''}${tags}${inCart ? `<span class="pc-incart">× ${fmtQty(inCart.qty)}</span>` : ''}</span>
+        <span class="pc-meta"><span class="pc-code">${esc(code)}</span><span class="pc-stock${stopped || out ? ' out' : low ? ' low' : ''}">${esc(stockLabel)}</span></span>
+      </button>
+      <button type="button" class="pcard-fav${fav ? ' is-on' : ''}" data-fav="${p.id}" aria-pressed="${fav}" title="${t('pos_favorite')}" aria-label="${t('pos_favorite')}">★</button>
+    </div>`;
   };
   const limit = Math.max(80, Number(state.posLimit) || 80);
   const shown = visible.slice(0, limit);
-  const groups = [...new Set(shown.map((p) => p.category || ''))];
   const more = visible.length > shown.length
-    ? `<div class="pos-load-more"><span>${t('pos_showing')} ${shown.length} / ${visible.length}</span><button class="btn line" id="pos-load-more">${t('pos_load_more')}</button></div>` : '';
-  const grid = visible.length ? groups.map((g) => `<section class="cat-block">
-      ${g ? `<h3 class="cat-title">${esc(g)}</h3>` : ''}
-      <div class="product-grid${state.posView === 'list' ? ' product-list' : ''}">${shown.filter((p) => (p.category || '') === g).map(card).join('')}</div>
-    </section>`).join('') + more : `<div class="pos-empty-grid"><p class="muted">${t('no_results')}</p></div>`;
+    ? `<div class="pos-load-more"><span>${t('pos_showing')} ${shown.length} / ${visible.length}</span><button type="button" class="btn line sm" id="pos-load-more">${t('pos_load_more')}</button></div>` : '';
+  let emptyBlock = '';
+  if (!activeProducts.length) {
+    emptyBlock = `<div class="pos-empty-grid"><b>${t('pos_no_products')}</b><span class="muted">${t('pos_no_products_hint')}</span></div>`;
+  } else if (!visible.length) {
+    const msg = mode === 'favorites' ? t('pos_no_favorites')
+      : mode === 'frequent' ? t('pos_no_frequent')
+        : mode === 'recent' ? t('pos_no_recent')
+          : (mode === 'category' && !query ? t('pos_empty_cat') : t('no_results'));
+    emptyBlock = `<div class="pos-empty-grid"><b>${msg}</b><span class="muted">${t('pos_empty_filter_hint')}</span><button type="button" class="btn line sm" id="pos-empty-clear">${t('clear_filters')}</button></div>`;
+  }
+  const grid = visible.length
+    ? `<div class="pcard-grid${state.posView === 'list' ? ' is-list' : ''}">${shown.map(card).join('')}</div>${more}`
+    : emptyBlock;
 
   const summary = cartSummary(state.cart, state.cartDiscount || 0, vatOn);
-  const tendered = toHalalas(state.cartPaid || '');
-  const change = tendered > summary.total ? tendered - summary.total : 0;
+  const rawGross = state.cart.reduce((sum, l) => sum + Math.round((Number(l.price) || 0) * (Number(l.qty) || 0)), 0);
+  const itemDiscounts = Math.max(0, rawGross - summary.gross);
   const payment = state.cartPayment || 'cash';
+  const tendered = toHalalas(state.cartPaid || '');
+  const remaining = payment === 'cash' && tendered > 0 && tendered < summary.total ? summary.total - tendered : 0;
+  const change = payment === 'cash' && tendered > summary.total ? tendered - summary.total : 0;
   const itemCount = state.cart.reduce((sum, l) => sum + (Number(l.qty) || 0), 0);
   const productFor = (l) => state.products.find((p) => p.id === l.id) || {};
   const allSelected = state.cart.length > 0 && state.cart.every((l) => state.posSel.includes(l.id));
   const canDiscount = can('sales.discount');
+  const canPrice = can('sales.discount');
 
   const line = (l, i) => {
     const p = productFor(l);
     const net = cartLineNet(l);
-    const before = (Number(l.price) || 0) * (Number(l.qty) || 0);
-    const discAmt = Math.max(0, before - net);
-    const taxPct = vatOn && Number(l.tax ?? 15) > 0 ? 15 : 0;
-    const vatAmt = taxPct ? Math.round((net * 15) / 115) : 0;
+    const unit = l.unit || p.unit || '';
+    const decimal = isWeightUnit(unit);
     const name = state.lang === 'ar' ? l.name_ar : l.name_en || l.name_ar;
     const barcode = l.barcode || p.barcode || '';
-    const unit = l.unit || p.unit || '';
     const selected = state.posSel.includes(l.id);
-    return `<tr data-row="${i}" class="${selected ? 'is-selected' : ''}${state.posActive === i ? ' is-active' : ''}" tabindex="0">
-      <td class="inv-check"><input type="checkbox" data-sel="${l.id}" ${selected ? 'checked' : ''} aria-label="${esc(name)}"></td>
-      <td class="inv-prod-cell">
-        <div class="inv-prod">
-          <div><b title="${esc(name)}">${esc(name)}</b><div class="inv-prod-sub"><small dir="ltr">${esc(barcode || '-')}</small><span>${esc(unit || '')}</span></div></div>
-        </div>
-        <button class="inv-note ${l.note ? 'has-note' : ''}" data-note="${i}" title="${esc(l.note || t('pos_add_note'))}" aria-label="${esc(l.note || t('pos_add_note'))}">${l.note ? esc(l.note) : '+'}</button>
-      </td>
-      <td class="inv-pd-cell">
-        <label class="inv-pd"><small>${t('price')}</small><input class="inv-input inv-price" data-price="${i}" aria-label="${t('price')}" placeholder="0.00" type="number" min="0" step="0.01" value="${money(l.price)}" ${canDiscount ? '' : 'readonly title="' + esc(t('pos_permission_price')) + '"'}></label>
-        <label class="inv-pd"><small>${t('pos_col_disc')}</small><input class="inv-input inv-disc" data-disc="${i}" aria-label="${t('pos_col_disc')}" placeholder="%" type="number" min="0" max="100" step="1" value="${Number(l.discount) || ''}" ${canDiscount ? '' : 'readonly title="' + esc(t('pos_permission_discount')) + '"'}></label>
-      </td>
-      <td><div class="qty-edit"><button data-dec="${i}" aria-label="${t('minus')}">−</button><input data-qty="${i}" type="number" min="1" max="999" value="${l.qty}"><button data-inc="${i}" aria-label="${t('add')}">+</button></div></td>
-      <td class="inv-stack inv-total"><b>${money(net)}</b><small>${t('pos_col_net')} ${money(net - vatAmt)}</small></td>
-      <td class="inv-actions"><button class="row-remove" data-rm="${i}" aria-label="${t('remove')}">×</button></td>
-    </tr>`;  };
-
-  const mobileCard = (l, i) => {
-    const net = cartLineNet(l);
-    const name = state.lang === 'ar' ? l.name_ar : l.name_en || l.name_ar;
-    const p = productFor(l);
-    const taxPct = vatOn && Number(l.tax ?? 15) > 0 ? 15 : 0;
-    return `<div class="inv-card" data-row="${i}">
-      <div class="inv-card-top">
-        <input type="checkbox" data-sel="${l.id}" ${state.posSel.includes(l.id) ? 'checked' : ''} aria-label="${esc(name)}">
-        <div class="inv-card-name"><b>${esc(name)}</b><small dir="ltr">${esc(l.barcode || p.barcode || '')}</small></div>
-        <b class="inv-card-total">${money(net)}</b>
+    const activeRow = state.posActive === i;
+    const open = activeRow || selected;
+    return `<div class="oi${selected ? ' is-selected' : ''}${activeRow ? ' is-active' : ''}${open ? ' is-open' : ''}" id="oi-row-${i}" data-row="${i}" tabindex="0">
+      <input type="checkbox" class="oi-check" data-sel="${l.id}" ${selected ? 'checked' : ''} aria-label="${esc(name)}">
+      <div class="oi-title">
+        <b class="oi-name" title="${esc(name)}">${esc(name)}</b>
+        <span class="oi-meta">${barcode ? `<small dir="ltr">${esc(barcode)}</small>` : ''}${unit ? `<span>${esc(unit)}</span>` : ''}${Number(l.discount) > 0 ? `<span class="oi-tag disc">-${Number(l.discount)}%</span>` : ''}${l.priceCustom ? `<span class="oi-tag">${t('pos_price_override')}</span>` : ''}</span>
       </div>
-      <div class="inv-card-mid">
-        <div class="qty-edit"><button data-dec="${i}">−</button><input data-qty="${i}" type="number" min="1" max="999" value="${l.qty}"><button data-inc="${i}">+</button></div>
-        <label class="mini-field"><span>${t('price')}</span><input class="inv-input" data-price="${i}" type="number" min="0" step="0.01" value="${money(l.price)}" ${canDiscount ? '' : 'readonly'}></label>
-        <label class="mini-field"><span>${t('pos_col_disc')}</span><input class="inv-input" data-disc="${i}" type="number" min="0" max="100" value="${Number(l.discount) || ''}" ${canDiscount ? '' : 'readonly'}></label>
-        <span class="inv-pct">${taxPct}%</span>
+      <span class="oi-unit-price">${money(l.price)}${Number(l.discount) > 0 ? `<i>-${Number(l.discount)}%</i>` : ''}</span>
+      <div class="qty-edit">
+        <button type="button" data-dec="${i}" aria-label="${t('minus')}">−</button>
+        <input data-qty="${i}" type="number" inputmode="${decimal ? 'decimal' : 'numeric'}" min="${decimal ? '0.001' : '1'}" max="999" step="${decimal ? '0.001' : '1'}" value="${fmtQty(l.qty)}" aria-label="${t('qty')}">
+        <button type="button" data-inc="${i}" aria-label="${t('add')}">+</button>
       </div>
-      <div class="inv-card-bottom"><button class="note-btn ${l.note ? 'has-note' : ''}" data-note="${i}">${l.note ? esc(l.note) : t('pos_add_note')}</button><button class="row-remove" data-rm="${i}">×</button></div>
+      <b class="oi-total">${money(net)}</b>
+      <button type="button" class="row-remove oi-remove" data-rm="${i}" aria-label="${t('remove')}">×</button>
+      ${open ? `<div class="oi-edit">
+        <label class="oi-mini"><span>${t('price')}</span><input class="inv-input inv-price" data-price="${i}" aria-label="${t('price')}" placeholder="0.00" type="number" min="0" step="0.01" inputmode="decimal" value="${money(l.price)}" ${canPrice ? '' : 'readonly title="' + esc(t('pos_permission_price')) + '"'}></label>
+        <label class="oi-mini"><span>${t('pos_col_disc')} %</span><input class="inv-input inv-disc" data-disc="${i}" aria-label="${t('pos_col_disc')}" placeholder="0" type="number" min="0" max="100" step="1" inputmode="numeric" value="${Number(l.discount) || ''}" ${canDiscount ? '' : 'readonly title="' + esc(t('pos_permission_discount')) + '"'}></label>
+        <button type="button" class="oi-note inv-note ${l.note ? 'has-note' : ''}" data-note="${i}" title="${esc(l.note || t('pos_add_note'))}">${l.note ? esc(l.note) : '+ ' + t('pos_note')}</button>
+      </div>` : ''}
     </div>`;
   };
-
   const lines = state.cart.map(line).join('');
-  const cards = state.cart.map(mobileCard).join('');
+
   const customerOpts = [`<option value="">${t('walkin')}</option>`]
     .concat((state.customers || []).map((c) => `<option value="${c.id}"${Number(state.cartCustomer) === c.id ? ' selected' : ''}>${esc(c.name)}</option>`)).join('');
-  const quickProducts = visible.slice(0, 80).map((p) => `<option value="${p.id}">${esc(state.lang === 'ar' ? p.name_ar : p.name_en || p.name_ar)} · ${money(p.price)}</option>`).join('');
+  const customerName = (state.customers || []).find((c) => c.id === Number(state.cartCustomer))?.name || t('walkin');
+  const quickProducts = shown.slice(0, 80).map((p) => `<option value="${p.id}">${esc(posProductName(p))} · ${money(p.price)}</option>`).join('');
   const reg = state.cash?.session;
   const today = todayStr().split('-').reverse().join('/');
+  const filterCount = [adv.code, adv.supplier, adv.unit].filter(Boolean).length
+    + (state.posStock && state.posStock !== 'all' ? 1 : 0)
+    + (mode === 'category' ? 1 : 0);
+  const categoryOptions = [`<option value="">${t('all')}</option>`]
+    .concat(rootNames.map((r) => `<option value="${esc(r)}"${mode === 'category' && state.category === r ? ' selected' : ''}>${esc(r)}</option>`))
+    .concat([...new Set(activeProducts.map((p) => String(p.category || '').trim()).filter((c) => c && posCatParts(c).child))].sort()
+      .map((c) => `<option value="${esc(c)}"${mode === 'category' && state.category === c ? ' selected' : ''}>${esc(c)}</option>`))
+    .join('');
+  const supplierOptions = [`<option value="">${t('all')}</option>`]
+    .concat(supplierIds.map((id) => `<option value="${id}"${String(adv.supplier || '') === String(id) ? ' selected' : ''}>${esc(supplierNames.get(id) || `#${id}`)}</option>`)).join('');
+  const unitOptions = [`<option value="">${t('all')}</option>`]
+    .concat(units.map((u) => `<option value="${esc(u)}"${adv.unit === u ? ' selected' : ''}>${esc(u)}</option>`)).join('');
 
   return `
   <div class="pos-screen">
-    <div class="pos-top">
-      <div class="pos-top-id">
-        <div class="pos-title-row">
-          <div><span class="eyebrow">${t('pos')}</span><h1>${t('pos_new_invoice')}</h1></div>
-          <div class="pos-title-actions">
-            <button class="btn line sm pos-side-toggle" id="pos-side-toggle" aria-pressed="${state.sidebarHidden ? 'true' : 'false'}" title="Ctrl+B">${t(state.sidebarHidden ? 'pos_show_menu' : 'pos_hide_menu')}</button>
-            <span class="pos-type">${t('pos_simplified_invoice')}</span>
-          </div>
-        </div>
-        <div class="pos-meta-strip">
-          <span>${t('number')}: <b>${t('pos_auto_number')}</b></span>
-          <span>${t('date')}: <b dir="ltr">${today}</b></span>
-          <span>${t('pos_items')}: <b>${itemCount}</b></span>
-          <button class="reg-chip ${reg ? 'is-open' : 'is-closed'}" id="pos-register" title="F1">${reg ? t('pos_register_open') : t('pos_register_closed')}</button>
+    <header class="pos-bar">
+      <div class="pos-bar-id">
+        <button type="button" class="pos-menu-btn" id="pos-side-toggle" aria-pressed="${state.sidebarHidden ? 'true' : 'false'}" title="${t(state.sidebarHidden ? 'pos_show_menu' : 'pos_hide_menu')} (Ctrl+B)" aria-label="${t(state.sidebarHidden ? 'pos_show_menu' : 'pos_hide_menu')}">☰</button>
+        <div class="pos-bar-title"><b>${t('pos')}</b><span>${t('pos_simplified_invoice')}</span></div>
+        <div class="pos-bar-meta">
+          <span class="pos-meta-chip"><i>${t('number')}</i><b>${t('pos_auto_number')}</b></span>
+          <span class="pos-meta-chip"><i>${t('date')}</i><b dir="ltr">${today}</b></span>
+          <button type="button" class="reg-chip ${reg ? 'is-open' : 'is-closed'}" id="pos-register" title="${t('pos_cash_fund')}">${reg ? t('pos_register_open') : t('pos_register_closed')}</button>
+          <span class="pos-meta-chip pos-cashier-chip"><i>${t('cashier')}</i><b>${esc(state.cashier || state.user?.name || '')}</b></span>
         </div>
       </div>
-      <div class="pos-scan-wrap">
-        <label class="pos-scan-box"><span>${t('barcode')}</span><input id="scan-input" class="pos-scan" placeholder="${t('pos_scan')}" autocomplete="off" dir="ltr" aria-label="${t('barcode')}"></label>
-        <label class="pos-search-box"><span>${t('search')}</span><input id="pos-search" placeholder="${t('pos_product_search')}" value="${esc(state.query)}" autocomplete="off"></label>
-        <label class="pos-quick-box"><span>${t('pos_quick_add')}</span><select id="pos-quickpick"><option value="">${t('select_product')}</option>${quickProducts}</select></label>
+      <div class="pos-entry">
+        <label class="pos-scan-box" for="scan-input"><span>${t('barcode')}</span><input id="scan-input" class="pos-scan" placeholder="${t('pos_scan')}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" dir="ltr" aria-label="${t('barcode')}"></label>
+        <label class="pos-search-box" for="pos-search"><span>${t('search_short')}</span><input id="pos-search" placeholder="${t('pos_product_search')}" value="${esc(state.query)}" autocomplete="off"><kbd>F8</kbd></label>
       </div>
-      <div class="pos-payable">
-        <span>${t('pos_payable')}</span>
-        <strong>${sar(summary.total)}</strong>
-        <div class="pos-payable-sub"><span>${t('subtotal')} ${money(summary.gross)}</span>${summary.discount ? `<span>${t('discount_l')} -${money(summary.discount)}</span>` : ''}<span>${t('vat')} ${money(summary.vat)}</span></div>
+      <div class="pos-bar-actions">
+        <button type="button" class="pos-cust-btn" id="pos-customer-top" title="${t('customer')} (F6)">${t('customer')}: <b>${esc(customerName)}</b></button>
       </div>
-    </div>
+    </header>
 
     <div class="pos-workspace">
-      <section class="pos-catalog-panel">
-        <div class="pos-catalog-head">
-          <div class="row" style="gap:6px">
-            <button class="seg-btn" data-pos-view="grid" aria-current="${state.posView !== 'list'}">${t('pos_grid')}</button>
-            <button class="seg-btn" data-pos-view="list" aria-current="${state.posView === 'list'}">${t('pos_list')}</button>
+      <section class="pos-catalog-panel" aria-label="${t('pos_catalog')}">
+        <div class="pos-cat-row" role="tablist" aria-label="${t('category')}">${chips}</div>
+        ${subcats}
+        <div class="pos-catalog-tools">
+          <span class="pos-count-text">${visible.length} ${t('pos_products')}</span>
+          <div class="pos-view-seg" role="group" aria-label="${t('pos_grid')} / ${t('pos_list')}">
+            <button type="button" class="seg-btn" data-pos-view="grid" aria-current="${state.posView !== 'list'}">${t('pos_grid')}</button>
+            <button type="button" class="seg-btn" data-pos-view="list" aria-current="${state.posView === 'list'}">${t('pos_list')}</button>
           </div>
-          <div class="row" style="gap:6px">
-            <button class="btn line sm" id="pos-filter-btn" aria-expanded="${state.posFiltersOpen ? 'true' : 'false'}">${t('pos_filters')}</button>
-          </div>
+          <button type="button" class="btn line sm pos-filter-btn" id="pos-filter-btn" aria-expanded="${state.posFiltersOpen ? 'true' : 'false'}">${t('pos_filters')}${filterCount ? ` <span class="pos-filter-count">${filterCount}</span>` : ''}</button>
+          <label class="pos-quick-box"><span>${t('pos_quick_add')}</span><select id="pos-quickpick"><option value="">${t('select_product')}</option>${quickProducts}</select></label>
         </div>
-        ${state.posFiltersOpen ? `<div class="pos-filters">
+        ${state.posFiltersOpen ? `<div class="pos-filters" id="pos-adv">
+          <label class="field"><span>${t('pos_code')}</span><input id="pos-code" value="${esc(adv.code || '')}" placeholder="SKU / PLU / #" autocomplete="off" dir="ltr"></label>
+          <label class="field"><span>${t('category')}</span><select id="pos-cat-filter">${categoryOptions}</select></label>
+          <label class="field"><span>${t('supplier')}</span><select id="pos-supplier">${supplierOptions}</select></label>
+          <label class="field"><span>${t('pos_col_unit')}</span><select id="pos-unit">${unitOptions}</select></label>
           <label class="field"><span>${t('pos_stock_filter')}</span><select id="pos-stock">
             <option value="all"${!state.posStock || state.posStock === 'all' ? ' selected' : ''}>${t('pos_all_stock')}</option>
             <option value="in"${state.posStock === 'in' ? ' selected' : ''}>${t('pos_in_stock')}</option>
@@ -1075,97 +1252,96 @@ function viewPos() {
             <option value="price"${state.posSort === 'price' ? ' selected' : ''}>${t('pos_sort_price')}</option>
             <option value="stock"${state.posSort === 'stock' ? ' selected' : ''}>${t('pos_sort_stock')}</option>
           </select></label>
-          <button class="btn line sm" id="pos-filter-reset">${t('clear_filters')}</button>
+          <button type="button" class="btn line sm" id="pos-filter-reset">${t('clear_filters')}</button>
         </div>` : ''}
-        <div class="chips pos-chips">${chips}</div>
         <div class="pos-catalog-scroll" data-keep-scroll="catalog">${grid}</div>
       </section>
 
-      <section class="pos-invoice-panel">
-        <div class="inv-head">
-          <div><h2>${t('cart')}</h2><span class="muted">${itemCount} ${t('pos_items')}</span></div>
-          <div class="inv-head-fields">
-            <label class="inline-field"><span>${t('customer')}</span>
-              <div class="row" style="gap:4px"><select id="cart-customer">${customerOpts}</select>
-                <button class="btn line sm" id="pos-customer-pick" title="F7">⌄</button>
-                <button class="btn line sm" id="cust-quick" title="${t('quick_add')}">+</button></div>
-            </label>
-            <label class="inline-field"><span>${t('payment')}</span>
-              <select id="cart-payment">${['cash', 'card', 'mada', 'transfer', 'credit', 'split'].map((p) => `<option value="${p}"${payment === p ? ' selected' : ''}>${payName(p)}</option>`).join('')}</select>
+      <aside class="pos-invoice-panel" aria-label="${t('cart')}">
+        <div class="ord-head">
+          <div class="ord-title-row">
+            <h2>${t('cart')}</h2>
+            <span class="ord-count">${fmtQty(itemCount)} ${t('pos_items')}</span>
+            <button type="button" class="ord-clear" id="clear-cart" ${state.cart.length ? '' : 'disabled'} title="${t('pos_clear_confirm')}">${t('clear')}</button>
+          </div>
+          <div class="ord-controls">
+            <div class="ord-field ord-customer"><span>${t('customer')}</span>
+              <div class="ord-inline"><select id="cart-customer" aria-label="${t('customer')}">${customerOpts}</select>
+                <button type="button" class="ord-icon-btn" id="pos-customer-pick" title="${t('customer')} (F6)" aria-label="${t('customer')}">⌄</button>
+                <button type="button" class="ord-icon-btn" id="cust-quick" title="${t('add_customer')}" aria-label="${t('add_customer')}">+</button></div>
+            </div>
+            <label class="ord-field ord-payment"><span>${t('payment')}</span>
+              <select id="cart-payment" aria-label="${t('payment')}">${['cash', 'card', 'mada', 'transfer', 'credit', 'split'].map((p) => `<option value="${p}"${payment === p ? ' selected' : ''}>${payName(p)}</option>`).join('')}</select>
             </label>
           </div>
+          ${!reg ? `<div class="ord-notice"><span>${t('pos_register_closed_hint')}</span><button type="button" id="ord-open-reg">${t('pos_open_register')}</button></div>` : ''}
         </div>
 
         ${state.posSel.length ? `<div class="pos-selbar"><span><b>${state.posSel.length}</b> ${t('pos_selected')}</span>
-          <button class="btn line sm" id="pos-multi">${t('pos_multi_edit')}</button>
-          <button class="btn line sm danger-text" id="pos-remove-sel">${t('pos_remove_selected')}</button></div>` : ''}
+          <button type="button" class="btn line sm" id="pos-multi">${t('pos_multi_edit')}</button>
+          <button type="button" class="btn line sm danger-text" id="pos-remove-sel">${t('pos_remove_selected')}</button></div>` : ''}
 
-        <div class="inv-table-wrap">
-          ${state.cart.length ? `<div class="inv-scroll" data-keep-scroll="invoice">
-            <table class="inv-table">
-              <colgroup><col class="c-check"><col><col class="c-price-disc"><col class="c-qty"><col class="c-total"><col class="c-act"></colgroup>
-              <thead><tr>
-                <th class="inv-check"><input type="checkbox" id="pos-sel-all" ${allSelected ? 'checked' : ''} aria-label="${t('pos_select_all')}"></th>
-                <th>${t('pos_col_product')}</th><th>${t('pos_price_discount')}</th>
-                <th>${t('qty')}</th><th>${t('pos_col_total')}</th>
-                <th></th>
-              </tr></thead>
-              <tbody>${lines}</tbody>
-            </table>
-          </div>
-          <div class="inv-cards">${cards}</div>` : `<div class="inv-empty inv-empty-main"><b>${t('pos_empty')}</b><small>${t('barcode_input')}</small></div>`}
-        </div>
+        ${state.cart.length
+          ? `<div class="ord-items" data-keep-scroll="invoice">${lines}</div>`
+          : `<div class="ord-empty"><b>${t('pos_empty_title')}</b><span>${t('pos_empty')}</span><small>${t('pos_empty_hint')}</small></div>`}
 
         <details class="pos-details" id="pos-details" ${state.posDetailsOpen ? 'open' : ''}>
           <summary>${t('pos_more')}</summary>
           <div class="pos-detail-grid">
-            <label class="field"><span>${t('pos_invoice_discount')}</span><input type="number" min="0" step="0.5" id="cart-discount" value="${state.cartDiscount ? money(state.cartDiscount) : ''}" ${canDiscount ? '' : 'readonly title="' + esc(t('pos_permission_discount')) + '"'}></label>
             <label class="field"><span>${t('cashier')}</span><input id="cart-cashier" value="${esc(state.cashier || state.user?.name || '')}"></label>
             <label class="field pos-note-field"><span>${t('pos_invoice_note')}</span><input id="cart-note" value="${esc(state.cartNote || '')}" placeholder="${t('pos_note')}"></label>
           </div>
-          ${canDiscount ? `<div class="quick-discounts"><span>${t('quick_discount')}</span>
-            ${[5, 10, 15].map((pct) => `<button type="button" class="btn line sm" data-discount-pct="${pct}">${pct}%</button>`).join('')}
-            <button type="button" class="btn line sm" data-discount-pct="0">${t('clear')}</button></div>` : ''}
         </details>
 
         <div class="pos-summary">
-          <div class="pos-sum-grid">
-            <div class="pos-sum-cell"><span>${t('subtotal')}</span><b>${money(summary.gross)}</b></div>
-            <div class="pos-sum-cell"><span>${t('discount_l')}</span><b>${summary.discount ? '-' + money(summary.discount) : money(0)}</b></div>
-            <div class="pos-sum-cell"><span>${t('vat')}</span><b>${money(summary.vat)}</b></div>
+          <div class="ord-sum-lines">
+            <div><span>${t('subtotal')}</span><b>${money(rawGross)}</b></div>
+            ${itemDiscounts ? `<div><span>${t('pos_item_discounts')}</span><b class="neg">-${money(itemDiscounts)}</b></div>` : ''}
+            ${summary.discount ? `<div><span>${t('pos_invoice_discount')}</span><b class="neg">-${money(summary.discount)}</b></div>` : ''}
+            <div><span>${t('vat')}</span><b>${money(summary.vat)}</b></div>
           </div>
-          <div class="pos-sum-bottom">
-            <div class="pos-sum-total"><span>${t('total')}</span><b>${sar(summary.total)}</b></div>
-            ${payment === 'split' ? splitBlock(summary.total) : ''}
-            ${payment === 'cash' ? `<div class="pos-paid-row"><label class="field grow"><span>${t('paid')}</span><input type="number" min="0" step="0.5" id="cart-paid" value="${esc(state.cartPaid || '')}" placeholder="${money(summary.total)}"></label>
-              <div class="pos-change"><span>${t('change')}</span><b>${sar(change)}</b></div></div>` : ''}
+          <div class="ord-total-row">
+            <span class="ord-total-label">${t('total')}</span>
+            <b class="ord-total-val">${sar(summary.total)}</b>
           </div>
+          ${payment === 'split' ? splitBlock(summary.total) : ''}
+          ${payment === 'cash' ? `<div class="ord-cash">
+            <label class="ord-paid-field"><span>${t('paid')}</span><input type="number" min="0" step="0.5" inputmode="decimal" id="cart-paid" value="${esc(state.cartPaid || '')}" placeholder="${money(summary.total)}"></label>
+            <div class="ord-cash-stat"><span>${t('pos_remaining')}</span><b class="${remaining ? 'due' : ''}">${money(remaining)}</b></div>
+            <div class="ord-cash-stat"><span>${t('change')}</span><b class="ok">${money(change)}</b></div>
+          </div>` : ''}
         </div>
 
-        <div class="pos-actions">
-          <button class="btn pos-checkout" id="checkout" ${state.cart.length ? '' : 'disabled'}><span>${t('checkout')}</span><kbd>Ctrl+Enter</kbd></button>
-          <div class="pos-primary-actions">
-            <button class="action-btn" id="cart-hold" ${state.cart.length ? '' : 'disabled'}><span>${t('hold')}</span></button>
-            <button class="action-btn" id="cart-resume"><span>${t('pos_pending')}</span><kbd>F4</kbd></button>
-            <button class="action-btn" id="pos-print" ${state.cart.length || state.lastSale ? '' : 'disabled'}><span>${state.cart.length ? t('pos_f2_charge') : t('pos_f2_print')}</span><kbd>F2</kbd></button>
-          </div>
-          <details class="pos-more-actions">
-            <summary>${t('pos_more_options')}</summary>
-            <div class="pos-secondary">
-              <button class="action-btn" id="pos-customer"><span>${t('customer')}</span><kbd>F7</kbd></button>
-              <button class="action-btn" id="cart-hold-new" ${state.cart.length ? '' : 'disabled'}><span>${t('pos_hold_new')}</span><kbd>F3</kbd></button>
-              <button class="action-btn" id="pos-prev"><span>${t('pos_previous')}</span><kbd>F11</kbd></button>
-              <button class="action-btn" id="pos-cash"><span>${t('pos_cash_fund')}</span><kbd>F1</kbd></button>
-              <button class="action-btn" id="pos-help"><span>${t('pos_shortcuts')}</span><kbd>?</kbd></button>
-              <button class="action-btn danger-text" id="clear-cart" ${state.cart.length ? '' : 'disabled'}><span>${t('clear')}</span></button>
-            </div>
-          </details>
+        <div class="ord-charge">
+          <button type="button" class="btn pos-checkout" id="checkout" ${state.cart.length && !state.checkoutBusy ? '' : 'disabled'}>
+            <span>${state.checkoutBusy ? t('pos_processing') : t('checkout')}</span>
+            <span class="pos-checkout-kbds"><kbd>F9</kbd><kbd>Ctrl+Enter</kbd></span>
+          </button>
         </div>
-      </section>
+      </aside>
     </div>
+
+    <footer class="pos-actions" role="toolbar" aria-label="${t('quick_actions')}">
+      <button type="button" class="pa-btn" id="pos-new"><span>${t('pos_new_invoice')}</span><kbd>F1</kbd></button>
+      <button type="button" class="pa-btn" id="pos-hold" ${state.cart.length ? '' : 'disabled'}><span>${t('hold')}</span><kbd>F2</kbd></button>
+      <button type="button" class="pa-btn" id="pos-discount-btn" ${state.cart.length ? '' : 'disabled'}><span>${t('pos_apply_discount')}</span><kbd>F3</kbd></button>
+      <button type="button" class="pa-btn" id="pos-pending-btn"><span>${t('pos_pending')}</span><kbd>F4</kbd></button>
+      <button type="button" class="pa-btn" id="pos-print" ${state.cart.length || state.lastSale ? '' : 'disabled'}><span>${state.cart.length ? t('pos_charge_print') : t('pos_print_order')}</span><kbd>F5</kbd></button>
+      <button type="button" class="pa-btn" id="pos-reprint" ${state.lastSale?.sale ? '' : 'disabled'}><span>${t('pos_reprint_last')}</span></button>
+      <button type="button" class="pa-btn" id="pos-cash"><span>${t('pos_drawer')}</span></button>
+      <details class="pos-more-menu" id="pos-more-menu">
+        <summary class="pa-btn"><span>${t('pos_more_options')}</span><kbd>⌃</kbd></summary>
+        <div class="pos-more-pop">
+          <button type="button" id="pos-prev">${t('pos_prev_invoices')}</button>
+          <button type="button" id="pos-help">${t('pos_shortcuts')} <kbd>?</kbd></button>
+          <button type="button" id="pos-close">${t('pos_close_screen')}</button>
+        </div>
+      </details>
+    </footer>
+
     <div class="pos-mobile-bar">
-      <div class="pmb-total" id="pmb-total" style="cursor:pointer"><span>${t('pos_payable')} · ${itemCount}</span><b>${sar(summary.total)}</b></div>
-      <button class="btn" id="pmb-checkout" ${state.cart.length ? '' : 'disabled'}>${t('checkout')}</button>
+      <div class="pmb-total" id="pmb-total" style="cursor:pointer"><span>${t('pos_payable')} · ${fmtQty(itemCount)}</span><b>${sar(summary.total)}</b></div>
+      <button type="button" class="btn" id="pmb-checkout" ${state.cart.length && !state.checkoutBusy ? '' : 'disabled'}>${t('checkout')}</button>
     </div>
   </div>`;
 }
@@ -1176,11 +1352,75 @@ function togglePosSidebar() {
   document.querySelector('.app-shell')?.classList.toggle('side-collapsed', state.sidebarHidden);
   const btn = document.getElementById('pos-side-toggle');
   if (btn) {
-    btn.textContent = t(state.sidebarHidden ? 'pos_show_menu' : 'pos_hide_menu');
+    const label = t(state.sidebarHidden ? 'pos_show_menu' : 'pos_hide_menu');
     btn.setAttribute('aria-pressed', state.sidebarHidden ? 'true' : 'false');
+    btn.title = `${label} (Ctrl+B)`;
+    btn.setAttribute('aria-label', label);
   }
 }
+
+async function loadPosStats() {
+  try {
+    const q = state.branchId ? `?branch=${state.branchId}` : '';
+    const res = await api('GET', `/api/pos/stats${q}`);
+    state.posStats = { frequent: res.frequent || [], recent: res.recent || [] };
+  } catch { state.posStats = state.posStats || { frequent: [], recent: [] }; }
+}
+
+function newInvoice(confirmFirst = true) {
+  if (state.cart.length && confirmFirst && !confirm(t('pos_clear_confirm'))) return false;
+  state.cart = []; state.cartDiscount = 0; state.cartCustomer = null; state.cartPaid = ''; state.cartSplit = {};
+  state.cartNote = ''; state.cartPayment = 'cash'; state.posSel = []; state.posActive = -1;
+  state.focusScan = true; refreshPos();
+  return true;
+}
+
+function discountModal() {
+  if (!can('sales.discount')) { toast(t('pos_permission_discount'), true); return; }
+  if (!state.cart.length) { toast(t('pos_empty'), true); return; }
+  const vatOn = state.settings.store?.vat_enabled !== false;
+  const gross = cartSummary(state.cart, 0, vatOn).gross;
+  openModal(`<h2>${t('pos_apply_discount')}</h2>
+    <p class="muted">${t('pos_discount_base')}: ${money(gross)}</p>
+    <label class="field"><span>${t('pos_discount_amount')}</span><input id="dm-amount" type="number" min="0" max="${money(gross)}" step="0.5" inputmode="decimal" value="${state.cartDiscount ? money(state.cartDiscount) : ''}" placeholder="0.00"></label>
+    <div class="quick-discounts"><span>${t('quick_discount')}</span>
+      ${[5, 10, 15, 20].map((pct) => `<button type="button" class="btn line sm" data-dm-pct="${pct}">${pct}%</button>`).join('')}
+      <button type="button" class="btn line sm" data-dm-pct="0">${t('clear')}</button></div>
+    <div class="row" style="margin-top:14px"><button type="button" class="btn grow" id="dm-apply">${t('pos_apply')}</button><button type="button" class="btn line" id="dm-cancel">${t('cancel')}</button></div>`);
+  const input = document.getElementById('dm-amount');
+  document.getElementById('dm-cancel').addEventListener('click', closeModal);
+  document.getElementById('dm-apply').addEventListener('click', () => {
+    const amount = Math.max(0, Math.min(gross, toHalalas(input.value)));
+    state.cartDiscount = amount > 0 && amount < gross ? amount : amount >= gross ? Math.max(0, gross - 1) : 0;
+    closeModal(); state.focusScan = true; refreshPos();
+  });
+  document.querySelectorAll('[data-dm-pct]').forEach((b) => b.addEventListener('click', () => {
+    const pct = Number(b.dataset.dmPct) || 0;
+    input.value = pct ? ((Math.round((gross * pct) / 100)) / 100).toFixed(2) : '';
+  }));
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); document.getElementById('dm-apply').click(); } });
+  setTimeout(() => { input.focus(); input.select(); }, 30);
+}
+
+function focusProductSearch() {
+  const el = document.getElementById('pos-search');
+  if (!el) return;
+  el.focus();
+  el.select();
+}
+
+function focusPaymentMethod() {
+  const el = document.getElementById('cart-payment');
+  if (!el) return;
+  el.focus();
+  try { el.showPicker?.(); } catch { /* picker needs a direct gesture in some browsers */ }
+}
+
 function wirePos() {
+  if (!state.loaded.posStats) {
+    state.loaded.posStats = true;
+    loadPosStats().then(() => { if (state.view === 'pos') refreshPos(); });
+  }
   if (!state.loaded.posCash && can('reports.view')) {
     state.loaded.posCash = true;
     loadCash().then(() => refreshPos()).catch(() => {});
@@ -1188,7 +1428,7 @@ function wirePos() {
   const addToCart = (p, focusScan = false) => {
     if (!p) return;
     const line = state.cart.find((l) => l.id === p.id);
-    if (line) line.qty = Math.min(line.qty + 1, 999);
+    if (line) line.qty = Math.min(999, roundQty((Number(line.qty) || 0) + 1));
     else state.cart.push({
       id: p.id, name_ar: p.name_ar, name_en: p.name_en, price: p.price, qty: 1,
       discount: Number(p.discount) || 0, tax: Number(p.tax ?? 15), barcode: p.barcode || '',
@@ -1212,6 +1452,16 @@ function wirePos() {
       osc.stop(ctx.currentTime + (ok ? 0.07 : 0.2));
     } catch { /* audio is optional */ }
   };
+  const findScanProduct = (raw) => {
+    const code = String(raw || '').trim().toLowerCase();
+    if (!code) return null;
+    const match = state.products.find((x) => x.active && !x.stop_sale
+      && ((x.barcode && String(x.barcode).toLowerCase() === code) || (x.sku && String(x.sku).toLowerCase() === code)));
+    if (match) return match;
+    const idMatch = /^#(\d+)$/.exec(code);
+    if (idMatch) return state.products.find((x) => x.active && !x.stop_sale && String(x.id) === idMatch[1]) || null;
+    return null;
+  };
   const scanInput = document.getElementById('scan-input');
   if (scanInput) {
     if (state.focusScan) { scanInput.focus(); state.focusScan = false; }
@@ -1219,10 +1469,9 @@ function wirePos() {
     const scanProduct = (raw, quiet = false) => {
       const code = String(raw || '').trim().toLowerCase();
       if (!code) return false;
-      const product = state.products.find((x) => x.active && !x.stop_sale
-        && ((x.barcode && String(x.barcode).toLowerCase() === code) || (x.sku && String(x.sku).toLowerCase() === code)));
+      const product = findScanProduct(raw);
       if (!product) {
-        if (!quiet) { playBeep(false); toast(t('barcode_not_found'), true); scanInput.focus(); }
+        if (!quiet) { playBeep(false); toast(t('barcode_not_found'), true); scanInput.focus(); scanInput.select(); }
         return false;
       }
       scanInput.value = '';
@@ -1231,7 +1480,7 @@ function wirePos() {
       refreshPos();
       return true;
     };
-    // A barcode scanner sends the whole code in a fast burst. Once the input
+    // A USB barcode scanner sends the whole code in a fast burst. Once the input
     // settles, add the matched product without waiting for Enter or a click.
     scanInput.addEventListener('input', () => {
       clearTimeout(scanTimer);
@@ -1260,20 +1509,29 @@ function wirePos() {
         if (first) { event.preventDefault(); first.focus(); }
         return;
       }
-      if (event.key !== 'Enter') return;
-      const code = search.value.trim().toLowerCase();
-      if (!code) return;
-      const p = state.products.find((x) => x.active && x.barcode && String(x.barcode).toLowerCase() === code);
-      if (!p) return;
-      event.preventDefault();
-      addToCart(p);
-      state.query = '';
-      refreshPos();
+      if (event.key === 'Enter') {
+        const code = search.value.trim().toLowerCase();
+        if (!code) return;
+        const exact = findScanProduct(code);
+        const cards = [...document.querySelectorAll('[data-add]:not(:disabled)')];
+        const p = exact || (cards.length === 1 ? state.products.find((x) => String(x.id) === cards[0].dataset.add) : null);
+        if (!p) return;
+        event.preventDefault();
+        addToCart(p, true);
+        state.query = '';
+        state.posLimit = 80;
+        search.blur();
+        refreshPos();
+      }
+    });
+    search.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      if (search.value) { event.preventDefault(); state.query = ''; search.value = ''; state.posLimit = 80; refreshPos(); }
     });
   }
   document.getElementById('pos-quickpick')?.addEventListener('change', (event) => {
     const p = state.products.find((x) => x.id === Number(event.target.value));
-    if (p) { addToCart(p); event.target.value = ''; refreshPos(); }
+    if (p) { addToCart(p, true); event.target.value = ''; refreshPos(); }
   });
   document.querySelectorAll('[data-pos-view]').forEach((b) => b.addEventListener('click', () => {
     state.posView = b.dataset.posView;
@@ -1284,17 +1542,67 @@ function wirePos() {
     state.posFiltersOpen = !state.posFiltersOpen; refreshPos();
   });
   document.getElementById('pos-side-toggle')?.addEventListener('click', togglePosSidebar);
+  document.querySelectorAll('[data-pos-mode]').forEach((b) => b.addEventListener('click', () => {
+    state.posMode = b.dataset.posMode;
+    state.category = '';
+    state.posLimit = 80;
+    state.focusScan = true;
+    refreshPos();
+  }));
+  $app.querySelectorAll('[data-cat]').forEach((b) => b.addEventListener('click', () => {
+    state.posMode = 'category';
+    state.category = b.dataset.cat;
+    state.posLimit = 80;
+    state.focusScan = true;
+    refreshPos();
+  }));
+  $app.querySelectorAll('[data-subcat]').forEach((b) => b.addEventListener('click', () => {
+    state.category = b.dataset.subcat;
+    state.posLimit = 80;
+    state.focusScan = true;
+    refreshPos();
+  }));
+  document.getElementById('pos-code')?.addEventListener('input', (e) => {
+    state.posAdv = { ...(state.posAdv || {}), code: e.target.value };
+    state.posLimit = 80;
+    refreshPos();
+  });
+  document.getElementById('pos-cat-filter')?.addEventListener('change', (e) => {
+    const v = e.target.value;
+    if (v) { state.posMode = 'category'; state.category = v; } else { state.posMode = 'all'; state.category = ''; }
+    state.posLimit = 80; refreshPos();
+  });
+  document.getElementById('pos-supplier')?.addEventListener('change', (e) => {
+    state.posAdv = { ...(state.posAdv || {}), supplier: e.target.value };
+    state.posLimit = 80; refreshPos();
+  });
+  document.getElementById('pos-unit')?.addEventListener('change', (e) => {
+    state.posAdv = { ...(state.posAdv || {}), unit: e.target.value };
+    state.posLimit = 80; refreshPos();
+  });
   document.getElementById('pos-stock')?.addEventListener('change', (e) => { state.posStock = e.target.value; state.posLimit = 80; refreshPos(); });
   document.getElementById('pos-sort')?.addEventListener('change', (e) => { state.posSort = e.target.value; state.posLimit = 80; refreshPos(); });
-  document.getElementById('pos-filter-reset')?.addEventListener('click', () => {
-    state.posStock = 'all'; state.posSort = 'name'; state.category = ''; state.query = ''; state.posLimit = 80; refreshPos();
-  });
-  $app.querySelectorAll('[data-cat]').forEach((b) => b.addEventListener('click', () => { state.category = b.dataset.cat; state.posLimit = 80; refreshPos(); }));
+  const resetFilters = () => {
+    state.posStock = 'all'; state.posSort = 'name'; state.category = ''; state.posMode = 'all'; state.query = '';
+    state.posAdv = { code: '', supplier: '', unit: '' }; state.posLimit = 80; state.focusScan = true; refreshPos();
+  };
+  document.getElementById('pos-filter-reset')?.addEventListener('click', resetFilters);
+  document.getElementById('pos-empty-clear')?.addEventListener('click', resetFilters);
   document.getElementById('pos-load-more')?.addEventListener('click', () => {
     state.posLimit = (Number(state.posLimit) || 80) + 80; refreshPos();
   });
+  const toggleFav = (id) => {
+    const list = (state.posFavs || []).map(Number);
+    state.posFavs = list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
+    localStorage.setItem('pos_favorites', JSON.stringify(state.posFavs));
+    refreshPos();
+  };
+  $app.querySelectorAll('[data-fav]').forEach((b) => b.addEventListener('click', (e) => {
+    e.preventDefault(); e.stopPropagation();
+    toggleFav(Number(b.dataset.fav));
+  }));
   $app.querySelectorAll('[data-add]').forEach((b) => {
-    b.addEventListener('click', () => { addToCart(state.products.find((x) => x.id === Number(b.dataset.add))); refreshPos(); });
+    b.addEventListener('click', () => { addToCart(state.products.find((x) => x.id === Number(b.dataset.add)), true); refreshPos(); });
     b.addEventListener('keydown', (e) => {
       if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
       const cards = [...document.querySelectorAll('[data-add]:not(:disabled)')];
@@ -1315,31 +1623,39 @@ function wirePos() {
   });
   document.querySelectorAll('[data-row]').forEach((row) => {
     row.addEventListener('click', (e) => {
-      if (e.target.closest('input,button,select,textarea,a')) return;
-      state.posActive = Number(row.dataset.row); refreshPos();
+      if (e.target.closest('input,button,select,textarea,a,label')) return;
+      const i = Number(row.dataset.row);
+      state.posActive = state.posActive === i ? -1 : i;
+      refreshPos();
     });
     row.addEventListener('keydown', (e) => {
       if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      if (e.target.closest('input,select,textarea')) return;
       const rows = [...document.querySelectorAll('[data-row]')];
       const at = rows.indexOf(row);
       const next = e.key === 'ArrowDown' ? rows[at + 1] : rows[at - 1];
-      if (next) { e.preventDefault(); state.posActive = Number(next.dataset.row); next.focus(); }
+      if (next) { e.preventDefault(); state.posActive = Number(next.dataset.row); next.focus(); refreshPos(); }
     });
   });
   document.querySelectorAll('[data-inc]').forEach((b) => b.addEventListener('click', () => {
-    const l = state.cart[Number(b.dataset.inc)]; if (!l) return;
-    l.qty = Math.min(999, l.qty + 1); state.posActive = Number(b.dataset.inc); refreshPos();
+    const i = Number(b.dataset.inc); const l = state.cart[i]; if (!l) return;
+    l.qty = normalizeQty(l, (Number(l.qty) || 0) + qtyStepFor(l));
+    state.posActive = i; refreshPos();
   }));
   document.querySelectorAll('[data-dec]').forEach((b) => b.addEventListener('click', () => {
     const i = Number(b.dataset.dec); const l = state.cart[i]; if (!l) return;
-    if (l.qty <= 1) { state.cart.splice(i, 1); state.posSel = state.posSel.filter((id) => id !== l.id); }
-    else l.qty -= 1;
+    const step = qtyStepFor(l);
+    if ((Number(l.qty) || 0) <= step + 1e-9) {
+      state.cart.splice(i, 1); state.posSel = state.posSel.filter((id) => id !== l.id);
+    } else {
+      l.qty = normalizeQty(l, (Number(l.qty) || 0) - step);
+    }
     state.posActive = Math.min(i, state.cart.length - 1); refreshPos();
   }));
   document.querySelectorAll('[data-qty]').forEach((input) => input.addEventListener('change', () => {
     const i = Number(input.dataset.qty); const l = state.cart[i]; if (!l) return;
-    const qty = Math.max(1, Math.min(999, Number(input.value) || 1));
-    l.qty = qty; refreshPos();
+    l.qty = normalizeQty(l, input.value);
+    state.posActive = i; refreshPos();
   }));
   document.querySelectorAll('[data-price]').forEach((input) => input.addEventListener('change', () => {
     if (!can('sales.discount')) { toast(t('pos_permission_price'), true); refreshPos(); return; }
@@ -1357,18 +1673,7 @@ function wirePos() {
     if (!confirm(t('pos_remove_confirm'))) return;
     const removed = state.cart.splice(i, 1)[0];
     if (removed) state.posSel = state.posSel.filter((id) => id !== removed.id);
-    state.posActive = -1; refreshPos();
-  }));
-  const discount = document.getElementById('cart-discount');
-  if (discount) discount.addEventListener('change', () => {
-    if (!can('sales.discount')) { toast(t('pos_permission_discount'), true); refreshPos(); return; }
-    state.cartDiscount = toHalalas(discount.value); refreshPos();
-  });
-  document.querySelectorAll('[data-discount-pct]').forEach((b) => b.addEventListener('click', () => {
-    if (!can('sales.discount')) { toast(t('pos_permission_discount'), true); return; }
-    const gross = cartSummary(state.cart, 0, state.settings.store?.vat_enabled !== false).gross;
-    state.cartDiscount = Math.round((gross * Number(b.dataset.discountPct)) / 100);
-    refreshPos();
+    state.posActive = -1; state.focusScan = true; refreshPos();
   }));
   const cashier = document.getElementById('cart-cashier');
   if (cashier) cashier.addEventListener('input', () => { state.cashier = cashier.value; });
@@ -1378,45 +1683,65 @@ function wirePos() {
   if (paidBox) paidBox.addEventListener('change', () => { state.cartPaid = paidBox.value; refreshPos(); });
   bindSplit();
   const paySelect = document.getElementById('cart-payment');
-  if (paySelect) paySelect.addEventListener('change', () => {
-    state.cartPayment = paySelect.value;
-    if (state.cartPayment !== 'cash') state.cartPaid = '';
-    if (state.cartPayment !== 'split') state.cartSplit = {};
-    refreshPos();
-  });
-  document.getElementById('cart-customer')?.addEventListener('change', (e) => {
-    state.cartCustomer = Number(e.target.value) || null; refreshPos();
-  });
+  if (paySelect) {
+    paySelect.addEventListener('change', () => {
+      state.cartPayment = paySelect.value;
+      if (state.cartPayment !== 'cash') state.cartPaid = '';
+      if (state.cartPayment !== 'split') state.cartSplit = {};
+      state.focusScan = true;
+      refreshPos();
+    });
+    paySelect.addEventListener('keydown', (e) => {
+      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey && /[A-Za-z0-9]/.test(e.key)) document.getElementById('scan-input')?.focus();
+    });
+  }
+  const custSelect = document.getElementById('cart-customer');
+  if (custSelect) {
+    custSelect.addEventListener('change', (e) => {
+      state.cartCustomer = Number(e.target.value) || null; state.focusScan = true; refreshPos();
+    });
+    custSelect.addEventListener('keydown', (e) => {
+      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey && /[A-Za-z0-9]/.test(e.key)) document.getElementById('scan-input')?.focus();
+    });
+  }
   document.getElementById('pos-customer')?.addEventListener('click', customerPicker);
+  document.getElementById('pos-customer-top')?.addEventListener('click', customerPicker);
   document.getElementById('pos-customer-pick')?.addEventListener('click', customerPicker);
   document.getElementById('cust-quick')?.addEventListener('click', () => customerForm((created) => {
-    state.cartCustomer = created.id; refreshPos();
+    state.cartCustomer = created.id; state.focusScan = true; refreshPos();
   }));
-  document.getElementById('cart-hold')?.addEventListener('click', holdAndNew);
+  document.getElementById('ord-open-reg')?.addEventListener('click', openCashPanel);
   document.getElementById('pmb-total')?.addEventListener('click', () => document.querySelector('.pos-invoice-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
   document.getElementById('pmb-checkout')?.addEventListener('click', () => document.getElementById('checkout')?.click());
-  document.getElementById('cart-hold-new')?.addEventListener('click', holdAndNew);
+  document.getElementById('pos-new')?.addEventListener('click', () => newInvoice(true));
+  document.getElementById('pos-hold')?.addEventListener('click', holdAndNew);
+  document.getElementById('pos-discount-btn')?.addEventListener('click', discountModal);
+  document.getElementById('pos-pending-btn')?.addEventListener('click', pendingInvoicesModal);
   document.getElementById('cart-resume')?.addEventListener('click', pendingInvoicesModal);
   document.getElementById('pos-print')?.addEventListener('click', f2Action);
-  document.getElementById('pos-prev')?.addEventListener('click', previousInvoicesModal);
+  document.getElementById('pos-reprint')?.addEventListener('click', () => {
+    if (state.lastSale?.sale) showReceipt(state.lastSale.sale, state.lastSale.items, true);
+    else toast(t('no_data'), true);
+  });
   document.getElementById('pos-cash')?.addEventListener('click', openCashPanel);
   document.getElementById('pos-register')?.addEventListener('click', openCashPanel);
-  document.getElementById('pos-help')?.addEventListener('click', shortcutsModal);
+  const moreMenu = document.getElementById('pos-more-menu');
+  const closeMenu = () => moreMenu?.removeAttribute('open');
+  document.getElementById('pos-prev')?.addEventListener('click', () => { closeMenu(); previousInvoicesModal(); });
+  document.getElementById('pos-help')?.addEventListener('click', () => { closeMenu(); shortcutsModal(); });
+  document.getElementById('pos-close')?.addEventListener('click', () => { closeMenu(); closePosScreen(); });
   document.getElementById('pos-multi')?.addEventListener('click', multiEditForm);
   document.getElementById('pos-remove-sel')?.addEventListener('click', () => {
     if (!state.posSel.length) return;
     if (!confirm(t('pos_remove_selected') + '؟')) return;
     state.cart = state.cart.filter((l) => !state.posSel.includes(l.id));
-    state.posSel = []; state.posActive = -1; refreshPos();
+    state.posSel = []; state.posActive = -1; state.focusScan = true; refreshPos();
   });
-  document.getElementById('clear-cart')?.addEventListener('click', () => {
-    if (state.cart.length && !confirm(t('pos_clear_confirm'))) return;
-    state.cart = []; state.cartDiscount = 0; state.cartCustomer = null; state.cartPaid = ''; state.cartSplit = {};
-    state.cartNote = ''; state.cartPayment = 'cash'; state.posSel = []; state.posActive = -1; refreshPos();
-  });
+  document.getElementById('clear-cart')?.addEventListener('click', () => newInvoice(true));
   document.getElementById('checkout')?.addEventListener('click', checkout);
   const details = document.getElementById('pos-details');
   if (details) details.addEventListener('toggle', () => { state.posDetailsOpen = details.open; });
+  savePosDraft();
 }
 
 function refreshPos() {
@@ -1430,18 +1755,23 @@ function refreshPos() {
   const scrolls = [...document.querySelectorAll('[data-keep-scroll]')].map((el) => [el.dataset.keepScroll, el.scrollTop]);
   main.innerHTML = viewPos();
   wirePos();
-  if (focusId) {
-    const el = document.getElementById(focusId);
-    if (el) {
-      el.focus();
-      try { if (start !== null && el.setSelectionRange) el.setSelectionRange(start, end); } catch { /* not a text input */ }
-    }
+  const focused = focusId ? document.getElementById(focusId) : null;
+  if (focused && focused.tagName !== 'SELECT') {
+    focused.focus();
+    try { if (start !== null && focused.setSelectionRange) focused.setSelectionRange(start, end); } catch { /* not a text input */ }
   }
   for (const [key, top] of scrolls) {
     const el = document.querySelector(`[data-keep-scroll="${key}"]`);
     if (el) el.scrollTop = top;
   }
+  // A barcode scanner must work right after any action: when nothing is being
+  // typed in, keep the scanner input ready.
+  if (state.view === 'pos' && !$modal.innerHTML) {
+    const now = document.activeElement;
+    if (!now || now === document.body || now.tagName === 'SELECT') document.getElementById('scan-input')?.focus();
+  }
 }
+
 
 function lineNoteForm(i) {
   const l = state.cart[i]; if (!l) return;
@@ -1462,16 +1792,17 @@ function editLineValue(kind) {
   const l = state.cart[i];
   if (!l) { toast(t('pos_select_item_first'), true); return; }
   if (kind === 'price' && !can('sales.discount')) { toast(t('pos_permission_price'), true); return; }
-  const value = kind === 'qty' ? l.qty : money(l.price);
+  const decimalQty = kind === 'qty' && isWeightUnit(l.unit || state.products.find((p) => p.id === l.id)?.unit);
+  const value = kind === 'qty' ? fmtQty(l.qty) : money(l.price);
   openModal(`<h2>${kind === 'qty' ? t('pos_edit_qty') : t('pos_edit_price')}</h2>
     <p class="muted">${esc(state.lang === 'ar' ? l.name_ar : l.name_en || l.name_ar)}</p>
     <label class="field"><span>${kind === 'qty' ? t('qty') : t('unit_price')}</span>
-      <input id="ev-value" type="number" min="${kind === 'qty' ? 1 : 0}" step="${kind === 'qty' ? 1 : 0.01}" value="${value}"></label>
+      <input id="ev-value" type="number" min="${kind === 'qty' ? (decimalQty ? 0.001 : 1) : 0}" step="${kind === 'qty' ? (decimalQty ? 0.001 : 1) : 0.01}" value="${value}"></label>
     <div class="row" style="margin-top:14px"><button class="btn grow" id="ev-save">${t('save')}</button><button class="btn line" id="ev-cancel">${t('cancel')}</button></div>`);
   document.getElementById('ev-cancel').addEventListener('click', closeModal);
   document.getElementById('ev-save').addEventListener('click', () => {
     const input = document.getElementById('ev-value').value;
-    if (kind === 'qty') l.qty = Math.max(1, Math.min(999, Number(input) || 1));
+    if (kind === 'qty') l.qty = normalizeQty(l, input);
     else { l.price = toHalalas(input); l.priceCustom = true; }
     closeModal(); refreshPos();
   });
@@ -1498,7 +1829,7 @@ function multiEditForm() {
       if (!state.posSel.includes(l.id)) return;
       if (price !== '' && can('sales.discount')) { l.price = toHalalas(price); l.priceCustom = true; }
       if (disc !== '' && can('sales.discount')) l.discount = Math.max(0, Math.min(100, Number(disc) || 0));
-      if (qty !== '') l.qty = Math.max(1, Math.min(999, Number(qty) || 1));
+      if (qty !== '') l.qty = normalizeQty(l, qty);
       if (note) l.note = note;
     });
     closeModal(); refreshPos();
@@ -1544,7 +1875,7 @@ async function holdCart(silent = false) {
       },
       branch_id: state.branchId,
     });
-    state.cart = []; state.cartDiscount = 0; state.cartCustomer = null; state.cartPaid = '';
+    state.cart = []; state.cartDiscount = 0; state.cartCustomer = null; state.cartPaid = ''; state.cartSplit = {};
     state.cartNote = ''; state.cartPayment = 'cash'; state.posSel = []; state.posActive = -1;
     state.dashboard = null;
     if (!silent) toast(`${t('hold')} #${id.id || ''}`);
@@ -1557,6 +1888,7 @@ async function holdAndNew() {
   const ok = await holdCart(true);
   if (!ok) return;
   toast(t('saved'));
+  state.focusScan = true;
   refreshPos();
 }
 
@@ -1609,6 +1941,7 @@ async function pendingInvoicesModal() {
       state.cartNote = payload.note || '';
       state.cashier = payload.cashier || state.cashier;
       state.cartPaid = ''; state.posSel = []; state.posActive = -1;
+      state.focusScan = true;
       closeModal(); refreshPos();
     }));
     document.querySelectorAll('[data-held-del]').forEach((b) => b.addEventListener('click', async () => {
@@ -1669,7 +2002,7 @@ function openRegisterForm(done) {
 }
 
 function f2Action() {
-  if (state.cart.length) return checkout({ silentReceipt: true });
+  if (state.cart.length) return checkout();
   if (state.lastSale?.sale) {
     showReceipt(state.lastSale.sale, state.lastSale.items, true);
     return;
@@ -1717,7 +2050,7 @@ function openQuickPalette() {
     render();
   };
   const actions = [];
-  if (allowed('pos')) actions.push({ label: t('pos'), hint: 'F1 to F11', run: go('pos') });
+  if (allowed('pos')) actions.push({ label: t('pos'), hint: 'F1 to F9', run: go('pos') });
   if (allowed('dashboard')) actions.push({ label: t('dashboard'), hint: t('reports'), run: go('dashboard') });
   if (allowed('sales')) actions.push({ label: t('sales'), hint: t('pos_prev_invoices'), run: go('sales') });
   if (allowed('inventory')) actions.push({ label: t('inventory'), hint: t('products'), run: go('inventory') });
@@ -1730,8 +2063,8 @@ function openQuickPalette() {
   if (allowed('settings')) actions.push({ label: t('settings'), hint: t('settings_intro'), run: go('settings') });
   actions.push(
     { label: t('pos_pending'), hint: 'F4', run: pendingInvoicesModal },
-    { label: t('pos_prev_invoices'), hint: 'F11', run: previousInvoicesModal },
-    { label: t('pos_cash_fund'), hint: 'F1', run: openCashPanel },
+    { label: t('pos_prev_invoices'), hint: 'More options', run: previousInvoicesModal },
+    { label: t('pos_cash_fund'), hint: 'Shift', run: openCashPanel },
     { label: t('pos_shortcuts'), hint: '?', run: shortcutsModal },
     { label: t('lang'), hint: state.lang === 'ar' ? 'English' : 'العربية', run: () => {
       state.lang = state.lang === 'ar' ? 'en' : 'ar';
@@ -1786,9 +2119,9 @@ function openQuickPalette() {
 
 function shortcutsModal() {
   const rows = [
-    ['F1', t('pos_cash_fund')], ['F2', t('pos_f2_hint')], ['F3', t('pos_hold_new')], ['F4', t('pos_pending')],
-    ['F6', t('pos_close_screen')], ['F7', t('customer')], ['F8', t('pos_edit_qty')], ['F9', t('pos_edit_price')],
-    ['F11', t('pos_prev_invoices')], ['Ctrl + F', t('search')], ['Ctrl + Enter', t('checkout')],
+    ['F1', t('pos_new_invoice')], ['F2', t('hold')], ['F3', t('pos_apply_discount')], ['F4', t('pos_pending')],
+    ['F5', t('pos_f2_hint')], ['F6', t('customer')], ['F7', t('payment')], ['F8', t('search')], ['F9', t('checkout')],
+    ['Ctrl + Enter', t('pos_checkout_hint')], ['Ctrl + F', t('search')], ['Ctrl + B', t('pos_hide_menu')], ['?', t('pos_shortcuts')],
     ['Enter', t('add')], ['Esc', t('close')], ['Delete', t('remove')], ['↑ ↓', t('pos_nav_hint')],
   ];
   openModal(`<h2>${t('pos_shortcut_ref')}</h2>
@@ -1815,7 +2148,9 @@ async function submitSale(extra = {}, opts = {}) {
   if (state.checkoutBusy) return;
   state.checkoutBusy = true;
   const button = document.getElementById('checkout');
+  const buttonLabel = button?.querySelector('span');
   if (button) button.disabled = true;
+  if (buttonLabel) buttonLabel.textContent = t('pos_processing');
   try {
     if (!state.cart.length) throw new Error(t('pos_empty'));
     const payment = extra.payment || state.cartPayment || 'cash';
@@ -1826,7 +2161,7 @@ async function submitSale(extra = {}, opts = {}) {
       throw new Error(t('short_payment'));
     const body = {
       items: state.cart.map((l) => ({
-        id: l.id, qty: l.qty, discount: Number(l.discount) || 0, note: l.note || '',
+        id: l.id, qty: roundQty(l.qty), discount: Number(l.discount) || 0, note: l.note || '',
         ...(l.priceCustom ? { price: l.price } : {}),
       })),
       discount: state.cartDiscount || 0,
@@ -1852,7 +2187,7 @@ async function submitSale(extra = {}, opts = {}) {
     state.lastSale = { sale: res.sale, items: res.items };
     state.cart = []; state.cartDiscount = 0; state.cartCustomer = null; state.cartPaid = '';
     state.cartPayment = 'cash'; state.cartNote = ''; state.posSel = []; state.posActive = -1;
-    state.report = null; state.dashboard = null; state.loaded = {};
+    state.report = null; state.dashboard = null; state.loaded = {}; state.focusScan = true;
     await loadData();
     render();
     if (opts.silentReceipt) toast(t('sale_completed'));
@@ -1862,6 +2197,10 @@ async function submitSale(extra = {}, opts = {}) {
     if (button) button.disabled = false;
   } finally {
     state.checkoutBusy = false;
+    if (button && document.body.contains(button)) {
+      button.disabled = !state.cart.length;
+      if (buttonLabel) buttonLabel.textContent = t('checkout');
+    }
   }
 }
 function saveSaleOffline(body, summary) {
@@ -4646,7 +4985,21 @@ wireSettings = function () { baseWireSettings(); wireDesigner(); };
 
 // ---------- router wiring ----------
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && $modal.innerHTML) { $modal.innerHTML = ''; return; }
+  if (event.key === 'Escape') {
+    if ($modal.innerHTML) { $modal.innerHTML = ''; return; }
+    if (state.view === 'pos' && state.authed) {
+      const openMenu = document.querySelector('.pos-more-menu[open]');
+      if (openMenu) { openMenu.removeAttribute('open'); return; }
+      const active = document.activeElement;
+      const search = document.getElementById('pos-search');
+      if (active && active === search && search.value) {
+        state.query = ''; state.posLimit = 80; refreshPos(); event.preventDefault(); return;
+      }
+      const scan = document.getElementById('scan-input');
+      if (scan && active && active !== scan && active.matches?.('input,select,textarea')) { scan.focus(); event.preventDefault(); }
+    }
+    return;
+  }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k' && state.authed) {
     event.preventDefault(); openQuickPalette(); return;
   }
@@ -4654,13 +5007,12 @@ document.addEventListener('keydown', (event) => {
   const target = event.target;
   const typing = target instanceof HTMLElement && (target.matches('input,textarea,select') || target.isContentEditable);
   const fkeys = {
-    F1: openCashPanel, F2: f2Action, F3: holdAndNew, F4: pendingInvoicesModal,
-    F6: closePosScreen, F7: customerPicker, F8: () => editLineValue('qty'), F9: () => editLineValue('price'),
-    F11: previousInvoicesModal,
+    F1: () => newInvoice(true), F2: () => { if (state.cart.length) holdAndNew(); }, F3: discountModal,
+    F4: pendingInvoicesModal, F5: f2Action, F6: customerPicker, F7: focusPaymentMethod, F8: focusProductSearch, F9: checkout,
   };
-  if (fkeys[event.key]) { event.preventDefault(); fkeys[event.key](); return; }
+  if (fkeys[event.key] && !event.ctrlKey && !event.altKey && !event.metaKey) { event.preventDefault(); fkeys[event.key](); return; }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
-    event.preventDefault(); document.getElementById('pos-search')?.focus(); return;
+    event.preventDefault(); focusProductSearch(); return;
   }
   if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
     event.preventDefault(); checkout(); return;
@@ -4673,12 +5025,17 @@ document.addEventListener('keydown', (event) => {
     const scan = document.getElementById('scan-input');
     if (scan) { scan.focus(); return; }
   }
-  if (event.key === 'Delete' && state.posActive >= 0) {
-    event.preventDefault();
-    if (!confirm(t('pos_remove_confirm'))) return;
-    state.cart.splice(state.posActive, 1); state.posActive = -1; refreshPos(); return;
+  if (event.key === 'Delete') {
+    let idx = state.posActive;
+    if (idx < 0 && state.posSel.length) idx = state.cart.findIndex((l) => state.posSel.includes(l.id));
+    if (idx >= 0 && state.cart[idx]) {
+      event.preventDefault();
+      const removed = state.cart.splice(idx, 1)[0];
+      if (removed) state.posSel = state.posSel.filter((id) => id !== removed.id);
+      state.posActive = -1; state.focusScan = true; refreshPos(); return;
+    }
   }
-  if (event.key === '?' ) { event.preventDefault(); shortcutsModal(); }
+  if (event.key === '?') { event.preventDefault(); shortcutsModal(); }
 });
 window.addEventListener('beforeunload', (event) => {
   if (state.view === 'pos' && state.cart.length) { event.preventDefault(); event.returnValue = ''; }

@@ -462,7 +462,7 @@ export class Pos extends DurableObject {
   }
   setStock(productId, branchId, qty, { kind = 'adjust', ref = '', note = '', employee = '' } = {}) {
     const before = this.stockAt(productId, branchId);
-    const next = Math.round(qty);
+    const next = Math.round(qty * 1000) / 1000;
     this.sql.exec(`INSERT INTO stock_levels(product_id,branch_id,qty) VALUES(?,?,?)
       ON CONFLICT(product_id,branch_id) DO UPDATE SET qty=excluded.qty`, productId, branchId, next);
     this.sql.exec('INSERT INTO stock_moves(ts,product_id,branch_id,qty,kind,ref,note,employee,balance) VALUES(?,?,?,?,?,?,?,?,?)',
@@ -471,7 +471,7 @@ export class Pos extends DurableObject {
     return next;
   }
   adjustStock(productId, branchId, delta, meta = {}) {
-    return this.setStock(productId, branchId, this.stockAt(productId, branchId) + Math.round(delta), meta);
+    return this.setStock(productId, branchId, this.stockAt(productId, branchId) + Number(delta || 0), meta);
   }
   audit(user, action, entity, entityId, detail, branchId = 1) {
     const actor = user?.name || (user ? 'owner' : 'system');
@@ -1957,6 +1957,20 @@ export class Pos extends DurableObject {
     }
 
     // ---------- reports ----------
+    if (path === '/api/pos/stats' && method === 'GET') {
+      const user = await this.requireUser(request, 'pos.use');
+      const branch = this.branchFor(user, url.searchParams.get('branch'));
+      const since = Date.now() - 60 * 24 * 3600_000;
+      const frequent = this.all(`SELECT si.product_id AS id, SUM(si.qty) AS qty, COUNT(DISTINCT s.id) AS sales, MAX(s.ts) AS last_ts
+        FROM sale_items si JOIN sales s ON s.id = si.sale_id
+        WHERE s.status='completed' AND s.branch_id=? AND s.ts>=? AND si.product_id IS NOT NULL
+        GROUP BY si.product_id ORDER BY qty DESC, last_ts DESC LIMIT 60`, branch.id, since);
+      const recent = this.all(`SELECT si.product_id AS id, MAX(s.ts) AS last_ts
+        FROM sale_items si JOIN sales s ON s.id = si.sale_id
+        WHERE s.status='completed' AND s.branch_id=? AND si.product_id IS NOT NULL
+        GROUP BY si.product_id ORDER BY last_ts DESC LIMIT 30`, branch.id);
+      return json({ frequent, recent });
+    }
     if (path === '/api/reports' && method === 'GET') {
       const user = await this.requireUser(request, 'reports.view');
       return json(this.reportData(user, url));
@@ -2438,7 +2452,10 @@ export class Pos extends DurableObject {
     for (const line of body.items) {
       const product = this.one('SELECT * FROM products WHERE id=? AND active=1 AND stop_sale=0', Number(line.id));
       if (!product) throw { status: 400, code: 'invalid', message: 'A product in the cart is unavailable.' };
-      const qty = this.vInt(line.qty, 'qty', { min: 1, max: 999 });
+      const rawQty = Number(line.qty);
+      if (!Number.isFinite(rawQty) || rawQty <= 0 || rawQty > 999 || Math.abs(rawQty * 1000 - Math.round(rawQty * 1000)) > 1e-6)
+        throw { status: 400, code: 'invalid', message: 'Quantity is out of range.' };
+      const qty = Math.round(rawQty * 1000) / 1000;
       const available = this.stockAt(product.id, branch.id);
       if (!store.allow_negative && available < qty)
         throw { status: 400, code: 'out_of_stock', message: `${product.name_en} has only ${available} left.` };
@@ -2457,9 +2474,9 @@ export class Pos extends DurableObject {
       const pct = Math.max(0, Math.min(100, Number(line.discount ?? product.discount ?? 0)));
       const price = Math.round(basePrice * (100 - pct) / 100);
       const note = this.vStr(line.note ?? '', 'note', { max: 200 });
-      items.push({ product, qty, price, cost: product.cost, tax: vatEnabled ? (Number(product.tax) || 0) : 0, note });
+      items.push({ product, qty, price, cost: product.cost, tax: vatEnabled ? (Number(product.tax) || 0) : 0, note, lineTotal: Math.round(price * qty) });
     }
-    let gross = items.reduce((sum, { price, qty }) => sum + price * qty, 0);
+    let gross = items.reduce((sum, it) => sum + it.lineTotal, 0);
     let discount = Math.max(0, this.vInt(body.discount ?? 0, 'discount', { max: 100_000_000 }));
     if (body.discount_pct !== undefined) {
       const pct = Math.max(0, Math.min(100, Number(body.discount_pct) || 0));
@@ -2492,7 +2509,7 @@ export class Pos extends DurableObject {
     const iso = riyadhIso();
     const saleUuid = uuid();
     const itemsOut = items.map(({ product, qty, price, cost, tax, note }) => {
-      const lineTotal = price * qty;
+      const lineTotal = Math.round(price * qty);
       const lineVat = tax > 0 ? Math.round((lineTotal * 15) / 115) : 0;
       return {
         product_id: product.id, name_ar: product.name_ar, name_en: product.name_en, qty,
@@ -2510,7 +2527,7 @@ export class Pos extends DurableObject {
       total = signed.totals.total; const vatSigned = signed.totals.vat;
       void vatSigned;
     }
-    const taxableGross = items.reduce((sum, it) => sum + (it.tax > 0 ? it.price * it.qty : 0), 0);
+    const taxableGross = items.reduce((sum, it) => sum + (it.tax > 0 ? it.lineTotal : 0), 0);
     const taxableAfter = gross > 0 ? taxableGross - Math.round((appliedDiscount * taxableGross) / gross) : 0;
     const vat = signed ? signed.totals.vat : Math.max(0, Math.min(total, Math.round((taxableAfter * 15) / 115)));
     const net = total - vat;
