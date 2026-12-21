@@ -319,14 +319,20 @@ export function initSmart(ctx) {
   }
 
   // Compact attention card for the dashboard.
+  // The dashboard card uses the small alert payload already loaded at sign-in.
+  // The full business report loads only when the owner opens Smart Center.
   function dashboardCard() {
-    const s = sm();
-    if (!s.dashLoaded && !s.dashLoading) {
-      s.dashLoading = true;
-      api('GET', '/api/insights').then((d) => { s.data = d; s.dashLoaded = true; s.dashLoading = false; ctx.render(); }).catch(() => { s.dashLoading = false; });
-    }
-    const d = s.data; if (!d) return '';
-    const list = d.notifications.filter((n) => n.group !== 'daily_summary' && n.group !== 'sales_report').slice(0, 4);
+    const d = ctx.state.alertsData;
+    if (!d) return '';
+    const unread = (d.alerts || []).filter((a) => a.status !== 'read').slice(0, 3).map((a) => ({
+      severity: a.severity || 'warn', ar: a.title || a.type, en: a.title || a.type,
+    }));
+    const low = (d.low_stock || []).slice(0, 3).map((p) => ({
+      severity: 'warn',
+      ar: `${p.name_ar || p.name_en}: المخزون ${p.stock}`,
+      en: `${p.name_en || p.name_ar}: stock ${p.stock}`,
+    }));
+    const list = [...unread, ...low].slice(0, 4);
     if (!list.length) return '';
     return `<div class="card sm-dash"><div class="sm-row"><h2>${L('يحتاج انتباهك', 'Needs your attention')}</h2>
       <button class="btn line sm" data-sm-go="insights">${L('المركز الذكي', 'Smart Center')}</button></div>

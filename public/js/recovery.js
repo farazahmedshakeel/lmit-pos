@@ -60,13 +60,17 @@ export function initRecovery({ state, render, openModal, closeModal, toast, sar,
     const draft = readDraft();
     if (!draft || !Array.isArray(draft.cart) || !draft.cart.length) return;
     if (state.branchId && draft.branchId && Number(draft.branchId) !== Number(state.branchId)) return;
+    const all = [...(state.posProducts || []), ...(state.products || []), ...(state.allProducts || []), ...Object.values(state.productCache || {})];
     const live = draft.cart.map((line) => {
-      const product = state.products.find((p) => p.id === Number(line.id) && p.active !== 0 && !p.stop_sale);
-      if (!product) return null;
+      const product = all.find((p) => p && p.id === Number(line.id));
+      if (product && (product.active === 0 || product.stop_sale)) return null;
+      if (!product && !line.name_ar && !line.name_en) return null;
+      const base = product || {};
       return {
-        ...line, name_ar: product.name_ar, name_en: product.name_en, barcode: product.barcode || '',
-        sku: product.sku || '', image: product.image || '', unit: product.unit || '',
-        price: line.priceCustom ? line.price : product.price,
+        ...line, name_ar: base.name_ar || line.name_ar || '', name_en: base.name_en || line.name_en || '',
+        barcode: base.barcode || line.barcode || '', sku: base.sku || line.sku || '',
+        image: base.image || line.image || '', unit: base.unit || line.unit || '',
+        price: line.priceCustom ? line.price : (base.price ?? line.price),
       };
     }).filter(Boolean);
     if (!live.length) { clear(); return; }

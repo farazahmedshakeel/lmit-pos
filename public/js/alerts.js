@@ -12,6 +12,7 @@ export function initAlerts({ state, api, toast, openModal, closeModal, sar, can,
     if (!state.authed || !can('reports.view') || !navigator.onLine) { paintBadge(); return; }
     try { state[stateKey] = await api('GET', '/api/alerts'); } catch { /* keep last known */ }
     paintBadge();
+    if (state.view === 'dashboard') render();
   }
   function unread() {
     const d = state[stateKey] || {};

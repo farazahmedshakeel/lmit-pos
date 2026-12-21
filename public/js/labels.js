@@ -6,7 +6,7 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
   const ar = state.lang === 'ar';
   const L = (a, e) => (ar ? a : e);
   const seller = state.settings?.seller || {};
-  const products = state.products.filter((p) => p.active !== 0);
+  const products = (state.allProducts || state.products || []).filter((p) => p.active !== 0);
   const cfg = JSON.parse(localStorage.getItem('label_cfg') || 'null') || { size: '50x30', layout: 'roll', name: true, price: true, barcode: true, store: false, copies: 1, both: false };
   const pick = new Set();
   let query = '';

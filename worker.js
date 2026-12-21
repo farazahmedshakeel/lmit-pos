@@ -352,6 +352,11 @@ export class Pos extends DurableObject {
     super(ctx, env);
     this.sql = ctx.storage.sql;
     this.ctx = ctx;
+    this.mem = new Map();
+    this.metrics = new Map();
+    this._metric = null;
+    this.cacheHits = 0;
+    this.cacheMisses = 0;
     ctx.blockConcurrencyWhile(() => {
       this.sql.exec(SCHEMA);
       const cols = this.sql.exec('PRAGMA table_info(sales)').toArray().map((c) => c.name);
@@ -389,6 +394,80 @@ export class Pos extends DurableObject {
       for (const [col, type] of [['employee_id', 'INTEGER'], ['role', "TEXT NOT NULL DEFAULT 'owner'"]])
         if (!secols.includes(col)) this.sql.exec(`ALTER TABLE sessions ADD COLUMN ${col} ${type}`);
       try { this.sql.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_sales_client_ref ON sales(client_ref) WHERE client_ref IS NOT NULL AND client_ref <> ''"); } catch { /* older duplicate references: lookup still protects */ }
+      // Indexes for the real access paths: catalogue lookup/paging, checkout history,
+      // reports and dashboards. Each one backs a filter or sort that runs often.
+      for (const sql of [
+        `CREATE TABLE IF NOT EXISTS low_stock_index(
+           branch_id INTEGER NOT NULL, product_id INTEGER NOT NULL,
+           name_ar TEXT NOT NULL DEFAULT '', name_en TEXT NOT NULL DEFAULT '',
+           low_stock INTEGER NOT NULL DEFAULT 0, stock REAL NOT NULL DEFAULT 0,
+           PRIMARY KEY(branch_id, product_id))`,
+        "CREATE INDEX IF NOT EXISTS idx_low_stock_branch_stock ON low_stock_index(branch_id, stock)",
+        "CREATE INDEX IF NOT EXISTS idx_products_barcode ON products(barcode) WHERE barcode <> ''",
+        "CREATE INDEX IF NOT EXISTS idx_products_sku ON products(sku) WHERE sku <> ''",
+        "CREATE INDEX IF NOT EXISTS idx_products_active_cat ON products(active, category)",
+        "CREATE INDEX IF NOT EXISTS idx_products_active_name_en ON products(active, name_en COLLATE NOCASE, id)",
+        "CREATE INDEX IF NOT EXISTS idx_products_active_name_ar ON products(active, name_ar, id)",
+        "CREATE INDEX IF NOT EXISTS idx_products_active_cat_name_en ON products(active, category, name_en COLLATE NOCASE, id)",
+        "CREATE INDEX IF NOT EXISTS idx_products_active_cat_name_ar ON products(active, category, name_ar, id)",
+        "CREATE INDEX IF NOT EXISTS idx_products_active_price ON products(active, price, id)",
+        "CREATE INDEX IF NOT EXISTS idx_products_active_supplier ON products(active, supplier_id)",
+        "CREATE INDEX IF NOT EXISTS idx_products_active_unit ON products(active, unit)",
+        "CREATE INDEX IF NOT EXISTS idx_products_active_expiry ON products(active, expiry)",
+        "CREATE INDEX IF NOT EXISTS idx_stock_levels_branch ON stock_levels(branch_id, product_id)",
+        "CREATE INDEX IF NOT EXISTS idx_sale_items_sale ON sale_items(sale_id)",
+        "CREATE INDEX IF NOT EXISTS idx_sale_items_product ON sale_items(product_id)",
+        "CREATE INDEX IF NOT EXISTS idx_sales_branch_ts ON sales(branch_id, ts)",
+        "CREATE INDEX IF NOT EXISTS idx_sales_branch_status_ts ON sales(branch_id, status, kind, ts)",
+        "CREATE INDEX IF NOT EXISTS idx_sales_ts ON sales(ts)",
+        "CREATE INDEX IF NOT EXISTS idx_returns_branch_ts ON returns(branch_id, ts)",
+        "CREATE INDEX IF NOT EXISTS idx_return_items_return ON return_items(return_id)",
+        "CREATE INDEX IF NOT EXISTS idx_return_items_product ON return_items(product_id)",
+        "CREATE INDEX IF NOT EXISTS idx_expenses_branch_ts ON expenses(branch_id, ts)",
+        "CREATE INDEX IF NOT EXISTS idx_stock_moves_branch_ts ON stock_moves(branch_id, ts)",
+        "CREATE INDEX IF NOT EXISTS idx_stock_moves_product ON stock_moves(product_id, branch_id)",
+        "CREATE INDEX IF NOT EXISTS idx_purchases_ts ON purchases(ts)",
+        "CREATE INDEX IF NOT EXISTS idx_purchases_supplier ON purchases(supplier_id, ts)",
+        "CREATE INDEX IF NOT EXISTS idx_purchase_items_purchase ON purchase_items(purchase_id)",
+        "CREATE INDEX IF NOT EXISTS idx_purchase_items_product ON purchase_items(product_id)",
+        "CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_log(ts)",
+        "CREATE INDEX IF NOT EXISTS idx_alerts_branch ON alerts(branch_id, id)",
+        "CREATE INDEX IF NOT EXISTS idx_cash_sessions_branch_status ON cash_sessions(branch_id, status, opened_at)",
+        "CREATE INDEX IF NOT EXISTS idx_cash_moves_session ON cash_moves(session_id)",
+        "CREATE INDEX IF NOT EXISTS idx_payments_sale ON payments(sale_id)",
+        "CREATE INDEX IF NOT EXISTS idx_print_jobs_status ON print_jobs(status, id)",
+        "CREATE INDEX IF NOT EXISTS idx_customers_customer ON customers(id)",
+        "CREATE INDEX IF NOT EXISTS idx_suppliers_supplier ON suppliers(id)",
+      ]) { try { this.sql.exec(sql); } catch { /* keep booting if an old table shape rejects an index */ } }
+      // Full-text search for the product catalogue (barcode, SKU, names, variant).
+      // External-content table: no duplicate product data is stored.
+      try {
+        this.sql.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS products_fts USING fts5(
+          name_ar, name_en, barcode, sku, variant_label,
+          content='products', content_rowid='id', tokenize='unicode61 remove_diacritics 2')`);
+        this.sql.exec('DROP TRIGGER IF EXISTS products_fts_au');
+        for (const sql of [
+          `CREATE TRIGGER IF NOT EXISTS products_fts_ai AFTER INSERT ON products BEGIN
+             INSERT INTO products_fts(rowid,name_ar,name_en,barcode,sku,variant_label)
+             VALUES(new.id,new.name_ar,new.name_en,new.barcode,new.sku,new.variant_label); END`,
+          `CREATE TRIGGER IF NOT EXISTS products_fts_ad AFTER DELETE ON products BEGIN
+             INSERT INTO products_fts(products_fts,rowid,name_ar,name_en,barcode,sku,variant_label)
+             VALUES('delete',old.id,old.name_ar,old.name_en,old.barcode,old.sku,old.variant_label); END`,
+          `CREATE TRIGGER IF NOT EXISTS products_fts_au AFTER UPDATE OF name_ar,name_en,barcode,sku,variant_label ON products BEGIN
+             INSERT INTO products_fts(products_fts,rowid,name_ar,name_en,barcode,sku,variant_label)
+             VALUES('delete',old.id,old.name_ar,old.name_en,old.barcode,old.sku,old.variant_label);
+             INSERT INTO products_fts(rowid,name_ar,name_en,barcode,sku,variant_label)
+             VALUES(new.id,new.name_ar,new.name_en,new.barcode,new.sku,new.variant_label); END`,
+        ]) this.sql.exec(sql);
+        const hasProduct = !!this.one('SELECT 1 AS n FROM products LIMIT 1');
+        if (hasProduct && !this.getSetting('fts_built')) {
+          this.sql.exec("INSERT INTO products_fts(products_fts) VALUES('rebuild')");
+          this.setSetting('fts_built', true);
+        }
+      } catch { /* search falls back to LIKE queries */ }
+      if (!this.getSetting('low_stock_built')) {
+        try { this.rebuildLowStockIndex(); this.setSetting('low_stock_built', true); } catch { /* rebuilt on next boot */ }
+      }
       for (const [key, value] of Object.entries(DEFAULT_SETTINGS))
         this.sql.exec('INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)', key, JSON.stringify(value));
       // The invoice barcode is opt-in. Existing tenants created by older builds
@@ -432,8 +511,63 @@ export class Pos extends DurableObject {
     const prefix = this.getSetting('prefix');
     if (legacy.test(String(prefix || ''))) this.setSetting('prefix', DEFAULT_SETTINGS.prefix);
   }
-  one(query, ...params) { return this.sql.exec(query, ...params).toArray()[0]; }
-  all(query, ...params) { return this.sql.exec(query, ...params).toArray(); }
+  one(query, ...params) {
+    const rows = this.sql.exec(query, ...params).toArray();
+    this._noteRead(rows.length, query);
+    return rows[0];
+  }
+  all(query, ...params) {
+    const rows = this.sql.exec(query, ...params).toArray();
+    this._noteRead(rows.length, query);
+    return rows;
+  }
+  _noteRead(rows, query) {
+    const m = this._metric;
+    if (!m) return;
+    m.queries += 1;
+    m.rows += rows;
+    if (rows > m.worst_rows) { m.worst_rows = rows; m.worst_query = this._fingerprint(query); }
+  }
+  _fingerprint(query) {
+    return String(query || '').replace(/\s+/g, ' ').replace(/'[^']*'/g, '?').replace(/\b\d+\b/g, '?').slice(0, 180);
+  }
+  cacheGet(key, ttl, build) {
+    const now = Date.now();
+    const hit = this.mem && this.mem.get(key);
+    if (hit && hit.exp > now) { this.cacheHits += 1; return hit.val; }
+    this.cacheMisses += 1;
+    const val = build();
+    if (this.mem) {
+      if (this.mem.size > 200) this.mem.clear();
+      this.mem.set(key, { val, exp: now + ttl });
+    }
+    return val;
+  }
+  cacheClear() { if (this.mem) this.mem.clear(); }
+  cacheDrop(prefixes) {
+    if (!this.mem) return;
+    for (const key of [...this.mem.keys()]) if (prefixes.some((p) => key.startsWith(p))) this.mem.delete(key);
+  }
+  rebuildLowStockIndex() {
+    this.sql.exec('DELETE FROM low_stock_index');
+    this.sql.exec(`INSERT OR REPLACE INTO low_stock_index(branch_id,product_id,name_ar,name_en,low_stock,stock)
+      SELECT b.id,p.id,p.name_ar,p.name_en,p.low_stock,COALESCE(sl.qty,p.stock)
+      FROM products p CROSS JOIN branches b
+      LEFT JOIN stock_levels sl ON sl.product_id=p.id AND sl.branch_id=b.id
+      WHERE p.active=1 AND b.active=1 AND COALESCE(sl.qty,p.stock)<=p.low_stock`);
+  }
+  lowStockRefresh(productId) {
+    this.sql.exec('DELETE FROM low_stock_index WHERE product_id=?', productId);
+    const p = this.one('SELECT id,name_ar,name_en,low_stock,active FROM products WHERE id=?', productId);
+    if (!p || !p.active) return;
+    for (const b of this.all('SELECT id FROM branches WHERE active=1')) {
+      const qty = this.stockAt(productId, b.id);
+      if (qty <= p.low_stock) {
+        this.sql.exec('INSERT OR REPLACE INTO low_stock_index(branch_id,product_id,name_ar,name_en,low_stock,stock) VALUES(?,?,?,?,?,?)',
+          b.id, p.id, p.name_ar, p.name_en, p.low_stock, qty);
+      }
+    }
+  }
   run(query, ...params) {
     this.sql.exec(query, ...params).toArray();
     return this.one('SELECT last_insert_rowid() AS id').id;
@@ -496,18 +630,25 @@ export class Pos extends DurableObject {
   }
   setStock(productId, branchId, qty, { kind = 'adjust', ref = '', note = '', employee = '' } = {}) {
     const before = this.stockAt(productId, branchId);
-    const next = Math.round(qty);
+    const next = Math.round(qty * 1000) / 1000;
     this.sql.exec(`INSERT INTO stock_levels(product_id,branch_id,qty) VALUES(?,?,?)
       ON CONFLICT(product_id,branch_id) DO UPDATE SET qty=excluded.qty`, productId, branchId, next);
     this.sql.exec('INSERT INTO stock_moves(ts,product_id,branch_id,qty,kind,ref,note,employee,balance) VALUES(?,?,?,?,?,?,?,?,?)',
       Date.now(), productId, branchId, next - before, kind, ref, note, employee, next);
     this.syncStock(productId);
+    if (!this._bulk) this.lowStockRefresh(productId);
+    this.cacheDrop(['alerts:', 'dashboard:', 'legacyreport:', 'insights', 'posstats:', 'products:summary:']);
     return next;
   }
   adjustStock(productId, branchId, delta, meta = {}) {
-    return this.setStock(productId, branchId, this.stockAt(productId, branchId) + Math.round(delta), meta);
+    return this.setStock(productId, branchId, this.stockAt(productId, branchId) + Number(delta || 0), meta);
   }
   audit(user, action, entity, entityId, detail, branchId = 1) {
+    // Product changes can change category/unit/supplier lists and summaries.
+    // Sales and stock moves keep those caches and only drop live numbers.
+    const full = /^product/.test(action) || action === 'products.import' || action === 'stock.transfer' || action === 'backup.restore';
+    if (full) this.cacheClear();
+    else this.cacheDrop(['alerts:', 'dashboard:', 'legacyreport:', 'insights', 'posstats:', 'products:summary:']);
     const actor = user?.name || (user ? 'owner' : 'system');
     this.sql.exec('INSERT INTO audit_log(ts,actor,action,entity,entity_id,detail,branch_id) VALUES(?,?,?,?,?,?,?)',
       Date.now(), actor, action, entity, String(entityId ?? ''), typeof detail === 'string' ? detail : JSON.stringify(detail ?? ''), branchId);
@@ -732,12 +873,27 @@ export class Pos extends DurableObject {
   async fetch(request) {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, '') || '/';
+    const op = `${request.method} ${path.replace(/\/\d+/g, '/:id')}`;
+    const metric = { op, queries: 0, rows: 0, worst_rows: 0, worst_query: '', at: Date.now() };
+    this._metric = metric;
     try {
       return await this.route(request, url, path);
     } catch (error) {
       if (error && typeof error.status === 'number') return bad(error.status, error.code, error.message);
       console.error('Request failed', request.method, path, error);
       return bad(500, 'server_error', 'Something went wrong. Try again.');
+    } finally {
+      this._metric = null;
+      const m = this.metrics.get(op) || { op, requests: 0, queries: 0, rows: 0, max_rows: 0, slow_requests: 0, samples: 0, worst_query: '', last_at: 0 };
+      m.requests += 1;
+      m.queries += metric.queries;
+      m.rows += metric.rows;
+      m.max_rows = Math.max(m.max_rows, metric.rows);
+      if (metric.rows >= 500) m.slow_requests += 1;
+      if (metric.worst_rows > (m.worst_rows || 0)) { m.worst_rows = metric.worst_rows; m.worst_query = metric.worst_query; }
+      m.last_at = metric.at;
+      this.metrics.set(op, m);
+      if (this.metrics.size > 80) { const oldest = [...this.metrics.values()].sort((a, b) => a.last_at - b.last_at)[0]; if (oldest) this.metrics.delete(oldest.op); }
     }
   }
 
@@ -866,12 +1022,13 @@ export class Pos extends DurableObject {
         expired: !!endsAt && endsAt < Date.now(),
       };
       // A store that has never recorded a product or a sale is still being set up.
+      const hasAccount = this.hasAccount();
       const fresh = !!user && !this.getSetting('onboarding_done')
-        && !this.one('SELECT COUNT(*) AS n FROM products').n
-        && !this.one('SELECT COUNT(*) AS n FROM sales').n;
+        && !this.one('SELECT 1 AS n FROM products LIMIT 1')
+        && !this.one('SELECT 1 AS n FROM sales LIMIT 1');
       return json({
-        needsSetup: !this.hasAccount(),
-        invitedEmail: this.hasAccount() ? '' : (this.getSetting('invited_email') || ''),
+        needsSetup: !hasAccount,
+        invitedEmail: hasAccount ? '' : (this.getSetting('invited_email') || ''),
         needsOnboarding: fresh,
         authed: !!user,
         features: raw === null ? null : raw.split(',').filter(Boolean),
@@ -891,7 +1048,10 @@ export class Pos extends DurableObject {
       if (!Array.isArray(body.products) || !body.products.length || body.products.length > 25000)
         throw { status: 400, code: 'invalid', message: 'Send between 1 and 25000 products.' };
       const branch = this.branchFor(importer, body.branch_id);
-      const result = this.ctx.storage.transactionSync(() => {
+      this._bulk = true;
+      let result;
+      try {
+      result = this.ctx.storage.transactionSync(() => {
         let inserted = 0, updated = 0;
         for (const [index, raw] of body.products.entries()) {
           const row = index + 1;
@@ -935,23 +1095,50 @@ export class Pos extends DurableObject {
             inserted++;
           }
         }
+        this.rebuildLowStockIndex();
         this.audit(importer, 'products.import', 'product', 0, { inserted, updated, branch: branch.id }, branch.id);
         return { inserted, updated };
       });
+      } finally { this._bulk = false; }
       return json({ ok: true, ...result });
     }
 
+    if (path === '/api/products/meta' && method === 'GET') {
+      const user = await this.requireUser(request);
+      const branch = this.branchFor(user, url.searchParams.get('branch'));
+      const meta = this.cacheGet('products:meta', 300_000, () => {
+        const categories = this.all('SELECT category, COUNT(*) AS n FROM products WHERE active=1 GROUP BY category');
+        const units = this.all("SELECT DISTINCT unit FROM products WHERE active=1 AND unit<>'' ORDER BY unit").map((r) => r.unit);
+        const suppliers = this.all('SELECT DISTINCT supplier_id FROM products WHERE active=1 AND supplier_id IS NOT NULL').map((r) => Number(r.supplier_id));
+        const total = this.one('SELECT COUNT(*) AS n FROM products WHERE active=1').n;
+        return { total, categories, units, suppliers };
+      });
+      return json({ ...meta, branch });
+    }
+    if (path === '/api/products/lookup' && method === 'GET') {
+      const user = await this.requireUser(request);
+      const branch = this.branchFor(user, url.searchParams.get('branch'));
+      const q = String(url.searchParams.get('q') || '').trim();
+      const idRaw = String(url.searchParams.get('id') || '').trim();
+      const fields = this.productFields();
+      let row = null;
+      if (q) {
+        row = this.one(`SELECT ${fields} FROM products p LEFT JOIN stock_levels sl ON sl.product_id=p.id AND sl.branch_id=?
+          WHERE p.active=1 AND p.stop_sale=0 AND p.barcode=? AND p.barcode<>'' LIMIT 1`, branch.id, q) || null;
+        if (!row) row = this.one(`SELECT ${fields} FROM products p LEFT JOIN stock_levels sl ON sl.product_id=p.id AND sl.branch_id=?
+          WHERE p.active=1 AND p.stop_sale=0 AND p.sku=? AND p.sku<>'' LIMIT 1`, branch.id, q) || null;
+      }
+      const idNum = /^#?(\d+)$/.exec(idRaw || q);
+      if (!row && idNum && (idRaw || q.startsWith('#'))) {
+        row = this.one(`SELECT ${fields} FROM products p LEFT JOIN stock_levels sl ON sl.product_id=p.id AND sl.branch_id=?
+          WHERE p.id=? AND p.active=1 AND p.stop_sale=0 LIMIT 1`, branch.id, Number(idNum[1])) || null;
+      }
+      return json({ branch, product: row });
+    }
     if (path === '/api/products') {
       const user = await this.requireUser(request);
       if (method === 'GET') {
-        const branch = this.branchFor(user, url.searchParams.get('branch'));
-        const rows = this.all('SELECT * FROM products ORDER BY active DESC, sort, id');
-        return json({
-          branch, products: rows.map((p) => {
-            const level = this.one('SELECT qty FROM stock_levels WHERE product_id=? AND branch_id=?', p.id, branch.id);
-            return { ...p, stock_total: p.stock, stock: level ? level.qty : p.stock };
-          }),
-        });
+        return json(this.productList(url, this.branchFor(user, url.searchParams.get('branch'))));
       }
       if (method === 'POST') {
         await this.requireUser(request, 'products.manage');
@@ -998,6 +1185,7 @@ export class Pos extends DurableObject {
           if (product.stock) this.setStock(productId, branch.id, product.stock, { kind: 'opening', employee: user.name });
           return productId;
         });
+        this.lowStockRefresh(id);
         this.audit(user, 'product.create', 'product', id, product.name_en, branch.id);
         return json({ product: this.one('SELECT * FROM products WHERE id=?', id) }, 201);
       }
@@ -1007,6 +1195,12 @@ export class Pos extends DurableObject {
       const id = Number(productMatch[1]);
       const existing = this.one('SELECT * FROM products WHERE id=?', id);
       if (!existing) throw { status: 404, code: 'not_found', message: 'Product not found.' };
+      if (method === 'GET') {
+        const user = await this.requireUser(request);
+        const branch = this.branchFor(user, url.searchParams.get('branch'));
+        const stock = this.stockAt(id, branch.id);
+        return json({ product: { ...existing, stock_total: existing.stock, stock }, branch });
+      }
       if (method === 'PUT') {
         const user = await this.requireUser(request, 'products.manage');
         const body = await this.readBody(request);
@@ -1050,6 +1244,7 @@ export class Pos extends DurableObject {
             this.setStock(id, branch.id, target, { kind: 'adjust', note: 'Product edit', employee: user.name });
           }
         });
+        this.lowStockRefresh(id);
         this.audit(user, 'product.update', 'product', id, next.name_en, branch.id);
         return json({ product: this.one('SELECT * FROM products WHERE id=?', id) });
       }
@@ -1058,11 +1253,13 @@ export class Pos extends DurableObject {
         const used = this.one('SELECT COUNT(*) AS n FROM sale_items WHERE product_id=?', id).n;
         if (used) {
           this.sql.exec('UPDATE products SET active=0 WHERE id=?', id);
+          this.lowStockRefresh(id);
           this.audit(user, 'product.archive', 'product', id, existing.name_en);
           return json({ ok: true, archived: true });
         }
         this.sql.exec('DELETE FROM products WHERE id=?', id);
         this.sql.exec('DELETE FROM stock_levels WHERE product_id=?', id);
+        this.sql.exec('DELETE FROM low_stock_index WHERE product_id=?', id);
         this.audit(user, 'product.delete', 'product', id, existing.name_en);
         return json({ ok: true });
       }
@@ -1273,17 +1470,19 @@ export class Pos extends DurableObject {
     }
 
     if (path === '/api/report' && method === 'GET') {
-      await this.requireUser(request, 'reports.view');
+      const user = await this.requireUser(request, 'reports.view');
       const to = Number(url.searchParams.get('to')) || Date.now() + 1;
       const from = Number(url.searchParams.get('from')) || to - 24 * 3600_000;
-      const sales = this.all("SELECT * FROM sales WHERE ts BETWEEN ? AND ? AND status='completed'", from, to);
-      const items = this.all(`SELECT si.* FROM sale_items si JOIN sales s ON s.id=si.sale_id
-        WHERE s.ts BETWEEN ? AND ? AND s.status='completed' ORDER BY si.qty DESC`, from, to);
+      const branch = this.branchFor(user, url.searchParams.get('branch'));
+      const cached = this.cacheGet(`legacyreport:${branch.id}:${from}:${to}`, 30_000, () => {
+      const sales = this.all("SELECT id,number,ts,payment,gross,discount,total,net,vat,cashier,status FROM sales WHERE ts BETWEEN ? AND ? AND status='completed' AND branch_id=?", from, to, branch.id);
+      const items = this.all(`SELECT si.qty,si.line_total,si.name_ar,si.name_en FROM sale_items si JOIN sales s ON s.id=si.sale_id
+        WHERE s.ts BETWEEN ? AND ? AND s.status='completed' AND s.branch_id=? ORDER BY si.qty DESC`, from, to, branch.id);
       const totals = sales.reduce((acc, s) => ({
         count: acc.count + 1, gross: acc.gross + s.gross, discount: acc.discount + s.discount,
         total: acc.total + s.total, net: acc.net + s.net, vat: acc.vat + s.vat,
       }), { count: 0, gross: 0, discount: 0, total: 0, net: 0, vat: 0 });
-      const returns = this.all('SELECT * FROM returns WHERE ts BETWEEN ? AND ?', from, to);
+      const returns = this.all('SELECT ts,total,refund_method FROM returns WHERE ts BETWEEN ? AND ? AND branch_id=?', from, to, branch.id);
       const returnsTotal = returns.reduce((sum, r) => sum + r.total, 0);
       const byPayment = {};
       for (const s of sales) byPayment[s.payment] = (byPayment[s.payment] || 0) + s.total;
@@ -1303,7 +1502,9 @@ export class Pos extends DurableObject {
       }
       const top = Object.entries(byProduct).map(([name, v]) => ({ name, ...v }))
         .sort((a, b) => b.qty - a.qty).slice(0, 10);
-      return json({ from, to, totals: { ...totals, returns: returnsTotal, netAfterReturns: totals.total - returnsTotal }, byPayment, top });
+      return { from, to, totals: { ...totals, returns: returnsTotal, netAfterReturns: totals.total - returnsTotal }, byPayment, top };
+      });
+      return json(cached);
     }
 
     if (path === '/api/requests' && method === 'GET') {
@@ -1461,6 +1662,8 @@ export class Pos extends DurableObject {
         }
         return restored;
       });
+      this.rebuildLowStockIndex();
+      this.cacheClear();
       this.audit(user, 'settings.restore', 'backup', null, counts, null);
       return json({ restored: counts });
     }
@@ -1614,12 +1817,15 @@ export class Pos extends DurableObject {
     // ---------- dashboard ----------
     if (path === '/api/dashboard' && method === 'GET') {
       const user = await this.requireUser(request, 'reports.view');
-      return json(this.dashboard(user, url));
+      const branch = this.branchFor(user, url.searchParams.get('branch'));
+      const key = `dashboard:${branch.id}:${url.searchParams.get('from') || ''}:${url.searchParams.get('to') || ''}`;
+      return json(this.cacheGet(key, 30_000, () => this.dashboard(user, url)));
     }
 
     if (path === '/api/insights' && method === 'GET') {
       await this.requireUser(request, 'reports.view');
-      return json(buildInsights({ all: (q, ...a) => this.all(q, ...a), one: (q, ...a) => this.one(q, ...a) }, this.getSetting('automation') || {}));
+      const autoRaw = this.getSetting('automation') || {};
+      return json(this.cacheGet('insights', 300_000, () => buildInsights({ all: (q, ...a) => this.all(q, ...a), one: (q, ...a) => this.one(q, ...a) }, autoRaw)));
     }
     if (path === '/api/automation') {
       if (method === 'GET') {
@@ -2129,14 +2335,16 @@ export class Pos extends DurableObject {
     if (path === '/api/alerts' && method === 'GET') {
       const user = await this.requireUser(request, 'reports.view');
       const branch = this.branchFor(user, url.searchParams.get('branch'));
-      const alerts = this.all('SELECT * FROM alerts WHERE branch_id=? ORDER BY id DESC LIMIT 100', branch.id);
-      const lowStock = this.all(`SELECT p.id,p.name_ar,p.name_en,p.low_stock,COALESCE(sl.qty,p.stock) AS stock FROM products p
-        LEFT JOIN stock_levels sl ON sl.product_id=p.id AND sl.branch_id=?
-        WHERE p.active=1 AND COALESCE(sl.qty,p.stock)<=p.low_stock ORDER BY stock ASC LIMIT 50`, branch.id);
-      return json({
-        alerts, low_stock: lowStock, settings: this.alertSettings(),
-        unread: alerts.filter((a) => a.status !== 'read').length + lowStock.length,
+      const payload = this.cacheGet(`alerts:${branch.id}`, 30_000, () => {
+        const alerts = this.all('SELECT id,ts,type,severity,title,detail,branch_id,ref,status,read_at FROM alerts WHERE branch_id=? ORDER BY id DESC LIMIT 100', branch.id);
+        const lowStock = this.all(`SELECT product_id AS id,name_ar,name_en,low_stock,stock
+          FROM low_stock_index WHERE branch_id=? ORDER BY stock ASC LIMIT 50`, branch.id);
+        return {
+          alerts, low_stock: lowStock, settings: this.alertSettings(),
+          unread: alerts.filter((a) => a.status !== 'read').length + lowStock.length,
+        };
       });
+      return json(payload);
     }
     const alertReadMatch = /^\/api\/alerts\/(\d+)\/read$/.exec(path);
     if (alertReadMatch && method === 'POST') {
@@ -2290,9 +2498,47 @@ export class Pos extends DurableObject {
     }
 
     // ---------- reports ----------
+    if (path === '/api/pos/stats' && method === 'GET') {
+      const user = await this.requireUser(request, 'pos.use');
+      const branch = this.branchFor(user, url.searchParams.get('branch'));
+      const payload = this.cacheGet(`posstats:${branch.id}`, 60_000, () => {
+        const now = Date.now();
+        const since = now - 60 * 24 * 3600_000;
+        const recentSince = now - 90 * 24 * 3600_000;
+        const frequent = this.all(`SELECT si.product_id AS id, SUM(si.qty) AS qty, COUNT(DISTINCT s.id) AS sales, MAX(s.ts) AS last_ts
+          FROM sale_items si JOIN sales s ON s.id = si.sale_id
+          WHERE s.status='completed' AND s.branch_id=? AND s.ts>=? AND si.product_id IS NOT NULL
+          GROUP BY si.product_id ORDER BY qty DESC, last_ts DESC LIMIT 60`, branch.id, since);
+        const recent = this.all(`SELECT si.product_id AS id, MAX(s.ts) AS last_ts
+          FROM sale_items si JOIN sales s ON s.id = si.sale_id
+          WHERE s.status='completed' AND s.branch_id=? AND s.ts>=? AND si.product_id IS NOT NULL
+          GROUP BY si.product_id ORDER BY last_ts DESC LIMIT 30`, branch.id, recentSince);
+        return { frequent, recent };
+      });
+      return json(payload);
+    }
     if (path === '/api/reports' && method === 'GET') {
       const user = await this.requireUser(request, 'reports.view');
       return json(this.reportData(user, url));
+    }
+
+    if (path === '/api/diagnostics' && method === 'GET') {
+      await this.requireUser(request, 'settings.manage');
+      const operations = [...this.metrics.values()]
+        .sort((a, b) => b.rows - a.rows)
+        .slice(0, 25)
+        .map((m) => ({
+          operation: m.op, requests: m.requests, queries: m.queries,
+          estimated_rows: m.rows, average_rows: m.requests ? Math.round(m.rows / m.requests) : 0,
+          max_rows: m.max_rows, slow_requests: m.slow_requests,
+          largest_query: m.worst_query || '', last_at: m.last_at,
+        }));
+      return json({
+        note: 'Estimated rows returned by this Durable Object SQL helper calls since the last restart. No customer or payment data is included.',
+        estimated_rows_total: operations.reduce((sum, o) => sum + o.estimated_rows, 0),
+        operations,
+        cache: { entries: this.mem ? this.mem.size : 0, hits: this.cacheHits, misses: this.cacheMisses },
+      });
     }
 
     return bad(404, 'not_found', 'Unknown API route.');
@@ -2484,6 +2730,107 @@ export class Pos extends DurableObject {
     })();
   }
 
+  productFields() {
+    return `p.id,p.name_ar,p.name_en,p.category,p.barcode,p.sku,p.unit,p.price,p.cost,p.wholesale,p.low_stock,p.expiry,
+      p.stop_sale,p.discount,p.tax,p.active,p.sort,p.supplier_id,p.parent_id,p.variant_label,p.stock AS stock_total,
+      COALESCE(sl.qty,p.stock) AS stock`;
+  }
+  productQuery(url, branch, { all = false, fts = true } = {}) {
+    const p = url.searchParams;
+    const where = [];
+    const params = [];
+    let ftsMatch = '';
+    const active = p.get('active');
+    if (active === '0') where.push('p.active=0');
+    else if (active !== 'all' && !all) where.push('p.active=1');
+    const cat = String(p.get('category') || '').trim();
+    if (cat) {
+      const escCat = cat.replace(/[\\%_]/g, '\\$&');
+      where.push("p.category>=? AND p.category<? AND (p.category=? OR p.category LIKE ? ESCAPE '\\' OR p.category LIKE ? ESCAPE '\\' OR p.category LIKE ? ESCAPE '\\' OR p.category LIKE ? ESCAPE '\\')");
+      params.push(cat, `${cat}\uffff`, cat, `${escCat} /%`, `${escCat}>%`, `${escCat}/%`, `${escCat} >%`);
+    }
+    const by = String(p.get('by') || '').trim();
+    const q = String(p.get('q') || '').trim();
+    if (q) {
+      if (by === 'barcode' || by === 'code') {
+        where.push("(p.barcode LIKE ? OR p.sku LIKE ? OR CAST(p.id AS TEXT) LIKE ?)");
+        const prefix = `${q.replace(/[\\%_]/g, '\\$&')}%`;
+        params.push(prefix, prefix, prefix);
+      } else if (fts) {
+        const tokens = q.split(/\s+/).map((t) => t.replace(/["*():^]/g, '')).filter(Boolean).slice(0, 6);
+        if (tokens.length) ftsMatch = tokens.map((t) => `"${t}"*`).join(' AND ');
+        else {
+          const like = `%${q.replace(/[\\%_]/g, '\\$&')}%`;
+          where.push("(p.name_ar LIKE ? ESCAPE '\\' OR p.name_en LIKE ? ESCAPE '\\' OR p.barcode LIKE ? ESCAPE '\\' OR p.sku LIKE ? ESCAPE '\\' OR p.variant_label LIKE ? ESCAPE '\\')");
+          params.push(like, like, like, like, like);
+        }
+      } else {
+        const like = `%${q.replace(/[\\%_]/g, '\\$&')}%`;
+        where.push("(p.name_ar LIKE ? ESCAPE '\\' OR p.name_en LIKE ? ESCAPE '\\' OR p.barcode LIKE ? ESCAPE '\\' OR p.sku LIKE ? ESCAPE '\\' OR p.variant_label LIKE ? ESCAPE '\\')");
+        params.push(like, like, like, like, like);
+      }
+    }
+    const codeQ = String(p.get('code') || '').trim();
+    if (codeQ) {
+      const prefix = `${codeQ.replace(/[\\%_]/g, '\\$&')}%`;
+      where.push("(p.barcode LIKE ? ESCAPE '\\' OR p.sku LIKE ? ESCAPE '\\' OR p.variant_label LIKE ? ESCAPE '\\' OR CAST(p.id AS TEXT) LIKE ?)");
+      params.push(prefix, prefix, prefix, prefix);
+    }
+    if (p.has('supplier') && p.get('supplier')) { where.push('p.supplier_id=?'); params.push(Number(p.get('supplier')) || 0); }
+    if (p.has('unit') && p.get('unit')) { where.push('p.unit=?'); params.push(p.get('unit')); }
+    const stock = p.get('stock');
+    if (stock === 'in') where.push('COALESCE(sl.qty,p.stock)>0');
+    else if (stock === 'low') where.push('COALESCE(sl.qty,p.stock)>0 AND COALESCE(sl.qty,p.stock)<=p.low_stock');
+    else if (stock === 'out') where.push('COALESCE(sl.qty,p.stock)<=0');
+    if (['in', 'low', 'out'].includes(stock) && !all) { /* stock filter applies to the selected branch */ }
+    if (p.has('ids')) {
+      const ids = String(p.get('ids') || '').split(',').map((n) => Number(n)).filter((n) => Number.isInteger(n) && n > 0).slice(0, 500);
+      if (!ids.length) where.push('0');
+      else { where.push(`p.id IN (${ids.map(() => '?').join(',')})`); params.push(...ids); }
+    }
+    return { where: where.length ? `WHERE ${where.join(' AND ')}` : '', params, ftsMatch };
+  }
+  productList(url, branch) {
+    const p = url.searchParams;
+    const all = p.get('all') === '1';
+    const limit = Math.min(200, Math.max(1, Math.floor(Number(p.get('limit')) || 80)));
+    const offset = Math.max(0, Math.floor(Number(p.get('offset')) || 0));
+    const lang = p.get('lang') === 'en' ? 'en' : 'ar';
+    const sort = String(p.get('sort') || 'name');
+    let order;
+    if (all) order = 'p.active DESC, p.sort, p.id';
+    else if (sort === 'price') order = 'p.price ASC, p.id';
+    else if (sort === 'stock') order = 'stock DESC, p.id';
+    else if (sort === 'expiry') order = "(CASE WHEN p.expiry='' THEN '9999' ELSE p.expiry END) ASC, p.id";
+    else if (sort === 'category') order = 'p.category, p.name_en COLLATE NOCASE, p.id';
+    else if (sort === 'default') order = 'p.sort, p.id';
+    else order = lang === 'ar' ? 'p.name_ar, p.id' : 'p.name_en COLLATE NOCASE, p.id';
+    const source = (q) => q.ftsMatch
+      ? `(SELECT rowid AS id FROM products_fts WHERE products_fts MATCH ?) f JOIN products p ON p.id=f.id LEFT JOIN stock_levels sl ON sl.product_id=p.id AND sl.branch_id=?`
+      : `products p LEFT JOIN stock_levels sl ON sl.product_id=p.id AND sl.branch_id=?`;
+    const sourceParams = (q) => q.ftsMatch ? [q.ftsMatch, branch.id, ...q.params] : [branch.id, ...q.params];
+    const run = (fts) => {
+      const q = this.productQuery(url, branch, { all, fts });
+      const rows = this.all(`SELECT ${this.productFields()} FROM ${source(q)} ${q.where}
+        ORDER BY ${order} LIMIT ? OFFSET ?`, ...sourceParams(q), all ? 100000 : limit + 1, all ? 0 : offset);
+      return { q, rows };
+    };
+    let result;
+    try { result = run(!!p.get('q') && !['barcode', 'code'].includes(p.get('by') || '') && String(p.get('q')).trim().length > 0); }
+    catch { result = run(false); }
+    const { q, rows } = result;
+    const products = all ? rows : rows.slice(0, limit);
+    const out = { branch, products, has_more: all ? false : rows.length > limit, next_offset: offset + products.length };
+    if (p.get('summary') === '1') {
+      const key = `products:summary:${branch.id}:${q.where}:${JSON.stringify(q.params)}:${q.ftsMatch}`;
+      out.summary = this.cacheGet(key, 30_000, () => this.one(`SELECT COUNT(*) AS total, COALESCE(SUM(stock),0) AS total_stock,
+          COALESCE(SUM(price*stock),0) AS retail_value, COALESCE(SUM(cost*stock),0) AS cost_value,
+          COALESCE(SUM(CASE WHEN stock<=low_stock THEN 1 ELSE 0 END),0) AS low_count
+        FROM (SELECT p.price,p.cost,p.low_stock,COALESCE(sl.qty,p.stock) AS stock FROM ${source(q)} ${q.where})`, ...sourceParams(q)) || {});
+    }
+    return out;
+  }
+
   dashboard(user, url) {
     const branch = this.branchFor(user, url.searchParams.get('branch'));
     const to = Number(url.searchParams.get('to')) || Date.now() + 1;
@@ -2534,13 +2881,12 @@ export class Pos extends DurableObject {
     totals.refundsCard = refundsCard;
     totals.refundsAccount = refundsAccount;
     totals.returnedCost = Number(returned.cost || 0);
-    for (const s of sales) {
-      if (s.payment !== 'split') continue;
-      const rows = this.all('SELECT method, SUM(amount) AS amount FROM payments WHERE sale_id=? GROUP BY method', s.id);
-      for (const p of rows) {
-        if (p.method === 'cash') totals.cash += p.amount;
-        else if (['card', 'mada'].includes(p.method)) totals.card += p.amount;
-      }
+    for (const p of this.all(`SELECT p.method AS method, SUM(p.amount) AS amount FROM payments p
+      JOIN sales s ON s.id=p.sale_id
+      WHERE s.ts BETWEEN ? AND ? AND s.status='completed' AND s.kind='sale' AND s.branch_id=? AND s.payment='split'
+      GROUP BY p.method`, from, to, branch.id)) {
+      if (p.method === 'cash') totals.cash += p.amount;
+      else if (['card', 'mada'].includes(p.method)) totals.card += p.amount;
     }
     totals.cash -= refundsCash;
     totals.card -= refundsCard;
@@ -2571,9 +2917,8 @@ export class Pos extends DurableObject {
         JOIN sales s ON s.id=si.sale_id WHERE s.ts BETWEEN ? AND ? AND s.status='completed' AND s.kind='sale' AND s.branch_id=?
         GROUP BY si.name_en ORDER BY qty DESC LIMIT 8`, from, to, branch.id),
       recent: sales.slice(0, 8),
-      lowStock: this.all(`SELECT p.id,p.name_ar,p.name_en,p.low_stock,COALESCE(sl.qty,p.stock) AS stock FROM products p
-        LEFT JOIN stock_levels sl ON sl.product_id=p.id AND sl.branch_id=?
-        WHERE p.active=1 AND COALESCE(sl.qty,p.stock)<=p.low_stock ORDER BY stock ASC LIMIT 10`, branch.id),
+      lowStock: this.all(`SELECT product_id AS id,name_ar,name_en,low_stock,stock
+        FROM low_stock_index WHERE branch_id=? ORDER BY stock ASC LIMIT 10`, branch.id),
       expiring: this.all(`SELECT id,name_ar,name_en,expiry FROM products WHERE active=1 AND expiry<>'' ORDER BY expiry LIMIT 10`),
       customerBalance: this.one('SELECT COALESCE(SUM(balance),0) AS n FROM customers WHERE active=1').n,
       supplierBalance: this.one('SELECT COALESCE(SUM(balance),0) AS n FROM suppliers WHERE active=1').n,
@@ -2784,7 +3129,10 @@ export class Pos extends DurableObject {
     for (const line of body.items) {
       const product = this.one('SELECT * FROM products WHERE id=? AND active=1 AND stop_sale=0', Number(line.id));
       if (!product) throw { status: 400, code: 'invalid', message: 'A product in the cart is unavailable.' };
-      const qty = this.vInt(line.qty, 'qty', { min: 1, max: 999 });
+      const rawQty = Number(line.qty);
+      if (!Number.isFinite(rawQty) || rawQty <= 0 || rawQty > 999 || Math.abs(rawQty * 1000 - Math.round(rawQty * 1000)) > 1e-6)
+        throw { status: 400, code: 'invalid', message: 'Quantity is out of range.' };
+      const qty = Math.round(rawQty * 1000) / 1000;
       const available = this.stockAt(product.id, branch.id);
       if (!store.allow_negative && available < qty)
         throw { status: 400, code: 'out_of_stock', message: `${product.name_en} has only ${available} left.` };
@@ -2803,9 +3151,9 @@ export class Pos extends DurableObject {
       const pct = Math.max(0, Math.min(100, Number(line.discount ?? product.discount ?? 0)));
       const price = Math.round(basePrice * (100 - pct) / 100);
       const note = this.vStr(line.note ?? '', 'note', { max: 200 });
-      items.push({ product, qty, price, cost: product.cost, tax: vatEnabled ? (Number(product.tax) || 0) : 0, note });
+      items.push({ product, qty, price, cost: product.cost, tax: vatEnabled ? (Number(product.tax) || 0) : 0, note, lineTotal: Math.round(price * qty) });
     }
-    let gross = items.reduce((sum, { price, qty }) => sum + price * qty, 0);
+    let gross = items.reduce((sum, it) => sum + it.lineTotal, 0);
     let discount = Math.max(0, this.vInt(body.discount ?? 0, 'discount', { max: 100_000_000 }));
     if (body.discount_pct !== undefined) {
       const pct = Math.max(0, Math.min(100, Number(body.discount_pct) || 0));
@@ -2845,7 +3193,7 @@ export class Pos extends DurableObject {
     const iso = riyadhIso();
     const saleUuid = uuid();
     const itemsOut = items.map(({ product, qty, price, cost, tax, note }) => {
-      const lineTotal = price * qty;
+      const lineTotal = Math.round(price * qty);
       const lineVat = tax > 0 ? Math.round((lineTotal * 15) / 115) : 0;
       return {
         product_id: product.id, name_ar: product.name_ar, name_en: product.name_en, qty,
@@ -2863,7 +3211,7 @@ export class Pos extends DurableObject {
       total = signed.totals.total; const vatSigned = signed.totals.vat;
       void vatSigned;
     }
-    const taxableGross = items.reduce((sum, it) => sum + (it.tax > 0 ? it.price * it.qty : 0), 0);
+    const taxableGross = items.reduce((sum, it) => sum + (it.tax > 0 ? it.lineTotal : 0), 0);
     const taxableAfter = gross > 0 ? taxableGross - Math.round((appliedDiscount * taxableGross) / gross) : 0;
     const vat = signed ? signed.totals.vat : Math.max(0, Math.min(total, Math.round((taxableAfter * 15) / 115)));
     const net = total - vat;
