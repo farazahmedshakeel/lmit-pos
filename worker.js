@@ -5,6 +5,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { buildInsights, askAssistant, mergeAutomation } from './lib/insights.js';
 import { vatOf, money, tlvQr, invoiceNumber, canonicalInvoice, invoiceHash, uuid, riyadhIso } from './lib/pos-core.js';
+import { STARTER_CATALOG, STARTER_CATALOG_VERSION } from './lib/starter-catalog.js';
 import { generateKey } from './lib/zatca/ec.js';
 import { buildCsr, parseCertificate, certBytesFromToken } from './lib/zatca/csr.js';
 import { ENVIRONMENTS } from './lib/zatca/fatoora.js';
@@ -172,6 +173,7 @@ const FEATURE_DEFS = [
   { key: 'inventory', label: 'Products and inventory' },
   { key: 'sales', label: 'Sales and returns' },
   { key: 'settings', label: 'Settings and receipts' },
+  { key: 'starter_catalog', label: 'Ready-made grocery product catalogue', defaultOff: true },
   { key: 'zatca', label: 'ZATCA Phase 2 (e-invoicing)', defaultOff: true },
 ];
 const FEATURE_KEYS = FEATURE_DEFS.map((f) => f.key);
@@ -425,6 +427,31 @@ export class Pos extends DurableObject {
   }
   setSetting(key, value) {
     this.sql.exec('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', key, JSON.stringify(value));
+  }
+  // Adds the ready-made grocery catalogue once, only when the platform admin enabled it for this store.
+  seedStarterCatalog(actor = 'owner') {
+    if (this.getSetting('starter_catalog_seed')) return null;
+    const branch = this.defaultBranch();
+    if (!branch) return null;
+    const result = this.ctx.storage.transactionSync(() => {
+      let inserted = 0, skipped = 0;
+      for (const [index, item] of STARTER_CATALOG.entries()) {
+        const existing = (item.barcode && this.one('SELECT id FROM products WHERE barcode=?', item.barcode))
+          || this.one('SELECT id FROM products WHERE sku=?', item.sku)
+          || this.one('SELECT id FROM products WHERE name_ar=? AND name_en=?', item.name_ar, item.name_en);
+        if (existing) { skipped++; continue; }
+        const id = this.run(`INSERT INTO products(name_ar,name_en,category,barcode,sku,unit,price,cost,wholesale,stock,
+          low_stock,expiry,stop_sale,note,description,supplier_id,parent_id,variant_label,discount,tax,active,sort,image)
+          VALUES(?,?,?,?,?,?,?,0,0,0,?,'',0,'','',NULL,NULL,'',0,15,1,?,'')`,
+          item.name_ar, item.name_en, item.category, item.barcode || '', item.sku, item.unit, item.price,
+          item.low_stock, index + 1);
+        this.setStock(id, branch.id, item.stock || 0, { kind: 'opening', employee: actor });
+        inserted++;
+      }
+      return { inserted, skipped };
+    });
+    this.setSetting('starter_catalog_seed', { version: STARTER_CATALOG_VERSION, at: Date.now(), ...result });
+    return result;
   }
   receiptSettings() {
     const receipt = { ...DEFAULT_SETTINGS.receipt, ...this.getSetting('receipt') };
@@ -775,16 +802,22 @@ export class Pos extends DurableObject {
         endsAt: endsAt || null,
         expired: !!endsAt && endsAt < Date.now(),
       };
+      const featureList = raw === null ? null : raw.split(',').filter(Boolean);
       // A store that has never recorded a product or a sale is still being set up.
       const fresh = !!user && !this.getSetting('onboarding_done')
         && !this.one('SELECT COUNT(*) AS n FROM products').n
         && !this.one('SELECT COUNT(*) AS n FROM sales').n;
+      // Seed the ready-made catalogue only after onboarding so a brand-new store still sees setup.
+      if (user && !fresh && featureList && featureList.includes('starter_catalog')) {
+        try { this.seedStarterCatalog(user.name || 'owner'); }
+        catch (error) { console.error('Starter catalogue failed', error); }
+      }
       return json({
         needsSetup: !this.hasAccount(),
         invitedEmail: this.hasAccount() ? '' : (this.getSetting('invited_email') || ''),
         needsOnboarding: fresh,
         authed: !!user,
-        features: raw === null ? null : raw.split(',').filter(Boolean),
+        features: featureList,
         subscription,
         user: user ? {
           name: user.name, role: user.role, permissions: user.permissions,

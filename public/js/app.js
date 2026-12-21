@@ -14,7 +14,10 @@ const state = {
   posSel: [], posActive: -1, posView: localStorage.getItem('pos_catalog_view') === 'list' ? 'list' : 'grid', lastSale: null, posStock: 'all', posSort: 'name', posLimit: 80, posFiltersOpen: false, posDetailsOpen: false, focusScan: false, cashier: '',
   posMode: 'all', posAdv: { code: '', supplier: '', unit: '' }, posStats: null,
   posFavs: (() => { try { return JSON.parse(localStorage.getItem('pos_favorites') || '[]').map(Number).filter(Boolean); } catch { return []; } })(),
-  sidebarHidden: localStorage.getItem('pos_sidebar_hidden') === '1',
+  navCollapsed: localStorage.getItem('pos_nav_collapsed') === '1' || localStorage.getItem('pos_sidebar_hidden') === '1',
+  navClosed: (() => { try { return JSON.parse(localStorage.getItem('pos_nav_closed') || '{}') || {}; } catch { return {}; } })(),
+  sidebarHidden: localStorage.getItem('pos_nav_collapsed') === '1' || localStorage.getItem('pos_sidebar_hidden') === '1',
+  stockQuery: '', stockView: 'all',
   category: '', query: '', invQuery: '', invBy: 'all', invSort: 'name', invCategory: '',
   view: 'dashboard', sales: [], report: null, dashboard: null, loaded: {},
   customers: [], suppliers: [], purchases: [], expenses: [], employees: [], held: [], cash: null,
@@ -427,6 +430,22 @@ Object.assign(T.ar, {
   pos_no_favorites: 'لا توجد منتجات في المفضلة', pos_no_frequent: 'لا توجد مبيعات كافية لاحتساب الأكثر مبيعاً', pos_no_recent: 'لا توجد مبيعات حديثة',
   pos_code: 'الكود / SKU / PLU', pos_price_override: 'سعر مخصص', pos_register_closed_hint: 'الصندوق مغلق. افتحه لتسجيل النقد.',
   pos_draft_restored: 'تم استرجاع الفاتورة غير المكتملة.',
+  nav_sell: 'البيع', nav_sales_history: 'سجل المبيعات', held_invoices: 'الفواتير المعلقة',
+  nav_products: 'المنتجات', nav_categories: 'التصنيفات', nav_stock_group: 'المخزون',
+  stock_management: 'إدارة المخزون', stock_transfers: 'تحويلات المخزون', stock_adjustments: 'تسويات المخزون',
+  accounts_balances: 'الحسابات والأرصدة', nav_smart_center: 'المركز الذكي',
+  employees_roles: 'الموظفون والصلاحيات', roles_permissions: 'الأدوار والصلاحيات',
+  nav_zatca: 'الفوترة الإلكترونية ZATCA', nav_collapse: 'طي القائمة', nav_expand: 'توسيع القائمة',
+  nav_online: 'متصل', nav_offline: 'غير متصل', nav_account: 'حساب الموظف', nav_branch: 'الفرع',
+  held_page_hint: 'استأنف فاتورة معلقة لإكمال البيع أو احذفها.', stock_page_hint: 'راقب الكميات والأصناف القليلة والنافدة وسوِّ الكميات.',
+  stock_low_only: 'قليل المخزون', stock_out_only: 'نافد', adjust_stock: 'تسوية المخزون', new_adjustment: 'تسوية جديدة', new_transfer: 'تحويل جديد',
+  move_transfer_out: 'تحويل صادر', move_transfer_in: 'تحويل وارد', no_moves: 'لا توجد حركات مخزون بعد.',
+  categories_hint: 'تصنيفات المنتجات ومجموعاتها مع عدد الأصناف.', categories_empty: 'لا توجد تصنيفات بعد.',
+  cat_view_products: 'عرض المنتجات', uncategorized: 'بدون تصنيف',
+  accounts_hint: 'أرصدة العملاء والموردين المستحقة.', receivables: 'مستحق على العملاء', payables: 'مستحق للموردين',
+  no_receivables: 'لا توجد أرصدة مستحقة على العملاء.', no_payables: 'لا توجد أرصدة مستحقة للموردين.',
+  roles_hint: 'الأدوار وصلاحياتها الافتراضية. لتعديل صلاحيات موظف افتح شاشة الموظفين.', manage_employees: 'إدارة الموظفين',
+  role_employees: 'موظف', zatca_admin_hint: 'تظهر هذه الشاشة فقط بعد تفعيل الفوترة الإلكترونية للمتجر من مسؤول المنصة.',
 });
 Object.assign(T.en, {
   search_short: 'Search', pos_catalog: 'Products', pos_products: 'products',
@@ -441,6 +460,22 @@ Object.assign(T.en, {
   pos_no_favorites: 'No favorite products yet', pos_no_frequent: 'Not enough sales yet for frequently sold', pos_no_recent: 'No recent sales yet',
   pos_code: 'Code / SKU / PLU', pos_price_override: 'Custom price', pos_register_closed_hint: 'Register is closed. Open it to track cash.',
   pos_draft_restored: 'Your unfinished invoice was restored.',
+  nav_sell: 'Sell', nav_sales_history: 'Sales history', held_invoices: 'Held invoices',
+  nav_products: 'Products', nav_categories: 'Categories', nav_stock_group: 'Stock',
+  stock_management: 'Stock management', stock_transfers: 'Stock transfers', stock_adjustments: 'Stock adjustments',
+  accounts_balances: 'Accounts and balances', nav_smart_center: 'Smart Center',
+  employees_roles: 'Employees and roles', roles_permissions: 'Roles and permissions',
+  nav_zatca: 'ZATCA and e-invoicing', nav_collapse: 'Collapse sidebar', nav_expand: 'Expand sidebar',
+  nav_online: 'Online', nav_offline: 'Offline', nav_account: 'Employee account', nav_branch: 'Branch',
+  held_page_hint: 'Resume a held invoice to finish the sale, or delete it.', stock_page_hint: 'Watch quantities, low stock and out-of-stock items, and adjust counts.',
+  stock_low_only: 'Low stock', stock_out_only: 'Out of stock', adjust_stock: 'Adjust stock', new_adjustment: 'New adjustment', new_transfer: 'New transfer',
+  move_transfer_out: 'Transfer out', move_transfer_in: 'Transfer in', no_moves: 'No stock movements yet.',
+  categories_hint: 'Product categories and subcategories with item counts.', categories_empty: 'No categories yet.',
+  cat_view_products: 'View products', uncategorized: 'Uncategorized',
+  accounts_hint: 'Outstanding customer and supplier balances.', receivables: 'Customer receivables', payables: 'Supplier payables',
+  no_receivables: 'No outstanding customer balances.', no_payables: 'No outstanding supplier balances.',
+  roles_hint: 'Roles and their default permissions. Edit an employee permissions from the Employees screen.', manage_employees: 'Manage employees',
+  role_employees: 'employees', zatca_admin_hint: 'This screen appears only after the platform admin enables e-invoicing for the store.',
 });
 
 const t = (k) => T[state.lang][k] ?? k;
@@ -821,49 +856,181 @@ async function renderOnboarding() {
   });
 }
 
+// ---------- navigation model ----------
+const NAV_ICONS = {
+  cart: '<circle cx="9" cy="20" r="1"/><circle cx="18" cy="20" r="1"/><path d="M2 3h3l2.4 12.2a1 1 0 0 0 1 .8h9.8a1 1 0 0 0 1-.8L21 7H6"/>',
+  receipt: '<path d="M4 2v20l2.5-1.5L9 22l2.5-1.5L14 22l2.5-1.5L19 22V2l-2.5 1.5L14 2l-2.5 1.5L9 2 6.5 3.5 4 2Z"/><path d="M8 8h8M8 12h8M8 16h5"/>',
+  pause: '<circle cx="12" cy="12" r="9"/><path d="M10 9v6M14 9v6"/>',
+  users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>',
+  box: '<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><path d="m3.3 7 8.7 5 8.7-5M12 22V12"/>',
+  tags: '<path d="M12 2H2v10l9.3 9.3a2 2 0 0 0 2.8 0l7.2-7.2a2 2 0 0 0 0-2.8L12 2Z"/><circle cx="7" cy="7" r="1.5"/>',
+  layers: '<path d="m12 2 10 5-10 5L2 7l10-5Z"/><path d="m2 12 10 5 10-5M2 17l10 5 10-5"/>',
+  truck: '<path d="M10 17h4V5H2v12h3M14 9h4l4 4v4h-3"/><circle cx="7.5" cy="17.5" r="2"/><circle cx="17.5" cy="17.5" r="2"/>',
+  factory: '<path d="M3 21V8l6 4V8l6 4V5l6 3v13H3Z"/><path d="M7 21v-4M12 21v-4M17 21v-4"/>',
+  wallet: '<path d="M19 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0 0 4h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5"/><path d="M16 12h2"/>',
+  card: '<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/>',
+  chart: '<path d="M3 3v18h18M7 16v-5M12 16V8M17 16v-3"/>',
+  scale: '<path d="M12 3v18M7 21h10M5 7h14M5 7 2 14a3 3 0 0 0 6 0L5 7ZM19 7l-3 7a3 3 0 0 0 6 0l-3-7Z"/>',
+  sparkles: '<path d="m12 3 1.8 4.7 4.7 1.8-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8L12 3ZM19 15l.9 2.1 2.1.9-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15Z"/>',
+  dashboard: '<rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/>',
+  shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/>',
+  store: '<path d="m3 9 1.5-5h15L21 9M4 9v11h16V9"/><path d="M3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0M9 20v-6h6v6"/>',
+  filecheck: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6Z"/><path d="M14 2v6h6M9 15l2 2 4-4"/>',
+  sliders: '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M2 14h4M10 8h4M18 16h4"/>',
+  chevron: '<path d="m6 9 6 6 6-6"/>',
+  panel: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
+  cloud: '<path d="M17.5 19a4.5 4.5 0 0 0 .5-8.97A6 6 0 0 0 6.1 9.5 4.5 4.5 0 0 0 7 19h10.5Z"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
+  logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>',
+};
+function navIcon(name) {
+  return `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${NAV_ICONS[name] || ''}</svg>`;
+}
+const NAV_SECTIONS = [
+  { id: 'sales', labelKey: 'nav_sales_group', items: [
+    { view: 'pos', icon: 'cart', labelKey: 'nav_sell', feature: 'pos', perm: 'pos.use' },
+    { view: 'sales', icon: 'receipt', labelKey: 'nav_sales_history', feature: 'sales', anyPerm: ['reports.view', 'sales.return', 'sales.void'] },
+    { view: 'held', icon: 'pause', labelKey: 'held_invoices', feature: 'pos', perm: 'pos.use' },
+    { view: 'customers', icon: 'users', labelKey: 'customers', feature: 'sales' },
+  ] },
+  { id: 'inventory', labelKey: 'nav_stock_group', items: [
+    { view: 'inventory', icon: 'box', labelKey: 'nav_products', feature: 'inventory', anyPerm: ['products.manage', 'inventory.adjust'] },
+    { view: 'categories', icon: 'tags', labelKey: 'nav_categories', feature: 'inventory', anyPerm: ['products.manage', 'inventory.adjust'] },
+    { key: 'stock_group', icon: 'layers', labelKey: 'nav_stock_group', feature: 'inventory', children: [
+      { view: 'stock', icon: 'layers', labelKey: 'stock_management', anyPerm: ['inventory.adjust', 'products.manage'] },
+      { view: 'transfers', icon: 'truck', labelKey: 'stock_transfers', feature: 'inventory', perm: 'inventory.transfer' },
+      { view: 'adjustments', icon: 'sliders', labelKey: 'stock_adjustments', feature: 'inventory', perm: 'inventory.adjust' },
+    ] },
+    { view: 'purchases', icon: 'truck', labelKey: 'purchases', feature: 'sales', perm: 'purchases.manage' },
+    { view: 'suppliers', icon: 'factory', labelKey: 'suppliers', feature: 'sales', perm: 'purchases.manage' },
+  ] },
+  { id: 'finance', labelKey: 'nav_money_group', items: [
+    { view: 'cash', icon: 'wallet', labelKey: 'cash_register', feature: 'sales', anyPerm: ['register.close', 'register.reopen', 'cash.withdraw', 'reports.view'] },
+    { view: 'expenses', icon: 'card', labelKey: 'expenses', feature: 'sales', perm: 'expenses.manage' },
+    { view: 'reports', icon: 'chart', labelKey: 'reports', feature: 'dashboard', perm: 'reports.view' },
+    { view: 'accounts', icon: 'scale', labelKey: 'accounts_balances', feature: 'sales', anyPerm: ['customers.balance', 'reports.view'] },
+    { view: 'insights', icon: 'sparkles', labelKey: 'nav_smart_center', feature: 'dashboard', perm: 'reports.view' },
+  ] },
+  { id: 'management', labelKey: 'nav_admin_group', items: [
+    { view: 'dashboard', icon: 'dashboard', labelKey: 'dashboard', feature: 'dashboard', perm: 'reports.view' },
+    { key: 'team_group', icon: 'shield', labelKey: 'employees_roles', feature: 'settings', perm: 'employees.manage', children: [
+      { view: 'employees', icon: 'users', labelKey: 'employees', perm: 'employees.manage' },
+      { view: 'roles', icon: 'shield', labelKey: 'roles_permissions', perm: 'employees.manage' },
+    ] },
+    { view: 'branches', icon: 'store', labelKey: 'branches', feature: 'settings', anyPerm: ['settings.manage', 'employees.manage'] },
+    { view: 'zatca', icon: 'filecheck', labelKey: 'nav_zatca', feature: 'zatca', perm: 'settings.manage' },
+    { view: 'settings', icon: 'sliders', labelKey: 'settings', feature: 'settings', perm: 'settings.manage' },
+  ] },
+];
+function navAllowed(item) {
+  const features = item.feature ? (Array.isArray(item.feature) ? item.feature : [item.feature]) : [];
+  if (features.length && state.features && !features.some((f) => state.features.includes(f))) return false;
+  if (item.perm && !can(item.perm)) return false;
+  if (item.anyPerm && !item.anyPerm.some((p) => can(p))) return false;
+  return true;
+}
+function navModel() {
+  const sections = [];
+  const views = [];
+  for (const sec of NAV_SECTIONS) {
+    const items = [];
+    for (const item of sec.items) {
+      if (item.children) {
+        if (!navAllowed(item)) continue;
+        const children = item.children.filter((c) => navAllowed({ ...c, feature: c.feature ?? item.feature }));
+        if (!children.length) continue;
+        items.push({ ...item, children });
+        children.forEach((c) => views.push(c.view));
+      } else if (navAllowed(item)) {
+        items.push(item);
+        views.push(item.view);
+      }
+    }
+    if (items.length) sections.push({ ...sec, items });
+  }
+  return { sections, views };
+}
+function persistNavClosed() {
+  try { localStorage.setItem('pos_nav_closed', JSON.stringify(state.navClosed)); } catch { /* storage can be blocked */ }
+}
+
 function render() {
   document.documentElement.lang = state.lang;
   document.documentElement.dir = state.lang === 'ar' ? 'rtl' : 'ltr';
   if (!state.authed) { renderAuth(); return; }
   if (state.needsOnboarding) { renderOnboarding(); return; }
   if (!state.dataReady) { renderSkeleton(); return; }
-  const featureOf = {
-    dashboard: 'dashboard', reports: 'dashboard', insights: 'dashboard', pos: 'pos', inventory: 'inventory', products: 'inventory',
-    sales: 'sales', customers: 'sales', suppliers: 'sales', purchases: 'sales', expenses: 'sales', cash: 'sales',
-    employees: 'settings', branches: 'settings', settings: 'settings',
-  };
-  const allowed = (id) => !state.features || state.features.includes(featureOf[id]);
-  const groups = [
-    ['nav_sales_group', ['dashboard', 'pos', 'sales', 'customers']],
-    ['nav_stock_group', ['inventory', 'purchases', 'suppliers']],
-    ['nav_money_group', ['cash', 'expenses', 'reports', 'insights']],
-    ['nav_admin_group', ['employees', 'branches', 'settings']],
-  ].map(([title, ids]) => [title, ids.filter((id) => allowed(id) && (id !== 'insights' || can('reports.view')))]).filter(([, ids]) => ids.length);
-  const labels = {
-    dashboard: t('dashboard'), pos: t('pos'), sales: t('sales'), customers: t('customers'),
-    inventory: t('inventory'), purchases: t('purchases'), suppliers: t('suppliers'),
-    cash: t('cash_register'), expenses: t('expenses'), reports: t('reports'), insights: state.lang === 'ar' ? 'المركز الذكي' : 'Smart Center',
-    employees: t('employees'), branches: t('branches'), settings: t('settings'),
-  };
-  const visibleTabs = groups.flatMap(([, ids]) => ids);
+  const model = navModel();
+  const visibleTabs = model.views;
   if (!visibleTabs.includes(state.view)) state.view = visibleTabs[0] || 'none';
-  const nav = groups.map(([title, ids]) => `<div class="side-group">
-      <div class="side-title">${esc(t(title))}</div>
-      ${ids.map((id) => `<button data-view="${id}" aria-current="${state.view === id}">${esc(labels[id])}</button>`).join('')}
-    </div>`).join('');
-  const branchPicker = state.branches.length > 1 ? `<select id="branch-pick" class="branch-pick" aria-label="${t('branches')}">${
-    state.branches.filter((b) => b.active !== 0).map((b) => `<option value="${b.id}"${b.id === state.branchId ? ' selected' : ''}>${esc(b.name)}</option>`).join('')}</select>` : '';
+  const itemLabel = (it) => it.label || t(it.labelKey);
+  const navEntry = (it, child = false) => {
+    const label = itemLabel(it);
+    if (it.children) {
+      const active = it.children.some((c) => c.view === state.view);
+      const open = !state.navClosed[it.key];
+      return `<div class="side-sub${open ? ' is-open' : ''}${active ? ' has-active' : ''}" data-sub="${it.key}">
+        <button type="button" class="side-item side-parent" data-sub-toggle="${it.key}" aria-expanded="${open}" data-tip="${esc(label)}" title="${esc(label)}">
+          <span class="si-ico">${navIcon(it.icon)}</span><span class="si-label">${esc(label)}</span><span class="si-chev">${navIcon('chevron')}</span>
+        </button>
+        <div class="side-sub-items">${it.children.map((c) => navEntry(c, true)).join('')}</div>
+      </div>`;
+    }
+    const active = state.view === it.view;
+    return `<button type="button" class="side-item${child ? ' side-child' : ''}${active ? ' is-active' : ''}" data-view="${it.view}"${active ? ' aria-current="true"' : ''} data-tip="${esc(label)}" title="${esc(label)}">
+      <span class="si-ico">${navIcon(it.icon)}</span><span class="si-label">${esc(label)}</span>
+    </button>`;
+  };
+  const nav = `<nav class="side-nav" aria-label="${esc(t('app'))}">${model.sections.map((sec) => {
+    const closed = !!state.navClosed[sec.id];
+    return `<div class="side-sec${closed ? ' is-closed' : ''}" data-sec="${sec.id}">
+      <button type="button" class="side-sec-head" data-sec-toggle="${sec.id}" aria-expanded="${!closed}"><span>${esc(t(sec.labelKey))}</span>${navIcon('chevron')}</button>
+      <div class="side-sec-items">${sec.items.map((it) => navEntry(it)).join('')}</div>
+    </div>`;
+  }).join('')}</nav>`;
+  const online = typeof navigator === 'undefined' ? true : navigator.onLine;
+  const activeBranches = state.branches.filter((b) => b.active !== 0);
+  const branchName = activeBranches.find((b) => b.id === state.branchId)?.name || activeBranches[0]?.name || `${t('nav_branch')} 01`;
+  const branchPicker = activeBranches.length > 1
+    ? `<select id="branch-pick" class="branch-pick" aria-label="${t('branches')}">${activeBranches.map((b) => `<option value="${b.id}"${b.id === state.branchId ? ' selected' : ''}>${esc(b.name)}</option>`).join('')}</select>`
+    : `<span class="side-branch-name" title="${esc(branchName)}">${esc(branchName)}</span>`;
+  const userName = state.user?.name || t(`role_${state.user?.role || 'owner'}`);
+  const userRole = t(`role_${state.user?.role || 'owner'}`);
+  const initial = (userName || '?').trim().charAt(0) || '?';
+  const collapseLabel = t(state.navCollapsed ? 'nav_expand' : 'nav_collapse');
   $app.innerHTML = `
-    <div class="app-shell${state.sidebarHidden && state.view === 'pos' ? ' side-collapsed' : ''}">
+    <div class="app-shell${state.navCollapsed ? ' nav-collapsed side-collapsed' : ''}">
       <aside class="sidebar" id="sidebar">
-        <div class="side-brand"><img class="side-logo" src="/brand/social/sns-pos-sidebar-dark-1700x780.png" alt="SnS POS" width="918" height="565"></div>
-        <nav class="side-nav">${nav}</nav>
+        <div class="side-head">
+          <div class="side-brand">
+            <img class="side-logo side-logo-full" src="/brand/social/sns-pos-sidebar-dark-1700x780.png" alt="SnS POS" width="918" height="565">
+            <img class="side-logo-mark" src="/brand/app-icon.svg" alt="SnS POS" width="34" height="34">
+            <span class="side-brand-sub">${state.lang === 'ar' ? 'إدارة التجزئة' : 'Retail Management'}</span>
+          </div>
+          <button type="button" class="side-collapse" id="nav-collapse" aria-pressed="${state.navCollapsed}" title="${esc(collapseLabel)}" aria-label="${esc(collapseLabel)}" data-tip="${esc(collapseLabel)}">${navIcon('panel')}</button>
+        </div>
+        ${nav}
         <div class="side-foot">
-          ${branchPicker}
-          <span class="who">${esc(state.user?.name || '')}</span>
-          <button class="ghost quick-launch" id="quick-btn">${t('quick_actions')} <kbd>Ctrl K</kbd></button>
-          <button class="ghost" id="lang-btn">${t('lang')}</button>
-          <button class="ghost" id="logout-btn">${t('logout')}</button>
+          <div class="side-branch">
+            ${branchPicker}
+            <button type="button" class="side-mini-btn" data-nav-expand data-tip="${esc(`${t('nav_branch')}: ${branchName}`)}" title="${esc(`${t('nav_branch')}: ${branchName}`)}" aria-label="${esc(`${t('nav_branch')}: ${branchName}`)}">${navIcon('store')}</button>
+          </div>
+          <div class="side-conn ${online ? 'is-on' : 'is-off'}" id="side-conn" data-tip="${t(online ? 'nav_online' : 'nav_offline')}" title="${t(online ? 'nav_online' : 'nav_offline')}">
+            <span class="si-ico">${navIcon('cloud')}</span><span class="si-label">${t(online ? 'nav_online' : 'nav_offline')}</span>
+          </div>
+          <div class="side-profile">
+            <button type="button" class="side-profile-btn" id="profile-btn" aria-haspopup="true" aria-expanded="false" data-tip="${esc(`${userName} - ${userRole}`)}" title="${esc(`${userName} - ${userRole}`)}">
+              <span class="side-avatar">${esc(initial)}</span>
+              <span class="side-profile-text"><b>${esc(userName)}</b><small>${esc(userRole)}</small></span>
+              <span class="si-chev">${navIcon('chevron')}</span>
+            </button>
+            <div class="side-profile-menu" id="profile-menu" hidden>
+              <div class="side-menu-head"><b>${esc(userName)}</b><small>${esc(userRole)}</small></div>
+              <button type="button" id="quick-btn">${navIcon('sparkles')}<span>${t('quick_actions')}</span><kbd>Ctrl K</kbd></button>
+              <button type="button" id="lang-btn">${navIcon('globe')}<span>${t('lang')}</span></button>
+              <button type="button" id="logout-btn">${navIcon('logout')}<span>${t('logout')}</span></button>
+            </div>
+          </div>
         </div>
       </aside>
       <div class="side-scrim" id="side-scrim"></div>
@@ -889,8 +1056,48 @@ function render() {
     if (state.view === 'pos') state.focusScan = true;
     document.getElementById('sidebar')?.classList.remove('open');
     document.getElementById('side-scrim')?.classList.remove('show');
+    const menu = document.getElementById('profile-menu');
+    if (menu) menu.hidden = true;
     render();
   }));
+  $app.querySelectorAll('[data-sec-toggle]').forEach((b) => b.addEventListener('click', () => {
+    const id = b.dataset.secToggle;
+    const closed = !state.navClosed[id];
+    state.navClosed[id] = closed;
+    persistNavClosed();
+    b.closest('.side-sec')?.classList.toggle('is-closed', closed);
+    b.setAttribute('aria-expanded', String(!closed));
+  }));
+  $app.querySelectorAll('[data-sub-toggle]').forEach((b) => b.addEventListener('click', () => {
+    const key = b.dataset.subToggle;
+    if (state.navCollapsed) {
+      setNavCollapsed(false);
+      state.navClosed[key] = false;
+      persistNavClosed();
+      const sub = b.closest('.side-sub');
+      sub?.classList.add('is-open');
+      sub?.classList.remove('is-closed');
+      b.setAttribute('aria-expanded', 'true');
+      return;
+    }
+    const open = !state.navClosed[key];
+    state.navClosed[key] = open;
+    persistNavClosed();
+    const sub = b.closest('.side-sub');
+    sub?.classList.toggle('is-open', !open);
+    sub?.classList.toggle('is-closed', open);
+    b.setAttribute('aria-expanded', String(!open));
+  }));
+  document.getElementById('nav-collapse')?.addEventListener('click', () => setNavCollapsed(!state.navCollapsed));
+  $app.querySelectorAll('[data-nav-expand]').forEach((b) => b.addEventListener('click', () => setNavCollapsed(false)));
+  const profileBtn = document.getElementById('profile-btn');
+  const profileMenu = document.getElementById('profile-menu');
+  profileBtn?.addEventListener('click', (event) => {
+    event.stopPropagation();
+    const open = profileMenu.hidden;
+    profileMenu.hidden = !open;
+    profileBtn.setAttribute('aria-expanded', String(open));
+  });
   const picker = document.getElementById('branch-pick');
   if (picker) picker.addEventListener('change', async () => {
     state.branchId = Number(picker.value);
@@ -926,6 +1133,14 @@ function renderView() {
   if (state.view === 'cash') return viewCash();
   if (state.view === 'employees') return viewEmployees();
   if (state.view === 'branches') return viewBranches();
+  if (state.view === 'held') return viewHeld();
+  if (state.view === 'categories') return viewCategories();
+  if (state.view === 'stock') return viewStock();
+  if (state.view === 'transfers') return viewTransfers();
+  if (state.view === 'adjustments') return viewAdjustments();
+  if (state.view === 'accounts') return viewAccounts();
+  if (state.view === 'roles') return viewRoles();
+  if (state.view === 'zatca') return viewZatca();
   return viewSettings();
 }
 
@@ -1104,16 +1319,15 @@ function viewPos() {
     const unit = String(p.unit || '').trim();
     const code = p.barcode || p.sku || '';
     const tags = [
+      stopped || out ? `<span class="pc-tag off">${t(stopped ? 'stop_sale' : 'out')}</span>` : '',
       Number(p.discount) > 0 ? `<span class="pc-tag disc">-${Number(p.discount)}%</span>` : '',
       vatOn && Number(p.tax ?? 15) === 0 ? `<span class="pc-tag">${t('pos_no_vat')}</span>` : '',
-      Number(p.wholesale) > 0 ? `<span class="pc-tag">${t('pos_wholesale_short')} ${money(p.wholesale)}</span>` : '',
     ].join('');
-    const stockLabel = stopped ? t('stop_sale') : out ? t('out') : low ? `${t('low')} ${fmtQty(p.stock)}` : fmtQty(p.stock);
     return `<div class="pcard${off ? ' is-out' : ''}${inCart ? ' in-cart' : ''}${state.posView === 'list' ? ' is-list' : ''}">
       <button type="button" class="pcard-main" data-add="${p.id}" ${off ? 'disabled' : ''} title="${esc(name)}">
         <span class="pc-name">${esc(name)}</span>
         <span class="pc-price">${noPrice ? t('set_price') : money(p.price)}${unit ? `<small class="pc-unit">/ ${esc(unit)}</small>` : ''}${tags}${inCart ? `<span class="pc-incart">× ${fmtQty(inCart.qty)}</span>` : ''}</span>
-        <span class="pc-meta"><span class="pc-code">${esc(code)}</span><span class="pc-stock${stopped || out ? ' out' : low ? ' low' : ''}">${esc(stockLabel)}</span></span>
+        <span class="pc-meta"><span class="pc-code">${esc(code)}</span></span>
       </button>
       <button type="button" class="pcard-fav${fav ? ' is-on' : ''}" data-fav="${p.id}" aria-pressed="${fav}" title="${t('pos_favorite')}" aria-label="${t('pos_favorite')}">★</button>
     </div>`;
@@ -1205,7 +1419,7 @@ function viewPos() {
   <div class="pos-screen">
     <header class="pos-bar">
       <div class="pos-bar-id">
-        <button type="button" class="pos-menu-btn" id="pos-side-toggle" aria-pressed="${state.sidebarHidden ? 'true' : 'false'}" title="${t(state.sidebarHidden ? 'pos_show_menu' : 'pos_hide_menu')} (Ctrl+B)" aria-label="${t(state.sidebarHidden ? 'pos_show_menu' : 'pos_hide_menu')}">☰</button>
+        <button type="button" class="pos-menu-btn" id="pos-side-toggle" aria-pressed="${state.navCollapsed ? 'true' : 'false'}" title="${t(state.navCollapsed ? 'pos_show_menu' : 'pos_hide_menu')} (Ctrl+B)" aria-label="${t(state.navCollapsed ? 'pos_show_menu' : 'pos_hide_menu')}">☰</button>
         <div class="pos-bar-title"><b>${t('pos')}</b><span>${t('pos_simplified_invoice')}</span></div>
         <div class="pos-bar-meta">
           <span class="pos-meta-chip"><i>${t('number')}</i><b>${t('pos_auto_number')}</b></span>
@@ -1346,17 +1560,40 @@ function viewPos() {
   </div>`;
 }
 
-function togglePosSidebar() {
-  state.sidebarHidden = !state.sidebarHidden;
-  localStorage.setItem('pos_sidebar_hidden', state.sidebarHidden ? '1' : '0');
-  document.querySelector('.app-shell')?.classList.toggle('side-collapsed', state.sidebarHidden);
+function setNavCollapsed(collapsed) {
+  state.navCollapsed = !!collapsed;
+  state.sidebarHidden = state.navCollapsed;
+  try {
+    localStorage.setItem('pos_nav_collapsed', state.navCollapsed ? '1' : '0');
+    localStorage.setItem('pos_sidebar_hidden', state.navCollapsed ? '1' : '0');
+  } catch { /* storage can be blocked */ }
+  const shell = document.querySelector('.app-shell');
+  shell?.classList.toggle('nav-collapsed', state.navCollapsed);
+  shell?.classList.toggle('side-collapsed', state.navCollapsed);
+  const navBtn = document.getElementById('nav-collapse');
+  if (navBtn) {
+    const label = t(state.navCollapsed ? 'nav_expand' : 'nav_collapse');
+    navBtn.setAttribute('aria-pressed', String(state.navCollapsed));
+    navBtn.title = label; navBtn.setAttribute('aria-label', label);
+  }
   const btn = document.getElementById('pos-side-toggle');
   if (btn) {
-    const label = t(state.sidebarHidden ? 'pos_show_menu' : 'pos_hide_menu');
-    btn.setAttribute('aria-pressed', state.sidebarHidden ? 'true' : 'false');
+    const label = t(state.navCollapsed ? 'pos_show_menu' : 'pos_hide_menu');
+    btn.setAttribute('aria-pressed', String(state.navCollapsed));
     btn.title = `${label} (Ctrl+B)`;
     btn.setAttribute('aria-label', label);
   }
+}
+function paintSideConn() {
+  const online = navigator.onLine;
+  document.querySelectorAll('.side-conn').forEach((el) => {
+    el.classList.toggle('is-on', online);
+    el.classList.toggle('is-off', !online);
+    const label = t(online ? 'nav_online' : 'nav_offline');
+    const text = el.querySelector('.si-label');
+    if (text) text.textContent = label;
+    el.dataset.tip = label; el.title = label;
+  });
 }
 
 async function loadPosStats() {
@@ -1892,6 +2129,10 @@ async function holdAndNew() {
   refreshPos();
 }
 
+function togglePosSidebar() {
+  setNavCollapsed(!state.navCollapsed);
+}
+
 async function pendingInvoicesModal() {
   try {
     const res = await api('GET', '/api/held');
@@ -2041,9 +2282,7 @@ async function previousInvoicesModal() {
 }
 
 function openQuickPalette() {
-  const featureOf = { dashboard: 'dashboard', pos: 'pos', sales: 'sales', inventory: 'inventory', customers: 'sales',
-    suppliers: 'sales', purchases: 'sales', expenses: 'sales', cash: 'sales', reports: 'dashboard', settings: 'settings' };
-  const allowed = (view) => !state.features || state.features.includes(featureOf[view]);
+  const allowed = (view) => navModel().views.includes(view);
   const go = (view) => () => {
     state.view = view;
     if (view === 'pos') state.focusScan = true;
@@ -2053,7 +2292,11 @@ function openQuickPalette() {
   if (allowed('pos')) actions.push({ label: t('pos'), hint: 'F1 to F9', run: go('pos') });
   if (allowed('dashboard')) actions.push({ label: t('dashboard'), hint: t('reports'), run: go('dashboard') });
   if (allowed('sales')) actions.push({ label: t('sales'), hint: t('pos_prev_invoices'), run: go('sales') });
+  if (allowed('held')) actions.push({ label: t('held_invoices'), hint: t('pos_pending'), run: go('held') });
   if (allowed('inventory')) actions.push({ label: t('inventory'), hint: t('products'), run: go('inventory') });
+  if (allowed('categories')) actions.push({ label: t('nav_categories'), hint: t('inventory'), run: go('categories') });
+  if (allowed('stock')) actions.push({ label: t('stock_management'), hint: t('stock'), run: go('stock') });
+  if (allowed('accounts')) actions.push({ label: t('accounts_balances'), hint: t('balance'), run: go('accounts') });
   if (allowed('customers')) actions.push({ label: t('customers'), hint: t('quick_add'), run: go('customers') });
   if (allowed('suppliers')) actions.push({ label: t('suppliers'), hint: t('purchases'), run: go('suppliers') });
   if (allowed('purchases')) actions.push({ label: t('purchases'), hint: t('suppliers'), run: go('purchases') });
@@ -2604,7 +2847,7 @@ function showReceipt(sale, items, autoPrint = false, settings = state.settings) 
 function viewInventory() {
   const q = state.invQuery.trim().toLowerCase();
   const matches = (p) => {
-    if (state.invCategory && p.category !== state.invCategory) return false;
+    if (state.invCategory && !posCatMatch(p.category, state.invCategory)) return false;
     if (!q) return true;
     const text = state.invBy === 'barcode'
       ? String(p.barcode || '')
@@ -2833,6 +3076,7 @@ function stockAdjustForm(product) {
         note: document.getElementById('sa-note').value.trim(),
         branch_id: state.branchId,
       });
+      state.loaded.moves = false;
       closeModal(); await loadData(); render(); toast(t('save'));
     } catch (e) { modalError('sa-err', e); }
   });
@@ -3452,11 +3696,6 @@ function viewSettings() {
         <label class="row" style="margin:4px 0"><input type="checkbox" id="st-merge" ${st.merge_returns ? 'checked' : ''}> <span>${t('merge_returns')}</span></label>
         <button class="btn" id="store-save" style="margin-top:10px">${t('save')}</button>
       </div>
-      <div class="card" id="zatca-card" ${state.features?.includes('zatca') ? '' : 'hidden'}>
-        <h2>${t('zatca_title')}</h2>
-        <div class="err" id="zatca-err" hidden></div>
-        <div id="zatca-body"><p>…</p></div>
-      </div>
     </section>
 
     ${can('settings.manage') ? `<section class="settings-block" id="settings-receipt">
@@ -4065,7 +4304,7 @@ function partyPayment(kind, row) {
         amount: toHalalas(document.getElementById('pay-amount').value),
         method: document.getElementById('pay-method').value,
       });
-      closeModal(); state.loaded[kind] = false; render(); toast(t('pay'));
+      closeModal(); await loadData(); state.loaded[kind] = false; render(); toast(t('pay'));
     } catch (e) { modalError('pay-err', e); }
   });
 }
@@ -4642,6 +4881,7 @@ function transferForm() {
         qty: Number(document.getElementById('tr-qty').value) || 1,
         note: document.getElementById('tr-note').value.trim(),
       });
+      state.loaded.moves = false;
       closeModal(); state.products = []; await loadData(); render(); toast(t('transfer'));
     } catch (e) { modalError('tr-err', e); }
   });
@@ -4979,6 +5219,378 @@ function wireDesigner() {
   });
 }
 
+// ---------- held invoices page ----------
+async function loadHeld() {
+  const res = await api('GET', '/api/held');
+  state.held = res.held || [];
+  state.loaded.held = true;
+}
+function heldInfo(h) {
+  let payload = {};
+  try { payload = typeof h.payload === 'string' ? JSON.parse(h.payload || '{}') : (h.payload && typeof h.payload === 'object' ? h.payload : {}); } catch { payload = {}; }
+  const cart = Array.isArray(payload.cart) ? payload.cart : [];
+  const summary = cartSummary(cart, payload.discount || 0, state.settings?.store?.vat_enabled !== false);
+  const count = cart.reduce((sum, l) => sum + (Number(l.qty) || 0), 0);
+  const lineName = (l) => state.lang === 'ar' ? (l.name_ar || l.name_en || '') : (l.name_en || l.name_ar || '');
+  const contents = cart.slice(0, 4).map((l) => `${fmtQty(Number(l.qty) || 0)}× ${lineName(l)}`).join('، ') + (cart.length > 4 ? ` +${cart.length - 4}` : '');
+  const meta = [payload.note || '', h.employee ? `${t('pos_held_by')}: ${h.employee}` : '', h.ts ? fmtTime(h.ts) : ''].filter(Boolean).join(' · ');
+  const canDelete = can('sales.void') || h.employee === (state.user?.name || 'owner');
+  return { payload, cart, summary, count, contents, meta, canDelete, text: `${h.id} ${h.label || ''} ${meta} ${contents}`.toLowerCase() };
+}
+async function resumeHeldRow(row) {
+  if (state.cart.length && !confirm(t('pos_resume_replaces'))) return;
+  const info = heldInfo(row);
+  if (!info.cart.length) { toast(t('pos_no_held'), true); return; }
+  try {
+    if (state.cart.length) { const ok = await holdCart(true); if (!ok) return; }
+    await api('DELETE', `/api/held/${row.id}`);
+    state.cart = info.cart.map((l) => ({ ...l }));
+    state.cartDiscount = Number(info.payload.discount) || 0;
+    state.cartCustomer = info.payload.customer_id || null;
+    state.cartPayment = info.payload.payment || 'cash';
+    state.cartNote = info.payload.note || '';
+    state.cashier = info.payload.cashier || state.cashier;
+    state.cartPaid = ''; state.posSel = []; state.posActive = -1;
+    savePosDraft();
+    state.loaded.held = false;
+    state.view = 'pos';
+    state.focusScan = true;
+    render();
+    toast(t('resume'));
+  } catch (e) { toast(e.message, true); }
+}
+function viewHeld() {
+  if (!state.loaded.held) return `${pageHead(t('held_invoices'))}<div class="card muted">...</div>`;
+  const list = state.held || [];
+  const rows = list.map((h) => {
+    const info = heldInfo(h);
+    return `<div class="held-row" data-held-text="${esc(info.text)}">
+      <div class="held-main">
+        <b>#${h.id} · ${esc(info.payload.note || h.label || t('held_invoices'))}</b>
+        <div class="muted">${esc(info.meta || (h.employee ? `${t('pos_held_by')}: ${h.employee}` : ''))}</div>
+        <div class="held-contents">${esc(info.contents || '')}</div>
+      </div>
+      <div class="held-side">
+        <b class="held-total">${sar(info.summary.total)}</b>
+        <span class="muted">${fmtQty(info.count)} ${t('pos_items')}</span>
+        <div class="held-actions">
+          <button type="button" class="btn sm" data-held-resume="${h.id}">${t('resume')}</button>
+          ${info.canDelete ? `<button type="button" class="btn sm line" data-held-del="${h.id}">${t('del')}</button>` : ''}
+        </div>
+      </div>
+    </div>`;
+  }).join('');
+  return `${pageHead(t('held_invoices'))}
+    <div class="card">
+      <p class="muted" style="font-size:12.5px;margin-top:0">${t('held_page_hint')}</p>
+      ${list.length ? `<input id="held-page-search" class="search-in" autocomplete="off" placeholder="${t('search')}" aria-label="${t('search')}" style="margin-bottom:12px">` : ''}
+      <div id="held-list">${rows || `<p class="muted">${t('pos_no_held')}</p>`}</div>
+    </div>`;
+}
+async function wireHeld() {
+  if (!state.loaded.held) {
+    try { await loadHeld(); } catch (e) { toast(e.message, true); return; }
+    if (state.view === 'held') render();
+    return;
+  }
+  document.getElementById('held-page-search')?.addEventListener('input', (event) => {
+    const q = event.target.value.toLowerCase();
+    document.querySelectorAll('#held-list .held-row').forEach((row) => { row.hidden = !row.dataset.heldText.includes(q); });
+  });
+  $app.querySelectorAll('[data-held-resume]').forEach((b) => b.addEventListener('click', async () => {
+    const row = (state.held || []).find((h) => h.id === Number(b.dataset.heldResume));
+    if (row) await resumeHeldRow(row);
+  }));
+  $app.querySelectorAll('[data-held-del]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm(t('pos_held_delete_confirm'))) return;
+    try {
+      await api('DELETE', `/api/held/${b.dataset.heldDel}`);
+      state.loaded.held = false;
+      render();
+    } catch (e) { toast(e.message, true); }
+  }));
+}
+
+// ---------- categories page ----------
+function categoryTree() {
+  const active = (state.products || []).filter((p) => p.active !== 0);
+  const roots = new Map();
+  for (const p of active) {
+    const parts = posCatParts(p.category || '');
+    const root = parts.root || t('uncategorized');
+    const sub = parts.child;
+    if (!roots.has(root)) roots.set(root, { name: root, children: new Map() });
+    const node = roots.get(root);
+    if (sub) node.children.set(sub, (node.children.get(sub) || 0) + 1);
+  }
+  return { list: [...roots.values()].sort((a, b) => a.name.localeCompare(b.name, 'ar')), total: active.length };
+}
+function viewCategories() {
+  const { list, total } = categoryTree();
+  const uncat = t('uncategorized');
+  const rows = list.map((node, i) => {
+    const rootCount = (state.products || []).filter((p) => p.active !== 0 && posCatMatch(p.category || '', node.name)).length;
+    const kids = [...node.children.entries()].sort((a, b) => a[0].localeCompare(b[0], 'ar'));
+    return `<div class="cat-card">
+      <div class="cat-head">
+        <div><b>${esc(node.name)}</b><small class="muted">${rootCount} ${t('products')}</small></div>
+        <div class="cat-acts">
+          <button type="button" class="btn sm" data-cat-sell="${esc(node.name)}">${t('nav_sell')}</button>
+          <button type="button" class="btn sm line" data-cat-inv="${esc(node.name)}">${t('cat_view_products')}</button>
+        </div>
+      </div>
+      ${kids.length ? `<div class="cat-subs">${kids.map(([name, count]) => `          <button type="button" class="cat-sub" data-cat-sell="${esc(node.name + ' / ' + name)}" title="${esc(t('nav_sell'))}"><span>${esc(name)}</span><i>${count}</i></button>`).join('')}</div>` : ''}
+    </div>`;
+  }).join('');
+  return `${pageHead(t('nav_categories'), `<button type="button" class="btn" data-cat-inv="">${t('nav_products')}</button>`)}
+    <div class="card">
+      <p class="muted" style="font-size:12.5px;margin-top:0">${t('categories_hint')} ${t('all')}: ${total} ${t('products')} · ${list.length} ${t('categories')}</p>
+      ${list.length ? `<div class="cat-grid">${rows}</div>` : `<p class="muted">${t('categories_empty')}</p>`}
+      ${state.products?.some((p) => !p.category) ? `<p class="muted" style="font-size:12.5px">${t('uncategorized')}: ${state.products.filter((p) => !p.category).length} ${t('products')}</p>` : ''}
+    </div>`;
+}
+function wireCategories() {
+  const sellCat = (cat) => { state.category = cat; state.posMode = cat ? 'category' : 'all'; state.posLimit = 80; state.focusScan = true; state.view = 'pos'; render(); };
+  const invCat = (cat) => { state.invCategory = cat; state.invQuery = ''; state.view = 'inventory'; render(); };
+  $app.querySelectorAll('[data-cat-sell]').forEach((b) => b.addEventListener('click', () => sellCat(b.dataset.catSell)));
+  $app.querySelectorAll('[data-cat-inv]').forEach((b) => b.addEventListener('click', () => invCat(b.dataset.catInv || '')));
+}
+
+// ---------- stock management page ----------
+function stockBadge(p) {
+  if (!p.stock || p.stock <= 0) return `<span class="badge out">${t('out')}</span>`;
+  if (p.stock <= (p.low_stock || 0)) return `<span class="badge low">${t('low')}</span>`;
+  return `<span class="badge ok">${state.lang === 'ar' ? 'متوفر' : 'In stock'}</span>`;
+}
+async function quickStock(id, delta) {
+  try {
+    await api('POST', `/api/products/${id}/stock`, { delta, reason: 'adjust', branch_id: state.branchId });
+    state.loaded.moves = false;
+    await loadData();
+    render();
+  } catch (e) { toast(e.message, true); }
+}
+function viewStock() {
+  const q = (state.stockQuery || '').trim().toLowerCase();
+  const all = state.products || [];
+  const lowCount = all.filter((p) => p.stock > 0 && p.stock <= (p.low_stock || 0)).length;
+  const outCount = all.filter((p) => !p.stock || p.stock <= 0).length;
+  const list = all.filter((p) => {
+    if (state.stockView === 'low' && !(p.stock > 0 && p.stock <= (p.low_stock || 0))) return false;
+    if (state.stockView === 'out' && p.stock > 0) return false;
+    if (!q) return true;
+    return `${p.name_ar || ''} ${p.name_en || ''} ${p.barcode || ''} ${p.category || ''} ${p.sku || ''}`.toLowerCase().includes(q);
+  }).sort((a, b) => (a.stock ?? 0) - (b.stock ?? 0));
+  const canAdjust = can('inventory.adjust');
+  const rows = list.map((p) => `<tr>
+      <td><b>${esc(posProductName(p))}</b><div class="muted" style="font-size:11.5px">${esc(p.category || '')}${p.sku ? ` · ${esc(p.sku)}` : ''}</div></td>
+      <td>${esc(p.code || p.barcode || '-')}</td>
+      <td><b>${p.stock}</b> <small class="muted">${esc(p.unit || '')}</small></td>
+      <td>${p.low_stock ?? 0}</td>
+      <td>${stockBadge(p)}</td>
+      ${canAdjust ? `<td class="stock-acts">
+        <button type="button" class="btn sm line" data-stock-delta="-1" data-stock-id="${p.id}" aria-label="-1">−1</button>
+        <button type="button" class="btn sm line" data-stock-delta="1" data-stock-id="${p.id}" aria-label="+1">+1</button>
+        <button type="button" class="btn sm" data-stock-adj="${p.id}">${t('adjust_stock')}</button>
+      </td>` : ''}
+    </tr>`).join('');
+  const tab = (id, label, count) => `<button type="button" class="chip-btn${state.stockView === id ? ' active' : ''}" data-stock-view="${id}" aria-pressed="${state.stockView === id}">${label} <i>${count}</i></button>`;
+  return `${pageHead(t('stock_management'), canAdjust ? `<button type="button" class="btn" id="stock-new-adj">${t('new_adjustment')}</button>` : '')}
+    <div class="card">
+      <p class="muted" style="font-size:12.5px;margin-top:0">${t('stock_page_hint')}</p>
+      <div class="stock-bar">
+        <input id="stock-search" class="search-in" autocomplete="off" value="${esc(state.stockQuery || '')}" placeholder="${t('search')}" aria-label="${t('search')}">
+        <div class="stock-filters">${tab('all', t('all'), all.length)}${tab('low', t('low'), lowCount)}${tab('out', t('out'), outCount)}</div>
+      </div>
+      <div class="table-wrap"><table class="tbl">
+        <thead><tr><th>${t('product')}</th><th>${t('barcode')}</th><th>${t('stock')}</th><th>${t('low_stock')}</th><th>${t('status') || ''}</th>${canAdjust ? `<th>${t('adjust_stock')}</th>` : ''}</tr></thead>
+        <tbody>${rows || `<tr><td colspan="${canAdjust ? 6 : 5}" class="muted">${t('no_results')}</td></tr>`}</tbody>
+      </table></div>
+    </div>`;
+}
+function wireStock() {
+  const search = document.getElementById('stock-search');
+  search?.addEventListener('input', (event) => {
+    state.stockQuery = event.target.value;
+    render();
+    const el = document.getElementById('stock-search');
+    if (el) { el.focus(); try { el.setSelectionRange(el.value.length, el.value.length); } catch { /* ignore */ } }
+  });
+  $app.querySelectorAll('[data-stock-view]').forEach((b) => b.addEventListener('click', () => { state.stockView = b.dataset.stockView; render(); }));
+  $app.querySelectorAll('[data-stock-delta]').forEach((b) => b.addEventListener('click', () => quickStock(Number(b.dataset.stockId), Number(b.dataset.stockDelta))));
+  $app.querySelectorAll('[data-stock-adj]').forEach((b) => b.addEventListener('click', () => {
+    const p = state.products.find((x) => x.id === Number(b.dataset.stockAdj));
+    if (p) stockAdjustForm(p);
+  }));
+  document.getElementById('stock-new-adj')?.addEventListener('click', openAdjustPicker);
+}
+function openAdjustPicker() {
+  if (!state.products.length) { toast(t('no_results'), true); return; }
+  const opts = state.products.map((p) => `<option value="${p.id}">${esc(posProductName(p))} (${p.stock})</option>`).join('');
+  openModal(`<h2>${t('adjust_stock')}</h2>
+    <label class="field"><span>${t('product')}</span><select id="adj-pick">${opts}</select></label>
+    <div class="row" style="margin-top:12px"><button type="button" class="btn grow" id="adj-next">${t('adjust_stock')}</button><button type="button" class="btn line" id="adj-cancel">${t('cancel')}</button></div>`);
+  document.getElementById('adj-cancel').addEventListener('click', closeModal);
+  document.getElementById('adj-next').addEventListener('click', () => {
+    const p = state.products.find((x) => x.id === Number(document.getElementById('adj-pick').value));
+    closeModal();
+    if (p) stockAdjustForm(p);
+  });
+}
+
+// ---------- transfers and adjustments pages ----------
+function moveKind(kind) {
+  const ar = state.lang === 'ar';
+  if (kind === 'transfer_out') return t('move_transfer_out');
+  if (kind === 'transfer_in') return t('move_transfer_in');
+  const map = { adjust: ar ? 'تسوية' : 'Adjustment', damaged: ar ? 'تالف' : 'Damaged', opening: ar ? 'رصيد افتتاحي' : 'Opening', import: ar ? 'استيراد' : 'Import', sale: t('sales'), purchase: t('purchases'), return: ar ? 'مرتجع' : 'Return', count: ar ? 'جرد' : 'Count' };
+  return map[kind] || kind || '-';
+}
+function branchName(id) {
+  const b = (state.branches || []).find((x) => x.id === id);
+  return b ? b.name : '-';
+}
+function movesTable(rows) {
+  if (!rows.length) return `<p class="muted">${t('no_moves')}</p>`;
+  const productName = (id) => {
+    const p = (state.products || []).find((x) => x.id === id);
+    return p ? posProductName(p) : `#${id}`;
+  };
+  return `<div class="table-wrap"><table class="tbl">
+    <thead><tr><th>${t('date')}</th><th>${t('product')}</th><th>${t('stock_transfers')} / ${t('stock_adjustments')}</th><th>${t('qty')}</th><th>${t('balance')}</th><th>${t('branch')}</th><th>${t('note')}</th><th>${t('employees')}</th></tr></thead>
+    <tbody>${rows.map((m) => `<tr>
+      <td style="white-space:nowrap">${esc(m.ts ? fmtTime(m.ts) : '')}</td>
+      <td><b>${esc(productName(m.product_id))}</b></td>
+      <td>${esc(moveKind(m.kind))}</td>
+      <td dir="ltr"><b>${m.qty > 0 ? '+' : ''}${m.qty}</b></td>
+      <td dir="ltr">${m.balance ?? ''}</td>
+      <td>${esc(branchName(m.branch_id))}</td>
+      <td>${esc(m.note || m.ref || '')}</td>
+      <td>${esc(m.employee || '')}</td>
+    </tr>`).join('')}</tbody>
+  </table></div>`;
+}
+async function loadMoves() {
+  const res = await api('GET', '/api/stock/moves?limit=200');
+  state.moves = res.moves || [];
+  state.loaded.moves = true;
+}
+function movesOf(kinds) {
+  return (state.moves || []).filter((m) => kinds.includes(m.kind));
+}
+function viewTransfers() {
+  const head = pageHead(t('stock_transfers'), can('inventory.transfer') ? `<button type="button" class="btn" id="tr-new">${t('new_transfer')}</button>` : '');
+  if (!state.loaded.moves) return `${head}<div class="card muted">...</div>`;
+  return `${head}<div class="card"><p class="muted" style="font-size:12.5px;margin-top:0">${t('stock_page_hint')}</p>${movesTable(movesOf(['transfer_out', 'transfer_in']))}</div>`;
+}
+function viewAdjustments() {
+  const head = pageHead(t('stock_adjustments'), can('inventory.adjust') ? `<button type="button" class="btn" id="adj-new">${t('new_adjustment')}</button>` : '');
+  if (!state.loaded.moves) return `${head}<div class="card muted">...</div>`;
+  return `${head}<div class="card"><p class="muted" style="font-size:12.5px;margin-top:0">${t('stock_page_hint')}</p>${movesTable(movesOf(['adjust', 'damaged', 'opening', 'import', 'count', 'return']))}</div>`;
+}
+async function wireMovesPage() {
+  if (!state.loaded.moves) {
+    try { await loadMoves(); } catch (e) { toast(e.message, true); return; }
+    if (state.view === 'transfers' || state.view === 'adjustments') render();
+    return;
+  }
+  document.getElementById('tr-new')?.addEventListener('click', () => transferForm());
+  document.getElementById('adj-new')?.addEventListener('click', openAdjustPicker);
+}
+
+// ---------- accounts and balances page ----------
+function accountTable(rows, kind) {
+  const pay = kind === 'customers' ? can('customers.balance') : can('purchases.manage');
+  if (!rows.length) return '';
+  return `<div class="table-wrap"><table class="tbl">
+    <thead><tr><th>${t('name')}</th><th>${t('phone')}</th><th>${t('balance')}</th>${pay ? '<th></th>' : ''}</tr></thead>
+    <tbody>${rows.map((r) => `<tr>
+      <td><b>${esc(r.name)}</b></td>
+      <td dir="ltr">${esc(r.phone || '-')}</td>
+      <td dir="ltr"><b class="${r.balance > 0 ? 'bal-due' : ''}">${esc(sar(r.balance || 0))}</b></td>
+      ${pay ? `<td><button type="button" class="btn sm" data-acc-pay="${kind}:${r.id}">${t('pay')}</button></td>` : ''}
+    </tr>`).join('')}</tbody>
+  </table></div>`;
+}
+function viewAccounts() {
+  const customers = (state.customers || []).filter((c) => (c.balance || 0) > 0).sort((a, b) => b.balance - a.balance);
+  const suppliers = (state.suppliers || []).filter((s) => (s.balance || 0) > 0).sort((a, b) => b.balance - a.balance);
+  const recv = customers.reduce((sum, c) => sum + (c.balance || 0), 0);
+  const pay = suppliers.reduce((sum, s) => sum + (s.balance || 0), 0);
+  return `${pageHead(t('accounts_balances'))}
+    <div class="card">
+      <p class="muted" style="font-size:12.5px;margin-top:0">${t('accounts_hint')}</p>
+      <div class="acc-grid">
+        <div class="acc-box"><small>${t('receivables')}</small><b dir="ltr">${esc(sar(recv))}</b><span>${customers.length} ${t('customers')}</span></div>
+        <div class="acc-box"><small>${t('payables')}</small><b dir="ltr">${esc(sar(pay))}</b><span>${suppliers.length} ${t('suppliers')}</span></div>
+      </div>
+    </div>
+    <div class="card"><h3>${t('receivables')} <small class="muted">(${t('customers')})</small></h3>${accountTable(customers, 'customers') || `<p class="muted">${t('no_receivables')}</p>`}</div>
+    <div class="card"><h3>${t('payables')} <small class="muted">(${t('suppliers')})</small></h3>${accountTable(suppliers, 'suppliers') || `<p class="muted">${t('no_payables')}</p>`}</div>`;
+}
+function wireAccounts() {
+  $app.querySelectorAll('[data-acc-pay]').forEach((b) => b.addEventListener('click', () => {
+    const [kind, id] = b.dataset.accPay.split(':');
+    const list = kind === 'customers' ? state.customers : state.suppliers;
+    const row = (list || []).find((r) => r.id === Number(id));
+    if (row) partyPayment(kind, row);
+  }));
+}
+
+// ---------- roles and permissions page ----------
+function viewRoles() {
+  const head = pageHead(t('roles_permissions'), `<button type="button" class="btn" id="roles-employees">${t('manage_employees')}</button>`);
+  if (!state.loaded.employees) return `${head}<div class="card muted">...</div>`;
+  const perms = state.perms || [];
+  const roles = Object.entries(state.roles || {}).map(([id, list]) => ({ id, permissions: Array.isArray(list) ? list : [] }));
+  const matrix = perms.map((p) => `<tr>
+      <td><b>${esc(permLabel(p))}</b><div class="muted" style="font-size:11.5px" dir="ltr">${esc(p)}</div></td>
+      ${roles.map((r) => `<td class="role-cell">${r.permissions.includes(p) ? `<span class="role-yes" aria-label="yes">✓</span>` : `<span class="muted" aria-label="no">-</span>`}</td>`).join('')}
+    </tr>`).join('');
+  const counts = (state.employees || []).reduce((map, e) => { map[e.role] = (map[e.role] || 0) + 1; return map; }, {});
+  return `${head}
+    <div class="card">
+      <p class="muted" style="font-size:12.5px;margin-top:0">${t('roles_hint')}</p>
+      <div class="role-cards">${roles.map((r) => `<div class="role-card"><b>${t(`role_${r.id}`)}</b><small class="muted">${counts[r.id] || 0} · ${r.permissions.length} ${state.lang === 'ar' ? 'صلاحية' : 'permissions'}</small></div>`).join('')}</div>
+      <div class="table-wrap"><table class="tbl role-matrix">
+        <thead><tr><th>${state.lang === 'ar' ? 'الصلاحية' : 'Permission'}</th>${roles.map((r) => `<th class="role-cell">${esc(t(`role_${r.id}`))}</th>`).join('')}</tr></thead>
+        <tbody>${matrix}</tbody>
+      </table></div>
+    </div>`;
+}
+async function wireRoles() {
+  if (!state.loaded.employees) {
+    try { await loadEmployees(); } catch (e) { toast(e.message, true); return; }
+    if (state.view === 'roles') render();
+    return;
+  }
+  document.getElementById('roles-employees')?.addEventListener('click', () => { state.view = 'employees'; render(); });
+}
+
+// ---------- ZATCA page ----------
+function zatcaSkeleton() {
+  return `<div class="err" id="zatca-err" hidden></div>
+    <div id="zatca-body"><p class="muted">...</p></div>`;
+}
+function viewZatca() {
+  return `${pageHead(t('nav_zatca'))}
+    <div class="card" id="zatca-card">
+      <p class="muted" style="font-size:12.5px;margin-top:0">${t('zatca_admin_hint')}</p>
+      ${zatcaSkeleton()}
+    </div>`;
+}
+async function wireZatcaPage() {
+  if (!state.features?.includes('zatca')) return;
+  if (!state.zatcaLoaded) {
+    state.zatcaLoaded = true;
+    try { await loadZatca(); } catch (e) { toast(e.message, true); }
+    if (state.view === 'zatca') render();
+    return;
+  }
+  renderZatcaCard();
+  wireZatca();
+}
+
 // wire the consolidated receipt designer on the settings screen
 const baseWireSettings = wireSettings;
 wireSettings = function () { baseWireSettings(); wireDesigner(); };
@@ -5040,6 +5652,51 @@ document.addEventListener('keydown', (event) => {
 window.addEventListener('beforeunload', (event) => {
   if (state.view === 'pos' && state.cart.length) { event.preventDefault(); event.returnValue = ''; }
 });
+let navTipEl = null;
+function hideNavTip() {
+  if (navTipEl) { navTipEl.remove(); navTipEl = null; }
+}
+function showNavTip(target) {
+  if (!state.navCollapsed || window.innerWidth <= 900) return;
+  const text = target.getAttribute('data-tip');
+  if (!text) return;
+  hideNavTip();
+  navTipEl = document.createElement('div');
+  navTipEl.className = 'nav-tip';
+  navTipEl.textContent = text;
+  document.body.appendChild(navTipEl);
+  const rect = target.getBoundingClientRect();
+  const tipRect = navTipEl.getBoundingClientRect();
+  const rtl = document.documentElement.dir === 'rtl';
+  const gap = 10;
+  const left = Math.max(8, Math.min(rtl ? rect.left - tipRect.width - gap : rect.right + gap, window.innerWidth - tipRect.width - 8));
+  const top = Math.max(8, Math.min(rect.top + rect.height / 2 - tipRect.height / 2, window.innerHeight - tipRect.height - 8));
+  navTipEl.style.left = `${Math.round(left)}px`;
+  navTipEl.style.top = `${Math.round(top)}px`;
+  navTipEl.classList.add('show');
+}
+document.addEventListener('pointerover', (event) => {
+  const target = event.target instanceof Element ? event.target.closest('.sidebar [data-tip]') : null;
+  if (target) showNavTip(target); else hideNavTip();
+});
+document.addEventListener('pointerleave', hideNavTip);
+document.addEventListener('focusin', (event) => {
+  const target = event.target instanceof Element ? event.target.closest('.sidebar [data-tip]') : null;
+  if (target) showNavTip(target);
+});
+document.addEventListener('focusout', hideNavTip);
+window.addEventListener('scroll', hideNavTip, true);
+window.addEventListener('online', () => paintSideConn());
+window.addEventListener('offline', () => paintSideConn());
+document.addEventListener('click', (event) => {
+  const menu = document.getElementById('profile-menu');
+  if (!menu || menu.hidden) return;
+  const target = event.target;
+  if (target instanceof Element && (target.closest('#profile-menu') || target.closest('#profile-btn'))) return;
+  menu.hidden = true;
+  document.getElementById('profile-btn')?.setAttribute('aria-expanded', 'false');
+});
+
 const oldRender = render;
 render = function () {
   oldRender();
@@ -5059,6 +5716,13 @@ render = function () {
   else if (state.view === 'cash') wireCash();
   else if (state.view === 'employees') wireEmployees();
   else if (state.view === 'branches') wireBranches();
+  else if (state.view === 'held') wireHeld();
+  else if (state.view === 'categories') wireCategories();
+  else if (state.view === 'stock') wireStock();
+  else if (state.view === 'transfers' || state.view === 'adjustments') wireMovesPage();
+  else if (state.view === 'accounts') wireAccounts();
+  else if (state.view === 'roles') wireRoles();
+  else if (state.view === 'zatca') wireZatcaPage();
   else if (state.view === 'settings') wireSettings();
 };
 let offline = null;
