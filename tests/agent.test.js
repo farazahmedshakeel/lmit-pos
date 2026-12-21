@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildReceiptBytes } from '../public/js/escpos.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const AGENT = path.join(ROOT, 'agent', 'sns-print-agent.mjs');
@@ -70,8 +71,8 @@ test('print agent: auth, origin guard, TCP print, probe and duplicate protection
   };
   const payload = {
     job_id: 'job-12345678-abcd',
-    printer: { host: '127.0.0.1', port: printerPort, paper_width: '80', encoding: 'utf8', copies: 1, autocut: true },
-    doc: { ...doc, openDrawer: true },
+    printer: { host: '127.0.0.1', port: printerPort },
+    bytes_base64: Buffer.from(buildReceiptBytes({ ...doc, openDrawer: true }, { encoding: 'utf8', paperWidth: '80', copies: 1, autocut: true })).toString('base64'),
   };
   const allowedOrigin = 'https://sns-pos.obiz.workers.dev';
 
@@ -141,8 +142,8 @@ test('print agent: unreachable printer returns an error and allows a later retry
   });
   const body = JSON.stringify({
     job_id: 'job-offline-0001',
-    printer: { host: '127.0.0.1', port: closedPort, paper_width: '58', encoding: 'utf8', copies: 1, autocut: true },
-    doc: { title: 'TEST', store: { name: 'SnS' }, items: [], totals: [{ label: 'TOTAL', value: '1.00' }] },
+    printer: { host: '127.0.0.1', port: closedPort },
+    bytes_base64: Buffer.from(buildReceiptBytes({ title: 'TEST', store: { name: 'SnS' }, items: [], totals: [{ label: 'TOTAL', value: '1.00' }] }, { encoding: 'utf8', paperWidth: '58', copies: 1, autocut: true })).toString('base64'),
   });
   const res = await fetch(`${base}/print`, {
     method: 'POST', headers: { 'content-type': 'application/json', 'X-Print-Token': token, Origin: 'https://sns-pos.obiz.workers.dev' }, body,

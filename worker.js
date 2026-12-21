@@ -680,16 +680,21 @@ export class Pos extends DurableObject {
       const value = body[key] !== undefined ? body[key] : (existing ? existing[key] : fallback);
       return value === true || value === 1 || value === '1' || value === 'true' ? 1 : 0;
     };
-    const transport = ['agent', 'epson_epos', 'star_webprnt', 'browser'].includes(body.transport) ? body.transport
-      : (existing?.transport && ['agent', 'epson_epos', 'star_webprnt', 'browser'].includes(existing.transport) ? existing.transport : 'agent');
+    const allowedTransports = ['agent', 'epson_epos', 'star_webprnt', 'browser', 'usb', 'bluetooth'];
+    const transport = allowedTransports.includes(body.transport) ? body.transport
+      : (existing?.transport && allowedTransports.includes(existing.transport) ? existing.transport : 'browser');
     const name = pickStr('name', 60, true);
     let host = '', port = 0;
-    if (transport !== 'browser') {
+    if (transport === 'usb' || transport === 'bluetooth') {
+      host = pickStr('host', 100, true);
+      if (!new RegExp(`^${transport === 'usb' ? 'usb' : 'bt'}:[A-Za-z0-9:._-]+$`).test(host))
+        throw { status: 400, code: 'invalid', message: 'Choose a printer on this device first.' };
+    } else if (transport !== 'browser') {
       host = (body.host !== undefined ? String(body.host) : String(existing?.host || '')).trim();
-      if (!host) throw { status: 400, code: 'invalid', message: 'Enter the printer IP address or hostname.' };
+      if (!host) throw { status: 400, code: 'invalid', message: 'Enter the printer network address.' };
       // Only a bare IP address or hostname is valid: no http://, no path, no spaces.
       if (/[:\/\\\s]/.test(host.replace(/^\[[0-9a-fA-F:]+\]$/, '')) || !/^[A-Za-z0-9.\-:[\]]+$/.test(host) || host.length > 100)
-        throw { status: 400, code: 'invalid', message: 'Enter a valid printer IP address or hostname without http or a path.' };
+        throw { status: 400, code: 'invalid', message: 'Enter a valid printer address without http or a path.' };
       port = this.vInt(body.port !== undefined ? body.port : (existing?.port || (transport === 'agent' ? 9100 : 80)), 'port', { min: 1, max: 65535 });
     }
     const branchId = Number(body.branch_id !== undefined ? body.branch_id : (existing?.branch_id || this.defaultBranch().id));

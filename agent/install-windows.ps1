@@ -1,58 +1,93 @@
-# SnS Print Agent installer for Windows.
-# Run in PowerShell:  powershell -ExecutionPolicy Bypass -File install-windows.ps1
-# Needs Node.js 18 or newer (https://nodejs.org). No admin rights required.
-# Installs to %LOCALAPPDATA%\SnSPrintAgent, creates a random token, and starts
-# the agent automatically at sign-in with a Scheduled Task.
-
+# SnS Pos - Printer Helper setup for Windows
+# No technical steps. Double-click this file (or right-click > Run with PowerShell).
 $ErrorActionPreference = 'Stop'
-$here = Split-Path -Parent $MyInvocation.MyCommand.Path
-$dest = Join-Path $env:LOCALAPPDATA 'SnSPrintAgent'
+$AppUrl = 'https://sns-pos.obiz.workers.dev'
+$AgentUrl = "$AppUrl/downloads/sns-print-agent.mjs"
+$NodeZip = 'https://nodejs.org/dist/v22.11.0/node-v22.11.0-win-x64.zip'
+$InstallDir = Join-Path $env:LOCALAPPDATA 'SnSPrintHelper'
+$StateDir = Join-Path $env:LOCALAPPDATA 'SnSPrintHelperData'
 
-$node = Get-Command node -ErrorAction SilentlyContinue
-if (-not $node) {
-  Write-Host 'Node.js was not found. Install Node.js 18 or newer from https://nodejs.org and run this script again.' -ForegroundColor Red
-  exit 1
+Write-Host ''
+Write-Host '  SnS Pos - Printer Helper' -ForegroundColor Cyan
+Write-Host '  This lets SnS Pos print to network receipt printers on this computer.'
+Write-Host '  It runs quietly in the background and starts with Windows.'
+Write-Host ''
+
+try {
+  New-Item -ItemType Directory -Force -Path $InstallDir, $StateDir | Out-Null
+
+  $nodeExe = Join-Path $InstallDir 'node.exe'
+  if (-not (Test-Path $nodeExe)) {
+    Write-Host '1/3  Getting the print engine...'
+    $zip = Join-Path $env:TEMP 'sns-node.zip'
+    Invoke-WebRequest -Uri $NodeZip -OutFile $zip -UseBasicParsing
+    $tmp = Join-Path $env:TEMP 'sns-node-extract'
+    if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
+    Expand-Archive -Path $zip -DestinationPath $tmp -Force
+    $found = Get-ChildItem $tmp -Recurse -Filter node.exe | Select-Object -First 1
+    if (-not $found) { throw 'The print engine could not be unpacked.' }
+    Copy-Item $found.FullName $nodeExe -Force
+    Remove-Item $zip, $tmp -Recurse -Force -ErrorAction SilentlyContinue
+  } else { Write-Host '1/3  Print engine is already installed.' }
+
+  Write-Host '2/3  Getting the SnS printer helper...'
+  $agentFile = Join-Path $InstallDir 'agent.mjs'
+  Invoke-WebRequest -Uri $AgentUrl -OutFile $agentFile -UseBasicParsing
+
+  $cfgFile = Join-Path $InstallDir 'config.json'
+  $token = ''
+  if (Test-Path $cfgFile) {
+    try { $token = (Get-Content $cfgFile -Raw | ConvertFrom-Json).token } catch { }
+  }
+  if (-not $token -or $token.Length -lt 16) {
+    $bytes = New-Object byte[] 32
+    [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+    $token = ([BitConverter]::ToString($bytes) -replace '-', '').ToLower()
+  }
+  $origins = @($AppUrl)
+  if ($env:SNS_POS_URL) { $origins += $env:SNS_POS_URL }
+  $cfg = @{
+    host = '127.0.0.1'; port = 17890; token = $token; allowedOrigins = $origins
+    stateFile = (Join-Path $StateDir 'printed-jobs.json'); printerTimeoutMs = 8000
+  } | ConvertTo-Json
+  Set-Content -Path $cfgFile -Value $cfg -Encoding UTF8
+
+  # A small launcher keeps the helper window hidden.
+  $vbs = @"
+Set sh = CreateObject("WScript.Shell")
+sh.CurrentDirectory = "$InstallDir"
+sh.Run """$nodeExe"" ""agent.mjs""", 0, False
+"@
+  Set-Content -Path (Join-Path $InstallDir 'run-hidden.vbs') -Value $vbs -Encoding ASCII
+
+  Write-Host '3/3  Starting the helper with Windows...'
+  $taskName = 'SnS Print Helper'
+  Get-Process node -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $nodeExe } | Stop-Process -Force -ErrorAction SilentlyContinue
+  $action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument "`"$(Join-Path $InstallDir 'run-hidden.vbs')`"" -WorkingDirectory $InstallDir
+  $trigger = New-ScheduledTaskTrigger -AtLogOn
+  $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Days 0) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+  Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings -Description 'SnS Pos background printing helper' -Force | Out-Null
+  Start-ScheduledTask -TaskName $taskName
+
+  $ok = $false
+  for ($i = 0; $i -lt 12; $i++) {
+    Start-Sleep -Milliseconds 500
+    try { $r = Invoke-WebRequest -Uri 'http://127.0.0.1:17890/health' -UseBasicParsing -TimeoutSec 2; if ($r.StatusCode -eq 200) { $ok = $true; break } } catch { }
+  }
+  Write-Host ''
+  if ($ok) {
+    Write-Host '  Ready. The printer helper is running.' -ForegroundColor Green
+    Write-Host '  Go back to SnS Pos. It will connect by itself.'
+  } else {
+    Write-Host '  Installed, but the helper did not start yet.' -ForegroundColor Yellow
+    Write-Host '  Restart the computer, or run this setup again.'
+  }
+  Start-Process $AppUrl
+} catch {
+  Write-Host ''
+  Write-Host '  Setup could not finish.' -ForegroundColor Red
+  Write-Host ("  Reason: " + $_.Exception.Message)
+  Write-Host '  Check the internet connection, then run this file again.'
 }
-
-$app = Join-Path $dest 'app'
-$agentDir = Join-Path $app 'agent'
-New-Item -ItemType Directory -Force -Path $agentDir | Out-Null
-New-Item -ItemType Directory -Force -Path (Join-Path $app 'public\js') | Out-Null
-Copy-Item (Join-Path $here 'sns-print-agent.mjs') (Join-Path $agentDir 'sns-print-agent.mjs') -Force
-Copy-Item (Join-Path $here '..\public\js\escpos.js') (Join-Path $app 'public\js\escpos.js') -Force
-
-$configPath = Join-Path $dest 'config.json'
-if (-not (Test-Path $configPath)) {
-  $bytes = New-Object byte[] 24
-  [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
-  $token = ([System.BitConverter]::ToString($bytes) -replace '-', '').ToLower()
-  $config = @{
-    host = '127.0.0.1'
-    port = 17890
-    token = $token
-    allowedOrigins = @('https://sns-pos.obiz.workers.dev', 'http://localhost:3000', 'http://127.0.0.1:3000')
-    printerTimeoutMs = 8000
-  } | ConvertTo-Json -Depth 4
-  Set-Content -Path $configPath -Value $config -Encoding UTF8
-}
-
-$cmdPath = Join-Path $dest 'run-agent.cmd'
-Set-Content -Path $cmdPath -Value "@echo off`r`n`"$($node.Source)`" `"$agentDir\sns-print-agent.mjs`" --config `"$configPath`"" -Encoding ASCII
-
-$taskName = 'SnS Print Agent'
-$action = New-ScheduledTaskAction -Execute $cmdPath -WorkingDirectory $dest
-$trigger = New-ScheduledTaskTrigger -AtLogOn
-$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -Hidden
-Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null
-Start-ScheduledTask -TaskName $taskName
-
-$token = (Get-Content $configPath -Raw | ConvertFrom-Json).token
 Write-Host ''
-Write-Host 'SnS Print Agent installed and started.' -ForegroundColor Green
-Write-Host "Install folder: $dest"
-Write-Host ''
-Write-Host 'Open SnS PoS > Settings > Devices > Printers > Print agent, and enter:' -ForegroundColor Yellow
-Write-Host '  Address: http://127.0.0.1:17890'
-Write-Host "  Token:   $token"
-Write-Host ''
-Write-Host 'Keep the token private. It stays on this PC and in the browser you pair.'
+Read-Host 'Press Enter to close'

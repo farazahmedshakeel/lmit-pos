@@ -19,9 +19,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { buildReceiptBytes } from '../public/js/escpos.js';
 
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const argConfig = process.argv.indexOf('--config');
 const CONFIG_PATH = argConfig > 0 ? path.resolve(process.argv[argConfig + 1]) : (process.env.SNS_AGENT_CONFIG ? path.resolve(process.env.SNS_AGENT_CONFIG) : path.join(HERE, 'config.json'));
@@ -171,7 +170,7 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {
       'access-control-allow-origin': origin,
-      'access-control-allow-headers': 'content-type, x-print-token',
+      'access-control-allow-headers': 'content-type, x-print-token, x-pair-request',
       'access-control-allow-methods': 'GET, POST, OPTIONS',
       vary: 'Origin',
     });
@@ -180,11 +179,17 @@ const server = http.createServer(async (req, res) => {
   }
   try {
     if (req.method === 'GET' && url.pathname === '/health') {
-      sendJson(res, 200, { ok: true, name: 'sns-print-agent', version: VERSION, uptime: Math.round(process.uptime()) }, cors);
+      // Only the SnS Pos origin (allowed above) may ask for the local pairing token.
+      const canPair = origin && originAllowed(origin) && req.headers['x-pair-request'] === '1';
+      sendJson(res, 200, { ok: true, name: 'sns-print-agent', version: VERSION, uptime: Math.round(process.uptime()), ...(canPair ? { pair_token: CONFIG.token } : {}) }, cors);
       return;
     }
     if (!tokenOk(req.headers['x-print-token'])) {
       sendJson(res, 401, { ok: false, error: 'Bad or missing agent token.' }, cors);
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/pair') {
+      sendJson(res, 200, { ok: true, paired: true }, cors);
       return;
     }
     if (req.method === 'POST' && url.pathname === '/probe') {
@@ -196,7 +201,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     if (req.method === 'POST' && url.pathname === '/print') {
-      const body = await readJson(req);
+      const body = await readJson(req, 2 * 1024 * 1024);
       const jobId = String(body.job_id || '');
       if (!/^[A-Za-z0-9-]{8,64}$/.test(jobId)) { sendJson(res, 400, { ok: false, error: 'Invalid job id.' }, cors); return; }
       const printer = body.printer || {};
@@ -214,15 +219,10 @@ const server = http.createServer(async (req, res) => {
       }
       let bytes;
       try {
-        bytes = buildReceiptBytes(body.doc || {}, {
-          encoding: ['cp1256', 'cp1252', 'utf8'].includes(printer.encoding) ? printer.encoding : 'cp1256',
-          paperWidth: String(printer.paper_width || '80') === '58' ? '58' : '80',
-          copies: Number(printer.copies) || 1,
-          autocut: printer.autocut !== false,
-          arabic: printer.arabic !== false,
-        });
+        bytes = Buffer.from(String(body.bytes_base64 || ''), 'base64');
+        if (!bytes.length) throw new Error('Empty print data.');
       } catch (e) {
-        sendJson(res, 400, { ok: false, error: `Cannot build receipt: ${e.message}` }, cors);
+        sendJson(res, 400, { ok: false, error: `Cannot prepare receipt: ${e.message}` }, cors);
         return;
       }
       jobs.set(jobId, { ts: Date.now(), status: 'unknown' });

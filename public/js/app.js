@@ -3658,7 +3658,7 @@ function viewSettings() {
     </section>` : ''}
 
     ${can('settings.manage') ? `<section class="settings-block" id="settings-printers">
-      ${sectionHead('05', state.lang === 'ar' ? 'الأجهزة · الطابعات' : 'Devices · Printers', state.lang === 'ar' ? 'طابعات شبكة ESC/POS ووكيل الطباعة و iPads' : 'Network ESC/POS printers, the print agent and iPad printing')}
+      ${sectionHead('05', state.lang === 'ar' ? 'الأجهزة · الطابعات' : 'Devices · Printers', state.lang === 'ar' ? 'أضف طابعة الفواتير بثلاث خطوات بسيطة' : 'Add your receipt printer in three simple steps')}
       <div id="settings-printers-body">${printersUI ? printersUI.sectionHtml() : ''}</div>
     </section>` : ''}
 

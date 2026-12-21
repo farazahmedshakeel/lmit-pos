@@ -66,7 +66,7 @@ export function initPrinting(ctx) {
     await loadPrinters().catch(() => {});
   }
   function defaultPrinter(branchId = state.branchId) {
-    const list = (state.printers || []).filter((p) => p.enabled && (p.transport === 'browser' || p.transport === 'agent' || p.transport === 'epson_epos' || p.transport === 'star_webprnt'));
+    const list = (state.printers || []).filter((p) => p.enabled && ['browser', 'agent', 'epson_epos', 'star_webprnt', 'usb', 'bluetooth'].includes(p.transport));
     const inBranch = list.filter((p) => !branchId || Number(p.branch_id) === Number(branchId));
     return inBranch.find((p) => p.is_default) || list.find((p) => p.is_default) || null;
   }
@@ -327,26 +327,168 @@ export function initPrinting(ctx) {
     return `http://${host}${port && port !== 80 ? `:${port}` : ''}`;
   }
 
+  function receiptBytes(doc, printer) {
+    return buildReceiptBytes(doc, {
+      encoding: ['cp1256', 'cp1252', 'utf8'].includes(printer.encoding) ? printer.encoding : 'cp1256',
+      paperWidth: String(printer.paper_width || '80') === '58' ? '58' : '80',
+      copies: Number(printer.copies) || 1,
+      autocut: printer.autocut !== 0 && printer.autocut !== false,
+      arabic: printer.arabic !== 0 && printer.arabic !== false,
+    });
+  }
+  function toBase64(bytes) {
+    let out = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) out += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    return btoa(out);
+  }
+  const BLE_SERVICES = [
+    '000018f0-0000-1000-8000-00805f9b34fb',
+    '49535343-fe7d-4ae5-8fa9-9fafd205e455',
+    'e7810a71-73ae-499d-8c15-faa9aef0c3f2',
+  ];
+  const usbParts = (host) => {
+    const m = /^usb:([0-9a-f]+):([0-9a-f]+)$/i.exec(String(host || ''));
+    return m ? { vendorId: parseInt(m[1], 16), productId: parseInt(m[2], 16) } : null;
+  };
+  async function findUsb(printer) {
+    if (!navigator.usb) throw new Error(L('هذا المتصفح لا يدعم طابعات USB. استخدم Chrome أو Edge على أندرويد أو كمبيوتر.', 'This browser cannot use USB printers. Use Chrome or Edge on Android or a computer.'));
+    const ids = usbParts(printer?.host);
+    const devices = await navigator.usb.getDevices();
+    const device = ids ? devices.find((d) => d.vendorId === ids.vendorId && d.productId === ids.productId) : devices[0];
+    if (!device) throw new Error(L('طابعة USB غير موصولة. وصّل الكابل وشغّل الطابعة ثم أعد المحاولة.', 'The USB printer is not connected. Plug it in, turn it on and try again.'));
+    return device;
+  }
+  async function pickUsb() {
+    if (!navigator.usb) throw new Error(L('هذا المتصفح لا يدعم طابعات USB. استخدم Chrome أو Edge.', 'This browser cannot use USB printers. Use Chrome or Edge.'));
+    const device = await navigator.usb.requestDevice({ filters: [] });
+    const hex = (n) => Number(n).toString(16).padStart(4, '0');
+    return { name: device.productName || device.manufacturerName || L('طابعة USB', 'USB printer'), host: `usb:${hex(device.vendorId)}:${hex(device.productId)}` };
+  }
+  async function usbPrint(printer, bytes) {
+    let device;
+    try {
+      device = await findUsb(printer);
+      await device.open();
+      if (!device.configuration) await device.selectConfiguration(1);
+      const iface = device.configuration.interfaces.find((i) => i.alternate.endpoints.some((e) => e.direction === 'out' && e.type === 'bulk'));
+      if (!iface) throw new Error(L('لم نجد منفذ طباعة في هذه الطابعة.', 'No printer output was found on this device.'));
+      await device.claimInterface(iface.interfaceNumber);
+      const ep = iface.alternate.endpoints.find((e) => e.direction === 'out' && e.type === 'bulk');
+      const size = Math.max(64, Math.min(4096, ep.packetSize || 64));
+      for (let i = 0; i < bytes.length; i += size) await device.transferOut(ep.endpointNumber, bytes.slice(i, i + size));
+      await device.releaseInterface(iface.interfaceNumber).catch(() => {});
+      await device.close().catch(() => {});
+      return { ok: true, confirmed: true, message: L('تمت الطباعة عبر USB', 'Printed through USB') };
+    } catch (e) {
+      try { if (device?.opened) await device.close(); } catch { /* already closed */ }
+      return { ok: false, error: e?.message || L('تعذرت الطباعة عبر USB.', 'Could not print through USB.') };
+    }
+  }
+  async function findBt(printer) {
+    if (!navigator.bluetooth) throw new Error(L('هذا المتصفح لا يدعم طابعات البلوتوث. استخدم Chrome على أندرويد أو كمبيوتر.', 'This browser cannot use Bluetooth printers. Use Chrome on Android or a computer.'));
+    const id = String(printer?.host || '').replace(/^bt:/, '');
+    const devices = navigator.bluetooth.getDevices ? await navigator.bluetooth.getDevices() : [];
+    const device = devices.find((d) => d.id === id);
+    if (!device) throw new Error(L('طابعة البلوتوث غير متصلة. قرّب الطابعة وشغّلها ثم أعد المحاولة.', 'The Bluetooth printer is not available. Keep it near, turn it on and try again.'));
+    return device;
+  }
+  async function pickBt() {
+    if (!navigator.bluetooth) throw new Error(L('هذا المتصفح لا يدعم طابعات البلوتوث. استخدم Chrome على أندرويد أو كمبيوتر.', 'This browser cannot use Bluetooth printers. Use Chrome on Android or a computer.'));
+    const device = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: BLE_SERVICES });
+    return { name: device.name || L('طابعة بلوتوث', 'Bluetooth printer'), host: `bt:${device.id}` };
+  }
+  async function btPrint(printer, bytes) {
+    let device;
+    try {
+      device = await findBt(printer);
+      const server = await device.gatt.connect();
+      let char = null;
+      for (const service of await server.getPrimaryServices()) {
+        for (const c of await service.getCharacteristics()) {
+          if (c.properties.writeWithoutResponse || c.properties.write) { char = c; break; }
+        }
+        if (char) break;
+      }
+      if (!char) throw new Error(L('هذه الطابعة لا تقبل بيانات الطباعة.', 'This printer does not accept print data.'));
+      const size = 100;
+      for (let i = 0; i < bytes.length; i += size) {
+        const part = bytes.slice(i, i + size);
+        if (char.properties.writeWithoutResponse && char.writeValueWithoutResponse) await char.writeValueWithoutResponse(part);
+        else await char.writeValue(part);
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      device.gatt.disconnect();
+      return { ok: true, confirmed: true, message: L('تمت الطباعة عبر البلوتوث', 'Printed through Bluetooth') };
+    } catch (e) {
+      try { device?.gatt?.disconnect(); } catch { /* already disconnected */ }
+      return { ok: false, error: e?.message || L('تعذرت الطباعة عبر البلوتوث.', 'Could not print through Bluetooth.') };
+    }
+  }
+  async function autoPairAgent() {
+    const cfg = getAgentConfig();
+    try {
+      const res = await fetchWithTimeout(`${cfg.url}/health`, { headers: { 'X-Pair-Request': '1', ...(cfg.token ? { 'X-Print-Token': cfg.token } : {}) } }, 2500);
+      if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+      const data = await res.json().catch(() => ({}));
+      if (data.pair_token && data.pair_token !== cfg.token) {
+        setAgentConfig({ url: cfg.url, token: data.pair_token });
+        await fetchWithTimeout(`${cfg.url}/pair`, { method: 'POST', headers: { 'content-type': 'application/json', 'X-Print-Token': data.pair_token }, body: '{}' }, 2500).catch(() => {});
+        return { ...data, ok: true, paired: true, url: cfg.url };
+      }
+      return { ...data, ok: true, url: cfg.url };
+    } catch (e) {
+      return { ok: false, error: e?.name === 'AbortError' ? 'timeout' : (e?.message || 'not reachable') };
+    }
+  }
+  async function deviceCheck(printer) {
+    if (printer.transport === 'usb') {
+      if (!navigator.usb) return { ok: false, error: 'USB printing needs Chrome or Edge.' };
+      try {
+        const device = await findUsb(printer);
+        await device.open();
+        if (!device.configuration) await device.selectConfiguration(1);
+        const iface = device.configuration.interfaces.find((i) => i.alternate.endpoints.some((e) => e.direction === 'out' && e.type === 'bulk'));
+        if (!iface) throw new Error('No printer output was found.');
+        await device.close().catch(() => {});
+        return { ok: true };
+      } catch (e) { return { ok: false, error: e?.message || 'USB printer not available' }; }
+    }
+    if (printer.transport === 'bluetooth') {
+      if (!navigator.bluetooth) return { ok: false, error: 'Bluetooth printing needs Chrome.' };
+      try {
+        const device = await findBt(printer);
+        const server = await device.gatt.connect();
+        await server.getPrimaryServices();
+        device.gatt.disconnect();
+        return { ok: true };
+      } catch (e) { return { ok: false, error: e?.message || 'Bluetooth printer not available' }; }
+    }
+    return { ok: true };
+  }
+
   // Send one job to one printer. Returns { ok, message, error, duplicate }.
   async function dispatch(printer, doc, jobId) {
     const transport = printer.transport || 'agent';
     const payloadDoc = { ...doc, openDrawer: !!printer.drawer && (doc.payment_method === 'cash' || doc.payment_method === 'split') };
+    if (transport === 'usb') return usbPrint(printer, receiptBytes(payloadDoc, printer));
+    if (transport === 'bluetooth') return btPrint(printer, receiptBytes(payloadDoc, printer));
     if (transport === 'agent') {
-      const cfg = getAgentConfig();
-      if (!cfg.token) return { ok: false, error: L('لم يتم إقران وكيل الطباعة بعد. افتح الإعدادات وأدخل رمز الوكيل.', 'The print agent is not paired yet. Open printer settings and enter the agent token.') };
+      let cfg = getAgentConfig();
+      if (!cfg.token) {
+        const paired = await autoPairAgent();
+        cfg = getAgentConfig();
+        if (!cfg.token) return { ok: false, error: paired.error || L('شغّل مساعد الطباعة ثم أعد المحاولة.', 'Start the print helper, then try again.') };
+      }
       try {
+        const bytes = receiptBytes(payloadDoc, printer);
         const res = await fetchWithTimeout(`${cfg.url}/print`, {
           method: 'POST',
           headers: { 'content-type': 'application/json', 'X-Print-Token': cfg.token },
           body: JSON.stringify({
             job_id: jobId,
-            printer: {
-              name: printer.name, host: printer.host, port: Number(printer.port) || 9100,
-              paper_width: printer.paper_width || '80', copies: printer.copies || 1,
-              autocut: printer.autocut !== 0 && printer.autocut !== false,
-              encoding: printer.encoding || 'cp1256', arabic: printer.arabic !== 0 && printer.arabic !== false,
-            },
-            doc: payloadDoc,
+            printer: { name: printer.name, host: printer.host, port: Number(printer.port) || 9100 },
+            bytes_base64: toBase64(bytes),
           }),
         }, 15000);
         const data = await res.json().catch(() => ({}));
@@ -354,7 +496,7 @@ export function initPrinting(ctx) {
         if (data.duplicate) return { ok: true, duplicate: true, message: L('هذه النسخة طُبعت بالفعل ولم تُعد طباعتها.', 'This job was already printed; it was not printed again.') };
         return { ok: true, confirmed: !!data.printed, message: L('تمت الطباعة', 'Printed') };
       } catch (e) {
-        return { ok: false, error: e?.name === 'AbortError' ? L('انتهت مهلة وكيل الطباعة', 'Print agent timed out') : L(`تعذر الوصول إلى وكيل الطباعة (${e?.message || e})`, `Could not reach the print agent (${e?.message || e})`) };
+        return { ok: false, error: e?.name === 'AbortError' ? L('انتهت مهلة مساعد الطباعة', 'Print helper timed out') : L(`تعذر الوصول إلى مساعد الطباعة (${e?.message || e})`, `Could not reach the print helper (${e?.message || e})`) };
       }
     }
     if (transport === 'epson_epos') {
@@ -460,7 +602,8 @@ export function initPrinting(ctx) {
 
   return {
     loadPrinters, loadJobs, savePrinter, deletePrinter, reportStatus, defaultPrinter,
-    agentHealth, agentProbe, buildSaleDoc, buildReportDoc, buildTestDoc, buildKitchenDoc,
+    agentHealth, agentProbe, autoPairAgent, deviceCheck, pickUsb, pickBt,
+    buildSaleDoc, buildReportDoc, buildTestDoc, buildKitchenDoc,
     dispatch, runJob, printSaleReceipt, printDocument, retryJob, testReceipt,
     eposXml, starXml, getAgentConfig, setAgentConfig,
   };
