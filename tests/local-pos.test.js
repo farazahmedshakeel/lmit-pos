@@ -147,3 +147,57 @@ test('Windows local POS completes setup, sale, stock, report, backup and restore
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test('No-login test edition opens the real POS without a sign-in screen and keeps working after sign out', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-pos-nologin-'));
+  let srv;
+  try {
+    srv = await startLocalServer({ dataDir, publicDir: path.join(root, 'public'), noLogin: true });
+    const base = `http://127.0.0.1:${srv.port}`;
+    async function call(method, url, body) {
+      const res = await fetch(base + url, {
+        method,
+        headers: { 'content-type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      let data = {};
+      try { data = await res.json(); } catch { /* empty */ }
+      return { status: res.status, data };
+    }
+
+    let r = await call('GET', '/api/state');
+    assert.equal(r.status, 200);
+    assert.equal(r.data.authed, true);
+    assert.equal(r.data.needsSetup, false);
+
+    r = await call('PUT', '/api/settings', {
+      seller: { name: 'Test Market', vat: '300000000000003' },
+      store: { vat_enabled: true },
+    });
+    assert.equal(r.status, 200);
+
+    r = await call('POST', '/api/products', { name_ar: 'ماء', name_en: 'Water', price: 200, stock: 10 });
+    assert.equal(r.status, 201);
+    const productId = r.data.product.id;
+
+    r = await call('POST', '/api/sales', {
+      items: [{ id: productId, qty: 1 }],
+      payments: [{ method: 'cash', amount: 200 }],
+      client_ref: 'nologin-sale-1',
+    });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.sale.total, 200);
+
+    // The sign-out button must not lock the test edition out.
+    await call('POST', '/api/logout');
+    r = await call('GET', '/api/state');
+    assert.equal(r.data.authed, true);
+
+    r = await call('GET', '/api/products');
+    assert.equal(r.status, 200);
+    assert.equal(r.data.products[0].stock, 9);
+  } finally {
+    if (srv) await srv.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});

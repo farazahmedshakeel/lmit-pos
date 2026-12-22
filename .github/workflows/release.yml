@@ -86,16 +86,30 @@ jobs:
             exit 1
           }
 
+      - name: Build no-login test installer (.exe)
+        working-directory: desktop
+        shell: pwsh
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          & npm.cmd run build:test *>&1 | Tee-Object -FilePath build-test.log
+          if ($LASTEXITCODE -ne 0) {
+            $tail = (Get-Content build-test.log -Tail 35 -ErrorAction SilentlyContinue) -join "`n"
+            $escaped = $tail.Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Host "::error title=TestBuildFailed::$escaped"
+            exit 1
+          }
+
       - name: Publish GitHub Release with .exe files only
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = '${{ steps.ver.outputs.tag }}'
-          $notes = "SnS PoS Windows desktop edition. The app contains its own local server and SQLite database, so all store operations work without internet access.`n`n- SnS-PoS-Setup-User.exe: offline supermarket POS with local SQLite database and automatic verified backups.`n- SnS-PoS-Setup-Admin.exe: offline local backup console to check store data and restore backups. No account and no internet needed."
+          $notes = "SnS PoS Windows desktop edition. The app contains its own local server and SQLite database, so all store operations work without internet access.`n`n- SnS-PoS-Setup-User.exe: offline supermarket POS with local SQLite database and automatic verified backups.`n- SnS-PoS-Setup-Admin.exe: offline local backup console to check store data and restore backups. No account and no internet needed.`n- SnS-PoS-Setup-Test.exe: same offline POS, but opens straight into the store without any sign-in screen. For testing only. It keeps its own separate data folder."
           $existing = gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag desktop/dist-user/SnS-PoS-Setup-User.exe desktop/dist-admin/SnS-PoS-Setup-Admin.exe --clobber
+            gh release upload $tag desktop/dist-user/SnS-PoS-Setup-User.exe desktop/dist-admin/SnS-PoS-Setup-Admin.exe desktop/dist-test/SnS-PoS-Setup-Test.exe --clobber
           } else {
-            gh release create $tag desktop/dist-user/SnS-PoS-Setup-User.exe desktop/dist-admin/SnS-PoS-Setup-Admin.exe --title "SnS PoS $tag" --notes $notes
+            gh release create $tag desktop/dist-user/SnS-PoS-Setup-User.exe desktop/dist-admin/SnS-PoS-Setup-Admin.exe desktop/dist-test/SnS-PoS-Setup-Test.exe --title "SnS PoS $tag" --notes $notes
           }

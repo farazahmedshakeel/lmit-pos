@@ -5,6 +5,7 @@ node_modules/
 windows/dist/
 desktop/dist-user/
 desktop/dist-admin/
+desktop/dist-test/
 
 desktop/lib/
 desktop/public/

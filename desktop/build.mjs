@@ -10,10 +10,10 @@ const { build, Platform, Arch } = require('electron-builder');
 const desktopDir = path.dirname(fileURLToPath(import.meta.url));
 process.chdir(desktopDir);
 
-const edition = process.argv[2] === 'admin' ? 'admin' : 'user';
-const isAdmin = edition === 'admin';
-const productName = isAdmin ? 'SnS PoS Admin' : 'SnS PoS';
-const artifactName = isAdmin ? 'SnS-PoS-Setup-Admin.${ext}' : 'SnS-PoS-Setup-User.${ext}';
+const arg = process.argv[2];
+const edition = arg === 'admin' || arg === 'test' ? arg : 'user';
+const productName = edition === 'admin' ? 'SnS PoS Admin' : edition === 'test' ? 'SnS PoS Test' : 'SnS PoS';
+const artifactName = edition === 'admin' ? 'SnS-PoS-Setup-Admin.${ext}' : edition === 'test' ? 'SnS-PoS-Setup-Test.${ext}' : 'SnS-PoS-Setup-User.${ext}';
 
 // Copy the existing POS interface and shared business libraries, and regenerate
 // the local Worker logic from the current worker.js.
