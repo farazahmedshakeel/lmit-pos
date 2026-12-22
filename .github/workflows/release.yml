@@ -51,16 +51,35 @@ jobs:
           "ver4=$four" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "tag=v$text" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
+      - name: Locate NSIS
+        id: nsis
+        shell: pwsh
+        run: |
+          $candidates = @(
+            "${env:ProgramFiles(x86)}\NSIS\makensis.exe",
+            "$env:ProgramFiles\NSIS\makensis.exe"
+          )
+          $found = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $found) { $found = (Get-Command makensis.exe -ErrorAction SilentlyContinue).Source }
+          if (-not $found) { $found = (Get-ChildItem 'C:\Program Files*' -Recurse -Filter makensis.exe -ErrorAction SilentlyContinue | Select-Object -First 1).FullName }
+          if (-not $found) { throw 'makensis.exe was not found' }
+          Write-Host "NSIS: $found"
+          "path=$found" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
       - name: Build user installer (.exe)
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path windows/dist | Out-Null
-          & "${env:ProgramFiles(x86)}\NSIS\makensis.exe" -DEDITION=user -DOUTFILE=../dist/SnS-PoS-Setup-User.exe -DAPPVER=${{ steps.ver.outputs.ver4 }} -DAPPVERSION=${{ steps.ver.outputs.version }} windows/installer/SnS-PoS.nsi
+          $out = Join-Path $env:GITHUB_WORKSPACE 'windows\dist\SnS-PoS-Setup-User.exe'
+          & '${{ steps.nsis.outputs.path }}' "-DEDITION=user" "-DOUTFILE=$out" "-DAPPVER=${{ steps.ver.outputs.ver4 }}" "-DAPPVERSION=${{ steps.ver.outputs.version }}" 'windows/installer/SnS-PoS.nsi'
+          if ($LASTEXITCODE -ne 0) { throw "makensis failed with exit code $LASTEXITCODE" }
 
       - name: Build admin installer (.exe)
         shell: pwsh
         run: |
-          & "${env:ProgramFiles(x86)}\NSIS\makensis.exe" -DEDITION=admin -DOUTFILE=../dist/SnS-PoS-Setup-Admin.exe -DAPPVER=${{ steps.ver.outputs.ver4 }} -DAPPVERSION=${{ steps.ver.outputs.version }} windows/installer/SnS-PoS.nsi
+          $out = Join-Path $env:GITHUB_WORKSPACE 'windows\dist\SnS-PoS-Setup-Admin.exe'
+          & '${{ steps.nsis.outputs.path }}' "-DEDITION=admin" "-DOUTFILE=$out" "-DAPPVER=${{ steps.ver.outputs.ver4 }}" "-DAPPVERSION=${{ steps.ver.outputs.version }}" 'windows/installer/SnS-PoS.nsi'
+          if ($LASTEXITCODE -ne 0) { throw "makensis failed with exit code $LASTEXITCODE" }
 
       - name: Publish GitHub Release with .exe files only
         shell: pwsh
