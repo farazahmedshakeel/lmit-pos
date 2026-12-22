@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:;">
+<title>SnS PoS Admin - Offline Test</title>
+<style>
+  :root { --forest:#0E2B2D; --forest2:#1F5E5B; --brass:#C9A227; --paper:#F7F7F3; --line:#E4E0D5; --muted:#5B6B6C; --ok:#2F855A; --bad:#B23A2C; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.5 "Segoe UI", system-ui, Arial, sans-serif; color:#122; background:var(--paper); }
+  header { background:var(--forest); color:#fff; padding:14px 22px; display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+  header .brand { font-weight:700; font-size:18px; }
+  header .brand span { color:var(--brass); }
+  header .tag { background:rgba(255,255,255,.14); padding:3px 10px; border-radius:999px; font-size:12px; }
+  header .spacer { flex:1; }
+  header button { background:transparent; color:#fff; border:1px solid rgba(255,255,255,.35); border-radius:8px; padding:7px 12px; cursor:pointer; font:inherit; }
+  .wrap { max-width:1180px; margin:0 auto; padding:22px 18px 60px; }
+  h1 { font-size:24px; margin:14px 0 4px; color:var(--forest); }
+  p.muted { color:var(--muted); margin:4px 0 14px; }
+  .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px; margin:14px 0; }
+  .stat { background:#fff; border:1px solid var(--line); border-radius:12px; padding:12px 14px; }
+  .stat b { display:block; font-size:22px; color:var(--forest); }
+  .stat span { color:var(--muted); font-size:12.5px; }
+  .grid { display:grid; grid-template-columns:minmax(0,1fr) 340px; gap:16px; align-items:start; }
+  @media (max-width:900px) { .grid { grid-template-columns:1fr; } }
+  .card { background:#fff; border:1px solid var(--line); border-radius:14px; padding:16px 18px; }
+  .card h2 { margin:0 0 10px; font-size:17px; color:var(--forest); }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { text-align:left; padding:8px 8px; border-bottom:1px solid #eee; vertical-align:top; }
+  th { color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.4px; }
+  .badge { display:inline-block; padding:2px 8px; border-radius:999px; font-size:11.5px; font-weight:700; background:#e2efe6; color:var(--ok); }
+  .badge.off { background:#f6d9d5; color:var(--bad); }
+  label.field { display:grid; gap:4px; margin-bottom:10px; font-size:13px; font-weight:600; }
+  input, select { font:inherit; font-weight:400; padding:8px 10px; border:1px solid var(--line); border-radius:8px; background:#fff; width:100%; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; }
+  .btn { font:inherit; font-weight:600; padding:8px 14px; border-radius:8px; border:0; background:var(--forest); color:#fff; cursor:pointer; }
+  .btn.line { background:#fff; color:var(--forest); border:1px solid var(--line); }
+  .btn.sm { padding:5px 9px; font-size:12px; }
+  .btn.danger { background:var(--bad); }
+  .actions { display:flex; gap:5px; flex-wrap:wrap; }
+  .note { font-size:12px; color:var(--muted); margin-top:8px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">SnS <span>POS</span> Admin</div>
+  <span class="tag">Offline Test Edition</span>
+  <div class="spacer"></div>
+  <button id="reset-data" type="button">Reset Test Data</button>
+</header>
+<div class="wrap">
+  <h1>Admin test console</h1>
+  <p class="muted">This copy works fully offline. It needs no account and no internet. Test data stays only on this computer.</p>
+  <div class="stats" id="stats"></div>
+  <div class="grid">
+    <div class="card">
+      <h2>Test stores</h2>
+      <div style="overflow:auto"><table>
+        <thead><tr><th>Store</th><th>Plan</th><th>Business type</th><th>Devices</th><th>Ends</th><th>Status</th><th>Actions</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table></div>
+      <div class="note">Use this console to test plans, suspensions, renewals and device limits before you connect a real store.</div>
+    </div>
+    <div class="card">
+      <h2>Add a test store</h2>
+      <form id="add-form">
+        <label class="field"><span>Store name</span><input name="name" required maxlength="80" placeholder="Test Supermarket"></label>
+        <label class="field"><span>Owner</span><input name="owner" maxlength="80" placeholder="Owner name"></label>
+        <label class="field"><span>Business type</span><select name="type" id="biz-type"></select></label>
+        <label class="field"><span>Plan</span><input name="plan" value="Standard" maxlength="40"></label>
+        <label class="field"><span>Devices allowed</span><input name="devices" type="number" min="1" max="20" value="1"></label>
+        <label class="field"><span>Current devices</span><input name="used" type="number" min="0" max="20" value="0"></label>
+        <label class="field"><span>Subscription ends</span><input name="ends" type="date"></label>
+        <label class="field"><span>Licence number</span><input name="licence" maxlength="30" placeholder="Auto if blank"></label>
+        <div class="row">
+          <button class="btn" type="submit">Create test store</button>
+        </div>
+      </form>
+      <div class="note" id="policy-note"></div>
+    </div>
+  </div>
+</div>
+<script>
+(function () {
+  'use strict';
+  var BIZ = [
+    { key: 'grocery', label: 'Grocery / Supermarket', edition: 'Windows offline POS (SQLite)' },
+    { key: 'cafe', label: 'Cafe / Restaurant / Small food', edition: 'Cloud POS (existing online edition)' },
+    { key: 'other', label: 'Other', edition: 'Choose deployment manually' }
+  ];
+  var KEY = 'sns_offline_admin_test_v1';
+  var state = { tenants: [] };
+
+  function sample() {
+    var d = function (days) { return new Date(Date.now() + days * 86400000).toISOString().slice(0, 10); };
+    return [
+      { id: 1, name: 'Al Noor Supermarket', owner: 'Test Owner', type: 'grocery', plan: 'Standard', devices: 2, used: 1, ends: d(30), active: true, licence: 'SNS-GROC-1001' },
+      { id: 2, name: 'Corner Cafe', owner: 'Test Owner', type: 'cafe', plan: 'Monthly', devices: 1, used: 1, ends: d(12), active: true, licence: 'SNS-CAFE-1002' },
+      { id: 3, name: 'Old Bakery', owner: 'Test Owner', type: 'other', plan: 'Trial', devices: 1, used: 0, ends: d(-3), active: true, licence: 'SNS-OTH-1003' }
+    ];
+  }
+  function load() {
+    try {
+      var raw = localStorage.getItem(KEY);
+      state.tenants = raw ? JSON.parse(raw) : sample();
+      if (!Array.isArray(state.tenants)) state.tenants = sample();
+    } catch (e) { state.tenants = sample(); }
+  }
+  function save() { try { localStorage.setItem(KEY, JSON.stringify(state.tenants)); } catch (e) {} }
+  function bizLabel(key) { var b = BIZ.find(function (x) { return x.key === key; }); return b ? b.label : key; }
+  function bizEdition(key) { var b = BIZ.find(function (x) { return x.key === key; }); return b ? b.edition : ''; }
+  function status(t) {
+    if (!t.active) return { text: 'Suspended', off: true };
+    if (t.ends && new Date(t.ends + 'T23:59:59').getTime() < Date.now()) return { text: 'Expired', off: true };
+    return { text: 'Active', off: false };
+  }
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]); }); }
+  function render() {
+    var live = state.tenants.filter(function (t) { return t.active && !status(t).off; }).length;
+    var expired = state.tenants.filter(function (t) { return !status(t).off && status(t).text === 'Expired'; }).length;
+    var suspended = state.tenants.filter(function (t) { return !t.active; }).length;
+    document.getElementById('stats').innerHTML =
+      '<div class="stat"><b>' + state.tenants.length + '</b><span>Test stores</span></div>' +
+      '<div class="stat"><b>' + live + '</b><span>Active</span></div>' +
+      '<div class="stat"><b>' + expired + '</b><span>Expired</span></div>' +
+      '<div class="stat"><b>' + suspended + '</b><span>Suspended</span></div>';
+    document.getElementById('rows').innerHTML = state.tenants.map(function (t) {
+      var st = status(t);
+      return '<tr>' +
+        '<td><b>' + esc(t.name) + '</b><div style="color:var(--muted);font-size:12px">' + esc(t.licence) + (t.owner ? ' · ' + esc(t.owner) : '') + '</div></td>' +
+        '<td>' + esc(t.plan) + '</td>' +
+        '<td>' + esc(bizLabel(t.type)) + '<div style="color:var(--muted);font-size:12px">' + esc(bizEdition(t.type)) + '</div></td>' +
+        '<td>' + Number(t.used || 0) + ' / ' + Number(t.devices || 1) + (Number(t.used || 0) >= Number(t.devices || 1) ? '<div style="color:var(--bad);font-size:12px">Device limit reached</div>' : '') + '</td>' +
+        '<td>' + esc(t.ends || '-') + '</td>' +
+        '<td><span class="badge' + (st.off ? ' off' : '') + '">' + st.text + '</span></td>' +
+        '<td><div class="actions">' +
+          '<button class="btn line sm" data-act="toggle" data-id="' + t.id + '">' + (t.active ? 'Suspend' : 'Activate') + '</button>' +
+          '<button class="btn line sm" data-act="renew" data-id="' + t.id + '">Renew 30 days</button>' +
+          '<button class="btn line sm" data-act="device" data-id="' + t.id + '">Add device</button>' +
+          '<button class="btn danger sm" data-act="remove" data-id="' + t.id + '">Remove</button>' +
+        '</div></td>' +
+      '</tr>';
+    }).join('') || '<tr><td colspan="7" style="color:var(--muted)">No test stores yet.</td></tr>';
+  }
+  function fill() {
+    var sel = document.getElementById('biz-type');
+    sel.innerHTML = BIZ.map(function (b) { return '<option value="' + b.key + '">' + esc(b.label) + '</option>'; }).join('');
+    var show = function () {
+      document.getElementById('policy-note').textContent = 'Deployment for this type: ' + bizEdition(sel.value);
+    };
+    sel.addEventListener('change', show);
+    show();
+    var f = document.getElementById('add-form').querySelector('[name="ends"]');
+    f.value = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+  }
+  document.getElementById('rows').addEventListener('click', function (ev) {
+    var b = ev.target.closest('[data-act]');
+    if (!b) return;
+    var t = state.tenants.find(function (x) { return String(x.id) === String(b.dataset.id); });
+    if (!t) return;
+    var act = b.dataset.act;
+    if (act === 'toggle') t.active = !t.active;
+    if (act === 'renew') t.ends = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+    if (act === 'device') t.used = Math.min(20, Number(t.used || 0) + 1);
+    if (act === 'remove') state.tenants = state.tenants.filter(function (x) { return x !== t; });
+    save();
+    render();
+  });
+  document.getElementById('add-form').addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    var fd = new FormData(ev.currentTarget);
+    var id = state.tenants.reduce(function (m, t) { return Math.max(m, Number(t.id) || 0); }, 0) + 1;
+    var type = String(fd.get('type') || 'grocery');
+    var licence = String(fd.get('licence') || '').trim().toUpperCase();
+    if (!licence) licence = 'SNS-TEST-' + String(1000 + id);
+    state.tenants.push({
+      id: id,
+      name: String(fd.get('name') || 'Test Store').trim(),
+      owner: String(fd.get('owner') || '').trim(),
+      type: type,
+      plan: String(fd.get('plan') || 'Standard').trim() || 'Standard',
+      devices: Math.max(1, Number(fd.get('devices') || 1)),
+      used: Math.max(0, Number(fd.get('used') || 0)),
+      ends: String(fd.get('ends') || ''),
+      active: true,
+      licence: licence
+    });
+    save();
+    ev.currentTarget.reset();
+    fill();
+    render();
+  });
+  document.getElementById('reset-data').addEventListener('click', function () {
+    state.tenants = sample();
+    save();
+    render();
+  });
+  load();
+  fill();
+  render();
+})();
+</script>
+</body>
+</html>

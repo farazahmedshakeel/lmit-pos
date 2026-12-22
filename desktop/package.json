@@ -1,0 +1,17 @@
+{
+  "name": "sns-pos-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "SnS PoS Windows desktop application",
+  "main": "main.js",
+  "author": "SnS PoS",
+  "scripts": {
+    "start": "electron .",
+    "build:user": "node build.mjs user",
+    "build:admin": "node build.mjs admin"
+  },
+  "devDependencies": {
+    "electron": "33.3.1",
+    "electron-builder": "25.1.8"
+  }
+}

@@ -3,3 +3,5 @@ node_modules/
 .dev.vars
 
 windows/dist/
+desktop/dist-user/
+desktop/dist-admin/
