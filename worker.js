@@ -432,7 +432,9 @@ export class Pos extends DurableObject {
     this.cacheHits = 0;
     this.cacheMisses = 0;
     ctx.blockConcurrencyWhile(() => {
-      if ((Number(this.getSetting('schema_version')) || 0) >= POS_SCHEMA_VERSION) return;
+      let version = 0;
+      try { version = Number(this.getSetting('schema_version')) || 0; } catch { /* brand-new database: settings does not exist yet */ }
+      if (version >= POS_SCHEMA_VERSION) return;
       this.sql.exec(SCHEMA);
       const cols = this.sql.exec('PRAGMA table_info(sales)').toArray().map((c) => c.name);
       for (const [col, type] of [
@@ -608,19 +610,37 @@ export class Pos extends DurableObject {
   _fingerprint(query) {
     return String(query || '').replace(/\s+/g, ' ').replace(/'[^']*'/g, '?').replace(/\b\d+\b/g, '?').slice(0, 180);
   }
-  cacheGet(key, ttl, build) {
+  cacheGet(key, ttl, build, persist = false) {
     const now = Date.now();
     const hit = this.mem && this.mem.get(key);
     if (hit && hit.exp > now) { this.cacheHits += 1; return hit.val; }
+    // Some cached answers scan the whole catalogue. A Durable Object can sleep
+    // after a few idle seconds, which drops this.mem, so for those keep a copy
+    // in the settings table too. One row read on wake instead of a full scan.
+    if (persist) {
+      const saved = this.getSetting(`pcache:${key}`);
+      if (saved && saved.exp > now) {
+        if (this.mem) {
+          if (this.mem.size > 200) this.mem.clear();
+          this.mem.set(key, { val: saved.val, exp: saved.exp });
+        }
+        this.cacheHits += 1;
+        return saved.val;
+      }
+    }
     this.cacheMisses += 1;
     const val = build();
     if (this.mem) {
       if (this.mem.size > 200) this.mem.clear();
       this.mem.set(key, { val, exp: now + ttl });
     }
+    if (persist) this.setSetting(`pcache:${key}`, { val, exp: now + ttl });
     return val;
   }
-  cacheClear() { if (this.mem) this.mem.clear(); }
+  cacheClear() {
+    if (this.mem) this.mem.clear();
+    try { this.sql.exec("DELETE FROM settings WHERE key LIKE 'pcache:%'"); } catch { /* keep going */ }
+  }
   cacheDrop(prefixes) {
     if (!this.mem) return;
     for (const key of [...this.mem.keys()]) if (prefixes.some((p) => key.startsWith(p))) this.mem.delete(key);
@@ -1134,7 +1154,25 @@ export class Pos extends DurableObject {
       let result;
       try {
       result = this.ctx.storage.transactionSync(() => {
-        let inserted = 0, updated = 0;
+        let inserted = 0, updated = 0, unchanged = 0;
+        // Load the match keys once per batch. A large catalogue import then
+        // costs one read per existing product, not one query per row, and an
+        // unchanged row writes nothing at all (safe to run again after a stop).
+        const nameKey = (value) => String(value || '').trim().toLowerCase();
+        const byBarcode = new Map();
+        const byName = new Map();
+        for (const row of this.all(`SELECT p.id,p.barcode,p.name_ar,p.name_en,p.sku,p.description,p.category,p.unit,p.price,p.cost,p.stock,
+            p.low_stock,p.expiry,p.stop_sale,p.note,p.discount,p.tax,p.active,p.sort,COALESCE(sl.qty,p.stock) AS branch_qty
+          FROM products p LEFT JOIN stock_levels sl ON sl.product_id=p.id AND sl.branch_id=?`, branch.id)) {
+          if (row.barcode) byBarcode.set(row.barcode, row);
+          else {
+            for (const key of [nameKey(row.name_ar), nameKey(row.name_en)]) if (key) byName.set(key, row);
+          }
+        }
+        const remember = (row) => {
+          if (row.barcode) byBarcode.set(row.barcode, row);
+          else for (const key of [nameKey(row.name_ar), nameKey(row.name_en)]) if (key) byName.set(key, row);
+        };
         for (const [index, raw] of body.products.entries()) {
           const row = index + 1;
           const nameAr = this.vStr(raw.name_ar ?? raw.nameAr ?? '', `row ${row} name_ar`, { max: 120 });
@@ -1160,26 +1198,53 @@ export class Pos extends DurableObject {
             active: raw.active === false || raw.active === 0 || ['0', 'false', 'no', 'archived'].includes(String(raw.active).toLowerCase()) ? 0 : 1,
             sort: this.vInt(raw.sort ?? 0, `row ${row} sort`, { min: -100000, max: 100000 }),
           };
-          const existing = barcode ? this.one('SELECT * FROM products WHERE barcode=?', barcode) : null;
+          const buyName = [nameKey(product.name_ar), nameKey(product.name_en)];
+          const existing = product.barcode ? byBarcode.get(product.barcode) : (byName.get(buyName[0]) || byName.get(buyName[1]) || null);
           if (existing) {
+            const description = product.description || existing.description || '';
+            const sku = product.sku || existing.sku || '';
+            const branchQty = Number(existing.branch_qty ?? existing.stock ?? 0);
+            const same = existing.name_ar === product.name_ar && existing.name_en === product.name_en
+              && (existing.category || '') === product.category && (existing.sku || '') === sku
+              && (existing.barcode || '') === product.barcode && (existing.unit || '') === product.unit
+              && existing.price === product.price && (existing.cost || 0) === product.cost
+              && (existing.low_stock ?? 5) === product.low_stock && (existing.expiry || '') === product.expiry
+              && (existing.stop_sale || 0) === product.stop_sale && (existing.note || '') === product.note
+              && (existing.description || '') === description && (existing.discount || 0) === product.discount
+              && (existing.tax ?? 15) === product.tax && (existing.active ?? 1) === product.active
+              && (existing.sort || 0) === product.sort && branchQty === product.stock;
+            if (same) { unchanged++; continue; }
+            const totalStock = Math.max(0, Number(existing.stock || 0) - branchQty + product.stock);
             this.sql.exec(`UPDATE products SET name_ar=?,name_en=?,category=?,sku=?,barcode=?,unit=?,price=?,cost=?,stock=?,low_stock=?,
               expiry=?,stop_sale=?,note=?,description=?,discount=?,tax=?,active=?,sort=? WHERE id=?`,
-              product.name_ar, product.name_en, product.category, product.sku || existing.sku || '', product.barcode, product.unit, product.price, product.cost, product.stock, product.low_stock,
-              product.expiry, product.stop_sale, product.note, product.description || existing.description || '', product.discount, product.tax, product.active, product.sort, existing.id);
-            this.setStock(existing.id, branch.id, product.stock, { kind: 'import', employee: importer.name });
+              product.name_ar, product.name_en, product.category, sku, product.barcode, product.unit, product.price, product.cost, totalStock, product.low_stock,
+              product.expiry, product.stop_sale, product.note, description, product.discount, product.tax, product.active, product.sort, existing.id);
+            if (branchQty !== product.stock) {
+              this.sql.exec(`INSERT INTO stock_levels(product_id,branch_id,qty) VALUES(?,?,?)
+                ON CONFLICT(product_id,branch_id) DO UPDATE SET qty=excluded.qty`, existing.id, branch.id, product.stock);
+              this.sql.exec('INSERT INTO stock_moves(ts,product_id,branch_id,qty,kind,ref,note,employee,balance) VALUES(?,?,?,?,?,?,?,?,?)',
+                Date.now(), existing.id, branch.id, product.stock - branchQty, 'import', '', '', importer.name, product.stock);
+            }
+            Object.assign(existing, product, { sku, description, stock: totalStock, branch_qty: product.stock });
             updated++;
           } else {
             const newId = this.run(`INSERT INTO products(name_ar,name_en,category,sku,barcode,unit,price,cost,stock,low_stock,expiry,stop_sale,note,description,discount,tax,active,sort)
               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
               product.name_ar, product.name_en, product.category, product.sku, product.barcode, product.unit, product.price, product.cost, product.stock, product.low_stock,
               product.expiry, product.stop_sale, product.note, product.description, product.discount, product.tax, product.active, product.sort);
-            this.setStock(newId, branch.id, product.stock, { kind: 'import', employee: importer.name });
+            if (product.stock) {
+              this.sql.exec('INSERT INTO stock_levels(product_id,branch_id,qty) VALUES(?,?,?)', newId, branch.id, product.stock);
+              this.sql.exec('INSERT INTO stock_moves(ts,product_id,branch_id,qty,kind,ref,note,employee,balance) VALUES(?,?,?,?,?,?,?,?,?)',
+                Date.now(), newId, branch.id, product.stock, 'import', '', '', importer.name, product.stock);
+            }
+            remember({ id: newId, ...product, branch_qty: product.stock });
             inserted++;
           }
         }
+        this.cacheDrop(['products:summary:', 'alerts:', 'dashboard:', 'legacyreport:', 'insights', 'posstats:']);
         this.rebuildLowStockIndex();
-        this.audit(importer, 'products.import', 'product', 0, { inserted, updated, branch: branch.id }, branch.id);
-        return { inserted, updated };
+        this.audit(importer, 'products.import', 'product', 0, { inserted, updated, unchanged, branch: branch.id }, branch.id);
+        return { inserted, updated, unchanged };
       });
       } finally { this._bulk = false; }
       return json({ ok: true, ...result });
@@ -1194,7 +1259,7 @@ export class Pos extends DurableObject {
         const suppliers = this.all('SELECT DISTINCT supplier_id FROM products WHERE active=1 AND supplier_id IS NOT NULL').map((r) => Number(r.supplier_id));
         const total = this.one('SELECT COUNT(*) AS n FROM products WHERE active=1').n;
         return { total, categories, units, suppliers };
-      });
+      }, true);
       return json({ ...meta, branch });
     }
     if (path === '/api/products/lookup' && method === 'GET') {

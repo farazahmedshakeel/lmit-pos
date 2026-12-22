@@ -70,6 +70,27 @@ test('skips rows without a name and supports Arabic CSV headers', () => {
   assert.equal(products[0].stock, 40);
 });
 
+test('repeated barcodes do not overwrite other products and exact duplicates are skipped', () => {
+  const text = `${FOODICS_HEADER.join('\t')}\n` +
+    'Fruit Cocktail 200 ml\t\t\t6281010000000\t\t0\t0\t6.95\t15\t1\t0\t0\t0\t1\t\t20000\t\t\t\t\t\n' +
+    'Mango & Grape\t\t\t6281010000000\t\t0\t0\t12\t15\t1\t0\t0\t0\t1\t\t20000\t\t\t\t\t\n' +
+    'Mango & Grape\t\t\t6281010000000\t\t0\t0\t12\t15\t1\t0\t0\t0\t1\t\t20000\t\t\t\t\t\n' +
+    'Eau De Parfum\t\t\t6287010000000\t\t0\t0\t60\t15\t1\t0\t0\t0\t1\t\t20000\t\t\t\t\t\n' +
+    'Cheese\t\t\t\t\t0\t0\t15\t15\t1\t0\t0\t0\t1\t\t20000\t\t\t\t\t\n' +
+    'Cheese\t\t\t\t\t0\t0\t15\t15\t1\t0\t0\t0\t1\t\t20000\t\t\t\t\t\n';
+  const { products, skipped, duplicates, clearedBarcodes } = parseProductRows(text);
+  assert.equal(skipped, 0);
+  assert.equal(duplicates, 2);
+  assert.equal(clearedBarcodes, 1);
+  assert.equal(products.length, 4);
+  assert.equal(products[0].barcode, '6281010000000');
+  assert.equal(products[1].name_ar, 'Mango & Grape');
+  assert.equal(products[1].barcode, '');
+  assert.equal(products[2].barcode, '6287010000000');
+  assert.equal(products[3].name_ar, 'Cheese');
+  assert.equal(products[3].barcode, '');
+});
+
 test('parses more than 8000 rows (catalog of 8500)', () => {
   const lines = [FOODICS_HEADER.join('\t')];
   for (let i = 0; i < 8500; i++) {

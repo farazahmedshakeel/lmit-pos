@@ -3160,13 +3160,18 @@ async function importProductsCsv(file) {
     const parsed = parseProductRows(await file.text(), { vatIncluded: state.settings.store?.vat_included !== false });
     if (!parsed.products.length) throw new Error(t('import_hint'));
     const CHUNK = 1500;
-    let inserted = 0, updated = 0;
+    let inserted = 0, updated = 0, unchanged = 0;
     for (let i = 0; i < parsed.products.length; i += CHUNK) {
       const res = await api('POST', '/api/products/import', { products: parsed.products.slice(i, i + CHUNK), branch_id: state.branchId });
-      inserted += res.inserted || 0; updated += res.updated || 0;
+      inserted += res.inserted || 0; updated += res.updated || 0; unchanged += res.unchanged || 0;
     }
-    const skipped = parsed.skipped ? `\n${state.lang === 'ar' ? 'صفوف بلا اسم تم تخطيها' : 'Rows without a name skipped'}: ${parsed.skipped}` : '';
-    alert(`${t('import_csv')} ✓  +${inserted}  ↻${updated}${skipped}`);
+    const notes = [];
+    if (parsed.skipped) notes.push(`${state.lang === 'ar' ? 'صفوف بلا اسم تم تخطيها' : 'Rows without a name skipped'}: ${parsed.skipped}`);
+    if (parsed.duplicates) notes.push(`${state.lang === 'ar' ? 'صفوف مكررة تم تخطيها' : 'Duplicate rows skipped'}: ${parsed.duplicates}`);
+    if (parsed.clearedBarcodes) notes.push(`${state.lang === 'ar' ? 'باركود متكرر أُزيل من صفوف لاحقة' : 'Repeated barcodes removed from later rows'}: ${parsed.clearedBarcodes}`);
+    if (unchanged) notes.push(`${state.lang === 'ar' ? 'صفوف بلا تغيير' : 'Rows already up to date'}: ${unchanged}`);
+    // White space between chunks keeps the progress alert readable on big files.
+    alert(`${t('import_csv')} ✓  +${inserted}  ↻${updated}${notes.length ? `\n${notes.join('\n')}` : ''}`);
     await afterProductChange();
     render();
   } catch (e) {

@@ -92,6 +92,14 @@ export function parseProductRows(text, { vatIncluded = true } = {}) {
 
   const products = [];
   let skipped = 0;
+  let duplicates = 0;
+  let clearedBarcodes = 0;
+  // Many exported catalogues repeat one placeholder barcode on different
+  // products. The import matches products by barcode, so a repeated barcode
+  // would overwrite the earlier product. Keep the first product's barcode,
+  // leave the later ones without a barcode, and drop exact duplicate rows.
+  const seenBarcodes = new Map();
+  const seenNames = new Map();
   for (const row of rows.slice(1)) {
     const value = (index) => (index >= 0 ? String(row[index] ?? '').trim() : '');
     const name = cut(value(i.name), 120);
@@ -115,12 +123,22 @@ export function parseProductRows(text, { vatIncluded = true } = {}) {
     const stock = isService ? 0 : clamp(Math.round(num(stockRaw)), 0, 1_000_000);
     const lowRaw = value(i.low);
     const low = lowRaw === '' ? 5 : clamp(Math.round(num(lowRaw)), 0, 1_000_000);
+    const rowKey = `${nameAr.trim().toLowerCase()}|${nameEn.trim().toLowerCase()}|${price}`;
+    let barcode = cut(value(i.barcode), 64);
+    const priorBarcode = seenNames.get(rowKey);
+    if (priorBarcode !== undefined && (priorBarcode === '' || !barcode || priorBarcode === barcode)) { duplicates++; continue; }
+    if (barcode) {
+      if (seenBarcodes.has(barcode)) { barcode = ''; clearedBarcodes++; }
+      else seenBarcodes.set(barcode, rowKey);
+    }
+    if (!barcode && priorBarcode !== undefined) { duplicates++; continue; }
+    seenNames.set(rowKey, barcode);
     products.push({
       name_ar: nameAr,
       name_en: nameLatin || nameAr,
       category: cut(value(i.category), 60),
       sku: cut(value(i.sku), 60),
-      barcode: cut(value(i.barcode), 64),
+      barcode,
       unit: isService ? (cut(value(i.unit), 30) || 'service') : cut(value(i.unit), 30),
       price: clamp(price, 0, 100_000_000),
       cost: clamp(cost, 0, 100_000_000),
@@ -135,5 +153,5 @@ export function parseProductRows(text, { vatIncluded = true } = {}) {
       active,
     });
   }
-  return { products, skipped, headers: rows[0] };
+  return { products, skipped, duplicates, clearedBarcodes, headers: rows[0] };
 }
