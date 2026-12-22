@@ -224,8 +224,9 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
         res.end(JSON.stringify({ ok: false, message: 'That file is not a valid SnS backup.' }));
         return true;
       }
+      let safety = null;
       try {
-        createBackup('before-restore');
+        safety = createBackup('before-restore');
         store.sqlite.close();
         fs.copyFileSync(source, dbFile);
         await reopenStore();
@@ -233,6 +234,14 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ ok: true, backups: listBackups() }));
       } catch {
+        // Put the prior data back so a failed restore never leaves the store broken.
+        if (safety) {
+          try {
+            try { store.sqlite.close(); } catch { /* already closed */ }
+            fs.copyFileSync(path.join(dirs.backups, safety.name), dbFile);
+            await reopenStore();
+          } catch { /* keep the original error */ }
+        }
         res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ ok: false, message: 'We could not restore that backup. Your current data was kept safe.' }));
       }
