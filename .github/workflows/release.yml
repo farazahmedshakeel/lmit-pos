@@ -2,6 +2,7 @@ name: Build Windows installers and publish GitHub Release
 
 on:
   push:
+    branches: ['**']
     tags: ['v*']
     paths:
       - 'windows/**'
