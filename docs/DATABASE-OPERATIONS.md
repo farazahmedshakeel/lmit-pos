@@ -54,11 +54,13 @@ are mirrored after the business write succeeds:
   membership changed (new, deleted or archived/restored product). Stock and price
   mirrors never rescan `catalog_products`.
 * If D1 fails, failed ids/removals go back to the front of the queue and are persisted
-  in the `settings` row `catalog_dirty` (`ids`, `removed`, `all`, `membership`, `at`,
-  capped at 2,000 ids per list). The next request into that Durable Object retries;
-  a fresh object after eviction loads `catalog_dirty` and retries too. A successful
-  drain clears the row only if it was persisted. The failure never fails the business
-  operation.
+  in the `settings` row `catalog_dirty` (`ids`, `removed`, `all`, `membership`, `at`).
+  When more than 2,000 ids or removals are pending, the row stores `all: true`
+  (full-mirror marker) instead of a truncated list, so a retry after eviction copies
+  the whole catalogue and marks missing products deleted; nothing is silently dropped.
+  The next request into that Durable Object retries; a fresh object after eviction
+  loads `catalog_dirty` and retries too. A successful drain clears the row only when
+  no newer work is pending. The failure never fails the business operation.
 * Device sync (`/api/catalog/sync`) updates `devices.last_seen_at` only when the
   device's cursor advanced or the stored value is older than 10 minutes, so quiet
   polling performs no D1 writes.
@@ -68,11 +70,13 @@ are mirrored after the business write succeeds:
 Operational notes:
 * Retry happens on the next request that reaches the same store; there is no alarm or
   timer. A store that stays idle keeps its dirty work until its next request.
-* The persisted `catalog_dirty` list is capped at 2,000 ids per list. A D1 outage that
-  changes more than 2,000 distinct products *and* is followed by DO eviction can lose
-  the extra ids from the persisted copy. `mirrorAllCatalog()` (triggered when
-  `catalog_state` is missing) is the full-rebuild path; a manual rebuild endpoint is a
-  recommended follow-up.
+* A D1 outage that changes more than 2,000 distinct products persists a full-mirror
+  marker (`all: true`) instead of a truncated id list, and the retry runs
+  `mirrorAllCatalog()`. A manual "rebuild cloud catalogue" button is still a
+  recommended follow-up, but the full-mirror recovery path is automatic.
+* An abrupt process kill *during* a D1 drain (before the failure handler runs) can lose
+  the ids that were in flight if they were not already persisted by an earlier failure.
+  Normal failures, timeouts and restarts are covered by the persisted retry row.
 
 ### Bulk import
 

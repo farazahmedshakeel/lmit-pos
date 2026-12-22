@@ -1400,7 +1400,11 @@ export class Pos extends DurableObject {
             .bind(slug, slug).run();
         }
       }
-      if (this._catalogDirtyPersisted) {
+      // Clear the persisted retry row only when no newer work arrived while
+      // this drain ran; otherwise the queued next drain keeps it until done.
+      const hasNewWork = this._pendingCatalogIds.size || this._pendingCatalogRemoved.size
+        || this._pendingCatalogAll || this._pendingCatalogMembership;
+      if (this._catalogDirtyPersisted && !hasNewWork) {
         this._catalogDirtyPersisted = false;
         try { this.sql.exec("DELETE FROM settings WHERE key='catalog_dirty'"); } catch { /* keep going */ }
       }
@@ -1412,13 +1416,22 @@ export class Pos extends DurableObject {
       if (membership) this._pendingCatalogMembership = true;
       this._catalogDirtyPersisted = true;
       try {
-        this.setSetting('catalog_dirty', {
-          ids: [...this._pendingCatalogIds].slice(0, 2000),
-          removed: [...this._pendingCatalogRemoved].slice(0, 2000),
-          all: !!this._pendingCatalogAll,
-          membership: !!this._pendingCatalogMembership,
-          at: Date.now(),
-        });
+        const pendingIds = [...this._pendingCatalogIds];
+        const pendingRemoved = [...this._pendingCatalogRemoved];
+        // Never truncate a persisted retry list. If it does not fit, persist a
+        // full-mirror marker instead; mirrorAllCatalog copies every product and
+        // marks missing ones deleted, so nothing can be silently dropped.
+        const overflow = pendingIds.length > 2000 || pendingRemoved.length > 2000;
+        if (overflow) this._pendingCatalogAll = true;
+        this.setSetting('catalog_dirty', overflow
+          ? { all: true, membership: true, at: Date.now() }
+          : {
+            ids: pendingIds,
+            removed: pendingRemoved,
+            all: !!this._pendingCatalogAll,
+            membership: !!this._pendingCatalogMembership,
+            at: Date.now(),
+          });
       } catch { /* keep retrying from memory */ }
       console.error('Catalog mirror failed', error?.message || error);
     }

@@ -284,11 +284,12 @@ Notes:
    of the unique one. Idempotency still works for sequential retries, but two truly
    concurrent requests with the same new reference could both insert on such a store
    until duplicate history is cleaned. Boot/data integrity is preserved (tested).
-3. **`catalog_dirty` persistence cap (2,000 ids/list).** A long D1 outage with more than
-   2,000 distinct changed products followed by DO eviction can lose the extra ids from
-   the persisted queue (in-memory queue is not capped). There is no scheduled retry
-   alarm: retry happens on the next request to the store. Recommended follow-up: manual
-   full-mirror endpoint/owner button.
+3. **`catalog_dirty` persistence overflow (fixed).** More than 2,000 pending ids or
+   removals now persists `all: true` (full-mirror fallback) instead of a truncated list,
+   so a restart cannot drop updates (covered by T10c). An abrupt kill during a drain
+   before the failure handler runs can still lose in-flight ids that were not already
+   persisted. There is no scheduled retry alarm: retry happens on the next request to
+   the store. Recommended follow-up: manual full-mirror endpoint/owner button.
 4. **Per-operation diagnostics split under overlapping requests.** Counters live in
    memory and reset on DO eviction/restart. Total counts are exact; with two requests
    interleaving during an `await`, their per-operation attribution can mix. Daily

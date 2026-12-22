@@ -86,6 +86,56 @@ test('T10b: pending mirror changes survive a Durable Object restart (eviction)',
   assert.equal(state2.db.prepare("SELECT COUNT(*) AS n FROM settings WHERE key='catalog_dirty'").get().n, 0);
 });
 
+test('T10c: more than 2,000 pending catalogue ids survive a restart through the full-mirror fallback', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pos-mirror-overflow-'));
+  const d1File = join(dir, 'd1.sqlite');
+  const init = new DatabaseSync(d1File);
+  init.exec(migrationSql());
+  init.close();
+  const posFiles = new Map();
+  const openPosDb = (id) => { const file = join(dir, `pos-${id}.sqlite`); posFiles.set(id, file); return new DatabaseSync(file); };
+  const arena = createWorld({ d1Db: new DatabaseSync(d1File), openPosDb });
+  const { createStore, storeClient } = await import('./helpers/harness.mjs');
+  const st = await createStore(arena);
+  const cl = storeClient(arena, st);
+  await cl.put('/api/settings', { seller: { name: 'Test Market', vat: '300000000000003' } });
+  await arena.settle();
+
+  // D1 is down while 2,001 distinct products are imported (1,340 + 661).
+  arena.d1.failAlways('INSERT INTO catalog_products');
+  const rows = (start, count) => Array.from({ length: count }, (_, i) => ({
+    name_ar: `منتج ${start + i}`, name_en: `Bulk ${start + i}`, barcode: `OVF-${start + i}`,
+    price: 100, stock: 1, low_stock: 0,
+  }));
+  const first = await cl.post('/api/products/import', { products: rows(1, 1340) });
+  assert.equal(first.status, 200, JSON.stringify(first.data));
+  const second = await cl.post('/api/products/import', { products: rows(1341, 661) });
+  assert.equal(second.status, 200, JSON.stringify(second.data));
+  await arena.settle();
+
+  const dirtyRow = arena.posEntries()[0].db.prepare("SELECT value FROM settings WHERE key='catalog_dirty'").get();
+  assert.ok(dirtyRow, 'failed mirror persisted a retry row');
+  const saved = JSON.parse(dirtyRow.value);
+  assert.equal(saved.all, true, 'overflow switches the persisted retry to a full mirror instead of truncating');
+  assert.equal(saved.ids, undefined);
+  assert.equal(st.slug.length > 0, true);
+
+  // Simulate eviction: a brand-new Durable Object opens the same SQLite file while D1 is healthy again.
+  const id = st.posEntry.id;
+  const file = posFiles.get(id);
+  const state2 = new TestDOState(new DatabaseSync(file));
+  const d1b = createD1(new DatabaseSync(d1File));
+  const pos2 = new Pos(state2, { CATALOG: d1b });
+  const res = await pos2.fetch(new Request('http://localhost/api/state', { headers: { 'x-tenant-slug': st.slug } }));
+  assert.equal(res.status, 200);
+  await state2.settle();
+  // The full-mirror fallback copied all 2,001 products, and the retry row is gone.
+  const count = d1b.db.prepare('SELECT COUNT(*) AS n FROM catalog_products WHERE tenant_slug=? AND deleted=0').get(st.slug).n;
+  assert.equal(count, 2001, 'every pending product reached D1 after the restart');
+  assert.equal(d1b.db.prepare('SELECT product_count FROM catalog_state WHERE tenant_slug=?').get(st.slug).product_count, 2001);
+  assert.equal(state2.db.prepare("SELECT COUNT(*) AS n FROM settings WHERE key='catalog_dirty'").get().n, 0);
+});
+
 test('device catalogue sync: no write when nothing changed, pagination, deletions, membership count', async () => {
   const { world, store, client } = await bootStore();
   const created = [];
