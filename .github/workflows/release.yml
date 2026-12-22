@@ -6,6 +6,10 @@ on:
     tags: ['v*']
     paths:
       - 'desktop/**'
+      - 'tests/local-pos.test.js'
+      - 'worker.js'
+      - 'public/**'
+      - 'lib/**'
       - '.github/workflows/release.yml'
   workflow_dispatch:
     inputs:
@@ -27,6 +31,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+
+      - name: Run local POS and application tests
+        run: node --test tests/*.test.js
 
       - name: Resolve version
         id: ver
@@ -69,7 +76,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = '${{ steps.ver.outputs.tag }}'
-          $notes = "SnS PoS desktop installers. SnS-PoS-Setup-User.exe is the desktop POS app for supermarkets. SnS-PoS-Setup-Admin.exe is the fully offline admin testing console. It needs no account and no internet."
+          $notes = "SnS PoS Windows desktop edition. The app contains its own local server and SQLite database, so all store operations work without internet access.`n`n- SnS-PoS-Setup-User.exe: offline supermarket POS with local SQLite database and automatic verified backups.`n- SnS-PoS-Setup-Admin.exe: offline local backup console to check store data and restore backups. No account and no internet needed."
           $existing = gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag desktop/dist-user/SnS-PoS-Setup-User.exe desktop/dist-admin/SnS-PoS-Setup-Admin.exe --clobber
