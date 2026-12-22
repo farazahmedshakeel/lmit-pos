@@ -34,6 +34,55 @@ counters on a 3,000-product store:
 written. Barcode lookup was measured separately on the baseline and after; an
 `INDEXED BY` guard was added so the planner cannot choose the `(active, expiry)` scan.)
 
+### Schema v4 follow-up: lean bulk import (current HEAD)
+
+After the first deployment, schema v4 reduced import cost further without any paid
+service. Local `wrangler dev` measurements, fresh store, same 1,500-row browser chunks
+(raw JSON: `docs/measurements/measure-v4-3000.json`, `measure-v4-10000.json`):
+
+| Operation | rowsRead before v4 | rowsRead v4 | rowsWritten before v4 | rowsWritten v4 | v4 vs baseline writes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Large import (3,000 rows, 2 chunks) | 34,000 | 31,493 | 42,414 | **10,214** | **-83.8%** (from 63,206) |
+| Large import (10,000 rows, 7 chunks) | ~113,000 (est.) | **263,820** | ~141,000 (est.) | **34,050** | **-75.9%** (est.) |
+| 3-line sale | 56 | 41 | 39 | 33 | -23.3% (from 43) |
+| Refund (1 line, cash) | 49 | 38 | 20 | 18 | -14.3% (from 21) |
+| Stock adjustment (-1) | 16 | 11 | 9 | 7 | -22.2% |
+| Stock transfer | 40 | 32 | 19 | 12 | -29.4% (from 17) |
+| Void (3 lines) | 56 | 43 | 26 | 20 | -23.1% |
+| Product update (price) | 23 | 21 | 10 | 6 | -64.7% (from 17) |
+| Product create | 29 | 22 | 19 | 11 | -56.0% (from 25) |
+| Server product list (80 rows fallback) | 8 | 11 | 0 | 0 | 0% |
+
+The 10,000-row import took 7 requests, 2.85 s locally, and used **34.1% of the free
+daily DO write cap** and 5.3% of the free daily read cap. Three thousand rows use
+10.2% of the daily write cap. A 10,000-row import leaves about 65,000 writes
+(~1,900 three-line sales at 33 writes each) on a fresh free day.
+
+What changed in schema v4:
+* `products` no longer has `AUTOINCREMENT` (it wrote an extra SQLite sequence row per
+  imported product); `stock_moves` also drops `AUTOINCREMENT`.
+* `stock_levels` and `low_stock_index` are `WITHOUT ROWID` (one B-tree row per level /
+  low-stock row instead of table + primary-key index).
+* Product browse/sort indexes (`active, category`, `active, name_en`, `active,
+  name_ar`, `active, expiry`) and `idx_stock_moves_branch_ts`,
+  `idx_low_stock_branch_stock` are dropped; product lookup keeps only partial barcode
+  and SKU indexes. The browser uses its local IndexedDB catalogue for browse/sort.
+* New products imported in bulk seed `stock_levels` directly with no per-product
+  opening `stock_moves` row; the batch is recorded in `audit_log`, and every later
+  stock change on those products still writes a move.
+* Import refreshes `low_stock_index` only for touched product ids (90-id chunks) rather
+  than deleting and re-inserting the whole low-stock table every chunk.
+* FTS is rebuilt only when a name, barcode or SKU changes; triggers are always restored.
+
+One-time migration cost: on a simulated v3 store with 4,833 imported products, the
+first post-deploy request (login) wrote **27,256 rows** once (plus 73,829 reads) to
+rebuild `products`, `stock_moves`, `stock_levels` and `low_stock_index`. A free-plan
+first day with that migration plus a 10,000-row import is ~61,300 writes (61% of the
+daily cap), still leaving ~38,700 writes (~1,170 three-line sales). Fresh stores have
+no migration copy. `products` id reuse only affects an unused highest id after a hard
+delete; archived products keep their ids and all sale/stock history references stay
+valid.
+
 The production account was already over the free Durable Objects write limit for
 2026-12-22 when checked at 06:12 UTC: **151,486 rows written = 151.5% of the 100,000
 daily limit** (rows read 537,450 = 10.7%; D1 rows read 69,915 = 1.4%, D1 rows written
@@ -48,8 +97,8 @@ Key deliverables:
 * Docs: `docs/DATABASE-OPERATIONS.md`, this report, and raw evidence in
   `docs/measurements/` (`measure-before.json`, `measure-after.json`,
   `explain-indexes.txt`).
-* Tests: `tests/helpers/` harness and 6 new test files; full suite **67/67 passing**
-  (40 existing tests + 27 new tests/assertions groups covering T1–T17 and more).
+* Tests: `tests/helpers/` harness and 6 new test files; full suite **68/68 passing**
+  (40 existing tests + 28 new tests/assertions groups covering T1–T17, T10c and more).
 
 ---
 
@@ -85,10 +134,12 @@ Key deliverables:
 ### 2.3 Low-stock index, FTS and import (T12, T13)
 * Import request cap is 2,000 rows (`Send between 1 and 2000 products per request.`);
   the browser chunks by 1,500 rows.
-* Within an import chunk transaction: FTS triggers are dropped, rows and their stock
-  levels/moves are written, the low-stock index is rebuilt once, FTS is rebuilt and
-  triggers recreated once. An unchanged import performs no product/stock/FTS writes,
-  only its chunk audit row, and still restores the triggers.
+* Within an import chunk transaction: FTS triggers are dropped, new rows and their
+  opening stock levels are written (no per-product opening move), only touched ids are
+  refreshed in the low-stock index, and FTS is rebuilt only when a name/barcode/SKU
+  changed; triggers are always recreated. An unchanged import performs no
+  product/stock/FTS writes, only its chunk audit row, and still restores the triggers.
+  (Schema v4 supersedes this further; see the v4 follow-up table in §1.)
 * New guarded `products_fts_au` trigger: an `UPDATE` that sets name/barcode columns to
   their existing values (price/stock edit) does not rewrite the FTS entry.
 * Product POST only refreshes low-stock index when opening stock is zero; PUT only
@@ -109,9 +160,10 @@ Key deliverables:
   delete, archive/restore) — no more `COUNT(*) FROM catalog_products` on every stock or
   price change.
 * On failure, failed ids are re-queued, persisted to `settings.catalog_dirty`
-  (`ids`, `removed`, `all`, `membership`, `at`, capped at 2,000 per list), and retried on
-  the next request or after DO eviction/restart. The row is cleared only after a
-  successful drain. The business write still succeeds.
+  (`ids`, `removed`, `all`, `membership`, `at`; over 2,000 ids stores `all: true` for a
+  full-mirror retry instead of truncating), and retried on the next request or after DO
+  eviction/restart. The row is cleared only when no newer work is pending. The business
+  write still succeeds.
 * Device sync (`catalogRead`) selects only needed device columns and updates
   `devices.last_seen_at` only when the cursor advanced or the stored value is older than
   10 minutes — quiet register polling causes zero D1 writes.
@@ -197,7 +249,7 @@ Key deliverables:
 ## 3. Test results
 
 Command: `npm test` (`node --import ./tests/helpers/register.mjs --test tests/*.test.js`)
-Result: **tests 67, pass 67, fail 0** (~12 s).
+Result: **tests 68, pass 68, fail 0** (~10 s).
 
 Harness (`tests/helpers/`): Node v24 `node:sqlite` + module loader mapping
 `cloudflare:workers` to a shim; runs real `worker.js` fetch routes on a fake Durable
@@ -294,19 +346,27 @@ Notes:
    memory and reset on DO eviction/restart. Total counts are exact; with two requests
    interleaving during an `await`, their per-operation attribution can mix. Daily
    totals must come from the quota monitor (Cloudflare analytics).
-5. **Server-side fallback sorting.** Dropped indexes mean server `productList` with
-   `sort=category|price|supplier|unit` scans active products + temp B-tree. POS loads
-   from IndexedDB when ready; admin/report pages on very large catalogues could be
-   slower. Re-add a targeted index only if measured hot.
+5. **Server-side fallback list scans.** Dropped indexes mean server `productList`
+   (any sort/category/filter) scans active products + temp B-tree, and the branch/date
+   stock movement report scans `stock_moves`. POS loads from IndexedDB when ready;
+   admin/report pages on very large catalogues could read more rows and be slower.
+   Measured: 10,000 products import and local catalogue sync work fine; a 10,000-row
+   server list reads ~10,000 rows once. Re-add a targeted index only if measured hot;
+   this is the trade that cut a 10,000-product import from ~141k writes to 34k.
 6. **Device registration** stays open to any signed-in user (cashiers need it to sync
    the local catalogue); listing, rename and revoke require `settings.manage`. A
    malicious/buggy cashier client could register many device tokens. Recommend rate
    limiting or an allow-list in a follow-up.
 7. **Hard-delete fallback scan.** Product hard delete checks `stock_moves` first and
    falls back to a `sale_items` scan only for legacy/restored data with no stock moves.
-8. **D1 full mirror trigger** exists only when `catalog_state` is missing; no explicit
+8. **Bulk-import opening history.** New products from a CSV/TSV import have no
+   per-product opening `stock_moves` row (their opening level is in `stock_levels`,
+   the batch is in `audit_log`). Every change after import still writes a move. If a
+   per-product opening ledger row is required for compliance, it costs one move + index
+   per stocked imported product (~2 writes each).
+9. **D1 full mirror trigger** exists only when `catalog_state` is missing; no explicit
    rebuild route was added (out of scope).
-9. **Backup coverage**: the nightly D1 cron backs up the catalogue only, not sales,
+10. **Backup coverage**: the nightly D1 cron backs up the catalogue only, not sales,
    customers, debt or settings. The full JSON backup is manual. This is now documented
    and explained in the UI, but automated full-store backups remain a gap (would need
    export to R2 or another paid/large destination, which was out of scope).

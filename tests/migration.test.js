@@ -1,4 +1,4 @@
-// Section K integration tests: schema v3 migration on an existing v2 database
+// Section K integration tests: schema v4 migration on an existing v2 database
 // and on a fresh database, plus cold-start gating and legacy duplicate safety.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -90,12 +90,12 @@ function buildLegacy({ duplicateRefs = false } = {}) {
 
 const indexNames = (db) => db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'idx_%'").all().map((r) => r.name);
 
-test('T15: v2 database with data migrates to v3 without losing records', () => {
+test('T15: v2 database with data migrates to v4 without losing records', () => {
   const db = buildLegacy();
   const state = new TestDOState(db);
   const pos = new Pos(state, {});
   const version = JSON.parse(db.prepare("SELECT value FROM settings WHERE key='schema_version'").get().value);
-  assert.equal(version, 3);
+  assert.equal(version, 4);
   // Records preserved.
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM products').get().n, 2);
   assert.equal(db.prepare('SELECT stock FROM products WHERE id=1').get().stock, 10);
@@ -104,17 +104,25 @@ test('T15: v2 database with data migrates to v3 without losing records', () => {
   assert.equal(JSON.parse(db.prepare("SELECT value FROM settings WHERE key='seller'").get().value).name, 'Legacy Market');
   assert.equal(db.prepare('SELECT qty FROM stock_levels WHERE product_id=1 AND branch_id=1').get().qty, 10);
   assert.equal(db.prepare('SELECT balance FROM stock_moves WHERE product_id=1').get().balance, 10);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM stock_moves').get().n, 2, 'all existing stock moves kept');
   assert.equal(db.prepare("SELECT stock FROM low_stock_index WHERE branch_id=1 AND product_id=2").get().stock, 2);
 
+  // Schema v4: lean tables and server-lookup indexes only.
+  const tableSql = (name) => db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name=?").get(name).sql;
+  assert.doesNotMatch(tableSql('products'), /AUTOINCREMENT/i);
+  assert.match(tableSql('stock_levels'), /WITHOUT ROWID/i);
+  assert.match(tableSql('low_stock_index'), /WITHOUT ROWID/i);
+  assert.doesNotMatch(tableSql('stock_moves'), /AUTOINCREMENT/i);
   // Index review applied.
   const names = indexNames(db);
   for (const dropped of ['idx_products_active_cat_name_en', 'idx_products_active_cat_name_ar', 'idx_products_active_price',
     'idx_products_active_supplier', 'idx_products_active_unit', 'idx_stock_levels_branch', 'idx_sale_items_product',
-    'idx_return_items_product', 'idx_purchase_items_product', 'idx_customers_customer', 'idx_suppliers_supplier']) {
+    'idx_return_items_product', 'idx_purchase_items_product', 'idx_customers_customer', 'idx_suppliers_supplier',
+    'idx_products_active_cat', 'idx_products_active_name_en', 'idx_products_active_name_ar', 'idx_products_active_expiry',
+    'idx_stock_moves_branch_ts', 'idx_low_stock_branch_stock']) {
     assert.ok(!names.includes(dropped), `${dropped} removed by migration`);
   }
-  for (const kept of ['idx_products_barcode', 'idx_products_sku', 'idx_products_active_cat', 'idx_products_active_name_en',
-    'idx_products_active_name_ar', 'idx_products_active_expiry', 'idx_sale_items_sale', 'idx_stock_moves_product']) {
+  for (const kept of ['idx_products_barcode', 'idx_products_sku', 'idx_sale_items_sale', 'idx_stock_moves_product']) {
     assert.ok(names.includes(kept), `${kept} exists after migration`);
   }
   const refIdx = db.prepare("SELECT \"unique\" AS u FROM pragma_index_list('sales') WHERE name='idx_sales_client_ref'").get();
@@ -154,14 +162,21 @@ test('v2 duplicate client_ref database still boots and keeps both historical sal
   assert.equal(pos.stockAt(1, 1), 9);
 });
 
-test('fresh database is created at v3 and later cold starts run no DDL', () => {
+test('fresh database is created at v4 and later cold starts run no DDL', () => {
   const db = new DatabaseSync(':memory:');
   const state = new TestDOState(db);
   const pos = new Pos(state, {});
-  assert.equal(JSON.parse(db.prepare("SELECT value FROM settings WHERE key='schema_version'").get().value), 3);
+  assert.equal(JSON.parse(db.prepare("SELECT value FROM settings WHERE key='schema_version'").get().value), 4);
   const names = indexNames(db);
-  assert.ok(names.includes('idx_products_active_name_ar'));
+  assert.ok(names.includes('idx_products_barcode'));
+  assert.ok(names.includes('idx_products_sku'));
+  assert.ok(!names.includes('idx_products_active_name_ar'));
   assert.ok(!names.includes('idx_products_active_price'));
+  const freshTableSql = (name) => db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name=?").get(name).sql;
+  assert.doesNotMatch(freshTableSql('products'), /AUTOINCREMENT/i);
+  assert.match(freshTableSql('stock_levels'), /WITHOUT ROWID/i);
+  assert.match(freshTableSql('low_stock_index'), /WITHOUT ROWID/i);
+  assert.doesNotMatch(freshTableSql('stock_moves'), /AUTOINCREMENT/i);
   assert.ok(names.includes('idx_sales_client_ref'));
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='trigger' AND name LIKE 'products_fts_%'").get().n, 3);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM branches').get().n, 1);

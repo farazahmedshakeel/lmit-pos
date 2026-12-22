@@ -33,6 +33,9 @@ const DROPPED = [
   'idx_products_active_supplier', 'idx_products_active_unit', 'idx_stock_levels_branch',
   'idx_sale_items_product', 'idx_return_items_product', 'idx_purchase_items_product',
   'idx_customers_customer', 'idx_suppliers_supplier',
+  // schema v4: POS browses/sorts its IndexedDB copy; server keeps lookup indexes only
+  'idx_products_active_cat', 'idx_products_active_name_en', 'idx_products_active_name_ar',
+  'idx_products_active_expiry',
 ];
 const KEPT = OLD_INDEXES.filter((sql) => !DROPPED.some((name) => sql.includes(` ${name} `)));
 

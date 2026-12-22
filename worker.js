@@ -18,7 +18,7 @@ import {
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS products(
-  id INTEGER PRIMARY KEY AUTOINCREMENT, name_ar TEXT NOT NULL, name_en TEXT NOT NULL,
+  id INTEGER PRIMARY KEY, name_ar TEXT NOT NULL, name_en TEXT NOT NULL,
   category TEXT NOT NULL DEFAULT '', barcode TEXT NOT NULL DEFAULT '', unit TEXT NOT NULL DEFAULT '',
   price INTEGER NOT NULL, cost INTEGER NOT NULL DEFAULT 0, stock INTEGER NOT NULL DEFAULT 0,
   low_stock INTEGER NOT NULL DEFAULT 5, expiry TEXT NOT NULL DEFAULT '', stop_sale INTEGER NOT NULL DEFAULT 0,
@@ -47,9 +47,9 @@ CREATE TABLE IF NOT EXISTS branches(
 CREATE TABLE IF NOT EXISTS stock_levels(
   product_id INTEGER NOT NULL, branch_id INTEGER NOT NULL, qty INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(product_id, branch_id)
-);
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS stock_moves(
-  id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, product_id INTEGER NOT NULL,
+  id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, product_id INTEGER NOT NULL,
   branch_id INTEGER NOT NULL DEFAULT 1, qty INTEGER NOT NULL, kind TEXT NOT NULL,
   ref TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '', employee TEXT NOT NULL DEFAULT '',
   balance INTEGER NOT NULL DEFAULT 0
@@ -509,7 +509,7 @@ const same = (a, b) => {
 // Bump this when the store schema or a one-time data fix changes. Cold starts
 // must not re-run CREATE / ALTER / index checks or the stock_levels backfill:
 // that backfill scans every product row on every wake.
-const POS_SCHEMA_VERSION = 3;
+const POS_SCHEMA_VERSION = 4;
 
 export class Pos extends DurableObject {
   constructor(ctx, env) {
@@ -594,14 +594,9 @@ export class Pos extends DurableObject {
            branch_id INTEGER NOT NULL, product_id INTEGER NOT NULL,
            name_ar TEXT NOT NULL DEFAULT '', name_en TEXT NOT NULL DEFAULT '',
            low_stock INTEGER NOT NULL DEFAULT 0, stock REAL NOT NULL DEFAULT 0,
-           PRIMARY KEY(branch_id, product_id))`,
-        "CREATE INDEX IF NOT EXISTS idx_low_stock_branch_stock ON low_stock_index(branch_id, stock)",
+           PRIMARY KEY(branch_id, product_id)) WITHOUT ROWID`,
         "CREATE INDEX IF NOT EXISTS idx_products_barcode ON products(barcode) WHERE barcode <> ''",
         "CREATE INDEX IF NOT EXISTS idx_products_sku ON products(sku) WHERE sku <> ''",
-        "CREATE INDEX IF NOT EXISTS idx_products_active_cat ON products(active, category)",
-        "CREATE INDEX IF NOT EXISTS idx_products_active_name_en ON products(active, name_en COLLATE NOCASE, id)",
-        "CREATE INDEX IF NOT EXISTS idx_products_active_name_ar ON products(active, name_ar, id)",
-        "CREATE INDEX IF NOT EXISTS idx_products_active_expiry ON products(active, expiry)",
         "CREATE INDEX IF NOT EXISTS idx_sale_items_sale ON sale_items(sale_id)",
         "CREATE INDEX IF NOT EXISTS idx_sales_branch_ts ON sales(branch_id, ts)",
         "CREATE INDEX IF NOT EXISTS idx_sales_branch_status_ts ON sales(branch_id, status, kind, ts)",
@@ -609,7 +604,6 @@ export class Pos extends DurableObject {
         "CREATE INDEX IF NOT EXISTS idx_returns_branch_ts ON returns(branch_id, ts)",
         "CREATE INDEX IF NOT EXISTS idx_return_items_return ON return_items(return_id)",
         "CREATE INDEX IF NOT EXISTS idx_expenses_branch_ts ON expenses(branch_id, ts)",
-        "CREATE INDEX IF NOT EXISTS idx_stock_moves_branch_ts ON stock_moves(branch_id, ts)",
         "CREATE INDEX IF NOT EXISTS idx_stock_moves_product ON stock_moves(product_id, branch_id)",
         "CREATE INDEX IF NOT EXISTS idx_purchases_ts ON purchases(ts)",
         "CREATE INDEX IF NOT EXISTS idx_purchases_supplier ON purchases(supplier_id, ts)",
@@ -636,7 +630,80 @@ export class Pos extends DurableObject {
         'DROP INDEX IF EXISTS idx_purchase_items_product',
         'DROP INDEX IF EXISTS idx_customers_customer',
         'DROP INDEX IF EXISTS idx_suppliers_supplier',
+        // schema v4: server browse/sort indexes and the extra low-stock report
+        // index are no longer created; remove them from existing databases.
+        'DROP INDEX IF EXISTS idx_products_active_cat',
+        'DROP INDEX IF EXISTS idx_products_active_name_en',
+        'DROP INDEX IF EXISTS idx_products_active_name_ar',
+        'DROP INDEX IF EXISTS idx_products_active_expiry',
+        'DROP INDEX IF EXISTS idx_stock_moves_branch_ts',
+        'DROP INDEX IF EXISTS idx_low_stock_branch_stock',
       ]) { try { this.sql.exec(sql); } catch { /* keep booting */ } }
+      // schema v4: lean bulk-load structures. The browser keeps the full product
+      // list locally, so the server only indexes real lookups (barcode, SKU).
+      // Browse/sort indexes on active/category/name/expiry are dropped: they cost
+      // one row write per product on every import and only speed up the server
+      // fallback list. The stock level and low-stock tables become WITHOUT ROWID
+      // (one write per row instead of table + primary-key index), and stock_moves
+      // drops AUTOINCREMENT (no extra sqlite_sequence write per movement).
+      const tableSql = (name) => this.one("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", name)?.sql || '';
+      if (/\bAUTOINCREMENT\b/i.test(tableSql('products'))) {
+        // Products no longer use AUTOINCREMENT: each insert was also updating
+        // SQLite's sequence row, one extra row write per imported product.
+        // Real sales/history still reference product ids; only an unused
+        // highest id can be reused after a hard delete (archives keep ids).
+        this.ctx.storage.transactionSync(() => {
+          const cols = this.all('PRAGMA table_info(products)').map((c) => `"${c.name}"`).join(',');
+          const newSql = tableSql('products')
+            .replace(/^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?["']?products["']?/i, 'CREATE TABLE products_v4')
+            .replace(/\bAUTOINCREMENT\b/gi, '');
+          this.sql.exec('DROP TABLE IF EXISTS products_v4');
+          this.sql.exec(newSql);
+          this.sql.exec(`INSERT INTO products_v4(${cols}) SELECT ${cols} FROM products`);
+          this.sql.exec('DROP TABLE products');
+          this.sql.exec('ALTER TABLE products_v4 RENAME TO products');
+          this.sql.exec("CREATE INDEX IF NOT EXISTS idx_products_barcode ON products(barcode) WHERE barcode <> ''");
+          this.sql.exec("CREATE INDEX IF NOT EXISTS idx_products_sku ON products(sku) WHERE sku <> ''");
+        });
+      }
+      if (!/WITHOUT\s+ROWID/i.test(tableSql('stock_levels'))) {
+        this.ctx.storage.transactionSync(() => {
+          this.sql.exec('DROP TABLE IF EXISTS stock_levels_v4');
+          this.sql.exec(`CREATE TABLE stock_levels_v4(
+            product_id INTEGER NOT NULL, branch_id INTEGER NOT NULL, qty INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(product_id, branch_id)) WITHOUT ROWID`);
+          this.sql.exec(`INSERT OR REPLACE INTO stock_levels_v4(product_id,branch_id,qty)
+            SELECT product_id,branch_id,qty FROM stock_levels`);
+          this.sql.exec('DROP TABLE stock_levels');
+          this.sql.exec('ALTER TABLE stock_levels_v4 RENAME TO stock_levels');
+        });
+      }
+      if (/\bAUTOINCREMENT\b/i.test(tableSql('stock_moves'))) {
+        this.ctx.storage.transactionSync(() => {
+          this.sql.exec('DROP TABLE IF EXISTS stock_moves_v4');
+          this.sql.exec(`CREATE TABLE stock_moves_v4(
+            id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, product_id INTEGER NOT NULL,
+            branch_id INTEGER NOT NULL DEFAULT 1, qty INTEGER NOT NULL, kind TEXT NOT NULL,
+            ref TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '', employee TEXT NOT NULL DEFAULT '',
+            balance INTEGER NOT NULL DEFAULT 0)`);
+          this.sql.exec(`INSERT INTO stock_moves_v4(id,ts,product_id,branch_id,qty,kind,ref,note,employee,balance)
+            SELECT id,ts,product_id,branch_id,qty,kind,ref,note,employee,balance FROM stock_moves`);
+          this.sql.exec('DROP TABLE stock_moves');
+          this.sql.exec('ALTER TABLE stock_moves_v4 RENAME TO stock_moves');
+          this.sql.exec('CREATE INDEX IF NOT EXISTS idx_stock_moves_product ON stock_moves(product_id, branch_id)');
+        });
+      }
+      if (!/WITHOUT\s+ROWID/i.test(tableSql('low_stock_index'))) {
+        this.ctx.storage.transactionSync(() => {
+          this.sql.exec('DROP TABLE IF EXISTS low_stock_index');
+          this.sql.exec(`CREATE TABLE low_stock_index(
+            branch_id INTEGER NOT NULL, product_id INTEGER NOT NULL,
+            name_ar TEXT NOT NULL DEFAULT '', name_en TEXT NOT NULL DEFAULT '',
+            low_stock INTEGER NOT NULL DEFAULT 0, stock REAL NOT NULL DEFAULT 0,
+            PRIMARY KEY(branch_id, product_id)) WITHOUT ROWID`);
+          this.sql.exec("DELETE FROM settings WHERE key='low_stock_built'");
+        });
+      }
       // Full-text search for the product catalogue (barcode, SKU, names, variant).
       // External-content table: no duplicate product data is stored.
       try {
@@ -832,6 +899,24 @@ export class Pos extends DurableObject {
       FROM products p CROSS JOIN branches b
       LEFT JOIN stock_levels sl ON sl.product_id=p.id AND sl.branch_id=b.id
       WHERE p.active=1 AND b.active=1 AND COALESCE(sl.qty,p.stock)<=p.low_stock`);
+  }
+  // Refresh low-stock rows only for the products touched by a bulk import.
+  // A full rebuild after every 1,500-row chunk rewrites every earlier low row
+  // again; this touches only the new/changed products.
+  refreshLowStockFor(ids) {
+    const unique = [...new Set(ids)].map(Number).filter((id) => Number.isInteger(id) && id > 0);
+    // Durable Object SQLite allows fewer bound variables per statement, so
+    // refresh in small groups (90 ids) instead of one huge IN list.
+    for (let i = 0; i < unique.length; i += 90) {
+      const chunk = unique.slice(i, i + 90);
+      const ph = chunk.map(() => '?').join(',');
+      this.sql.exec(`DELETE FROM low_stock_index WHERE product_id IN (${ph})`, ...chunk);
+      this.sql.exec(`INSERT OR REPLACE INTO low_stock_index(branch_id,product_id,name_ar,name_en,low_stock,stock)
+        SELECT b.id,p.id,p.name_ar,p.name_en,p.low_stock,COALESCE(sl.qty,p.stock)
+        FROM products p CROSS JOIN branches b
+        LEFT JOIN stock_levels sl ON sl.product_id=p.id AND sl.branch_id=b.id
+        WHERE p.id IN (${ph}) AND p.active=1 AND b.active=1 AND COALESCE(sl.qty,p.stock)<=p.low_stock`, ...chunk);
+    }
   }
   lowStockRefresh(productId) {
     this.sql.exec('DELETE FROM low_stock_index WHERE product_id=?', productId);
@@ -1710,6 +1795,8 @@ export class Pos extends DurableObject {
       try {
       result = this.ctx.storage.transactionSync(() => {
         let inserted = 0, updated = 0, unchanged = 0;
+        const lowTouched = new Set();
+        let ftsNeedsRebuild = false;
         this.ftsDefer();
         // Load the match keys once per batch. A large catalogue import then
         // costs one read per existing product, not one query per row, and an
@@ -1771,6 +1858,11 @@ export class Pos extends DurableObject {
               && (existing.sort || 0) === product.sort && branchQty === product.stock;
             if (same) { unchanged++; continue; }
             const totalStock = Math.max(0, Number(existing.stock || 0) - branchQty + product.stock);
+            const lowChanged = existing.name_ar !== product.name_ar || existing.name_en !== product.name_en
+              || Number(existing.low_stock ?? 5) !== product.low_stock || Number(existing.active ?? 1) !== product.active
+              || branchQty !== product.stock;
+            const ftsChanged = existing.name_ar !== product.name_ar || existing.name_en !== product.name_en
+              || (existing.barcode || '') !== product.barcode || (existing.sku || '') !== sku;
             this.sql.exec(`UPDATE products SET name_ar=?,name_en=?,category=?,sku=?,barcode=?,unit=?,price=?,cost=?,stock=?,low_stock=?,
               expiry=?,stop_sale=?,note=?,description=?,discount=?,tax=?,active=?,sort=? WHERE id=?`,
               product.name_ar, product.name_en, product.category, sku, product.barcode, product.unit, product.price, product.cost, totalStock, product.low_stock,
@@ -1783,6 +1875,8 @@ export class Pos extends DurableObject {
             }
             Object.assign(existing, product, { sku, description, stock: totalStock, branch_qty: product.stock });
             this._catalogIds?.add(existing.id);
+            if (lowChanged) lowTouched.add(existing.id);
+            if (ftsChanged) ftsNeedsRebuild = true;
             updated++;
           } else {
             const newId = this.run(`INSERT INTO products(name_ar,name_en,category,sku,barcode,unit,price,cost,stock,low_stock,expiry,stop_sale,note,description,discount,tax,active,sort)
@@ -1790,23 +1884,24 @@ export class Pos extends DurableObject {
               product.name_ar, product.name_en, product.category, product.sku, product.barcode, product.unit, product.price, product.cost, product.stock, product.low_stock,
               product.expiry, product.stop_sale, product.note, product.description, product.discount, product.tax, product.active, product.sort);
             if (product.stock) {
+              // Seed the opening level directly. Bulk imports do not write one
+              // opening stock move per product: that would cost one table row and
+              // one index row for every imported item. The batch is recorded in
+              // audit_log, and every later stock change still writes a move.
               this.sql.exec('INSERT INTO stock_levels(product_id,branch_id,qty) VALUES(?,?,?)', newId, branch.id, product.stock);
-              this.sql.exec('INSERT INTO stock_moves(ts,product_id,branch_id,qty,kind,ref,note,employee,balance) VALUES(?,?,?,?,?,?,?,?,?)',
-                Date.now(), newId, branch.id, product.stock, 'import', '', '', importer.name, product.stock);
             }
             remember({ id: newId, ...product, branch_qty: product.stock });
             this._catalogIds?.add(newId);
+            lowTouched.add(newId);
+            ftsNeedsRebuild = true;
             inserted++;
           }
         }
         this.cacheDrop(['products:summary:', 'alerts:', 'dashboard:', 'legacyreport:', 'insights', 'posstats:']);
-        if (inserted || updated) {
-          this.rebuildLowStockIndex();
-          this.ftsRestore(true);
-        } else {
-          // Triggers were dropped for the batch; put them back even when no row changed.
-          this.ftsRestore(false);
-        }
+        if (lowTouched.size) this.refreshLowStockFor([...lowTouched]);
+        // Rebuild FTS only when a name, barcode or SKU changed; a price or
+        // category update reuses the existing index. Always put triggers back.
+        this.ftsRestore(ftsNeedsRebuild);
         if (inserted) this._catalogMembership = true;
         this.audit(importer, 'products.import', 'product', 0, { inserted, updated, unchanged, branch: branch.id }, branch.id);
         return { inserted, updated, unchanged };

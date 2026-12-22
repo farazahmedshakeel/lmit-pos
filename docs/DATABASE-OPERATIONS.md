@@ -20,14 +20,19 @@ directly.
 
 ### Stock model
 
-* `stock_levels(product_id, branch_id, qty)` is the authoritative quantity per branch.
-* `stock_moves` is the append-only ledger (one row per stock change).
+* `stock_levels(product_id, branch_id, qty)` is the authoritative quantity per branch
+  (`WITHOUT ROWID`, so one write per level row instead of table + primary-key index).
+* `stock_moves` is the append-only ledger for real stock changes (sale, refund, void,
+  purchase, adjustment, transfer). New products created by a bulk import seed their
+  opening quantity in `stock_levels` directly; the import audit row records the batch,
+  and later stock changes on those products write normal moves.
 * `products.stock` is the sum of branch levels; with one branch `setStock` writes the
   new level directly without a `SUM()` query.
-* `low_stock_index(branch_id, product_id, name_ar, name_en, low_stock, stock)` holds
-  only products at or below their low-stock level for a branch. `setStock` inserts or
-  deletes one row only when that branch crosses the threshold (or when an already-low
-  product changes quantity). It never scans the index by `product_id`.
+* `low_stock_index(branch_id, product_id, name_ar, name_en, low_stock, stock)` is
+  `WITHOUT ROWID` and holds only products at or below their low-stock level for a
+  branch. `setStock` inserts or deletes one row only when that branch crosses the
+  threshold (or when an already-low product changes quantity). It never scans the
+  index by `product_id`; bulk imports refresh only the products they touched.
 
 ### Checkout idempotency
 
@@ -81,39 +86,58 @@ Operational notes:
 ### Bulk import
 
 * Import requests accept 1 to 2,000 products per call; the browser chunks files by
-  1,500 rows.
-* Within a chunk transaction, FTS update/insert/delete triggers are dropped, rows are
-  inserted/updated with their stock level and stock move, the low-stock index is
-  rebuilt once, and FTS is rebuilt and triggers recreated once. If nothing changed, FTS
-  is not rebuilt, triggers are recreated, and only the chunk audit row is written.
+  1,500 rows. Any size of file (for example 7,000 or 10,000 rows) goes through the
+  same chunked loop.
+* Within a chunk transaction, FTS triggers are dropped, new products are inserted with
+  their opening `stock_levels` row (no per-row opening `stock_moves` row), and only the
+  touched product ids are refreshed in `low_stock_index` (not a full rebuild). FTS is
+  rebuilt only when a name, barcode or SKU changed; triggers are always recreated. If
+  nothing changed, only the chunk audit row is written.
 * An invalid row rolls back the whole chunk; earlier chunks stay committed and are
   reported so the user can fix and re-run (re-running is idempotent: unchanged rows are
   skipped).
+* Measured in local `wrangler dev` (schema v4, fresh store, 1,500-row browser chunks):
+  3,000 rows = **10,214 rows written** (31,493 read, 2 requests);
+  10,000 rows = **34,050 rows written** (263,820 read, 7 requests, about 2.8 s).
+  On the 100,000/day free write limit that is 34.1% for 10,000 products, leaving about
+  65,000 writes (roughly 1,900 three-line sales at 33 writes each).
 
 ## 2. Schema and migrations
 
-`POS_SCHEMA_VERSION` is currently `3`. On boot, inside one synchronous transaction, the
+`POS_SCHEMA_VERSION` is currently `4`. On boot, inside one synchronous transaction, the
 `Pos` object:
 
 1. Creates missing tables (`CREATE TABLE IF NOT EXISTS`).
 2. Adds missing columns with guarded `ALTER TABLE` (`client_ref` on `sales` from v3).
-3. Creates the kept indexes, then drops the 11 removed indexes (see section 5).
+3. Creates the kept indexes, then drops removed indexes (see section 5).
 4. Creates the unique `idx_sales_client_ref` (or the non-unique lookup fallback if
    legacy duplicates exist).
-5. Recreates FTS triggers, including the guarded `products_fts_au` update trigger.
-6. Rebuilds FTS if the catalogue exists and `fts_built` is not set; rebuilds
+5. Schema v4 lean storage migration (existing databases only): rebuilds `products`
+   without `AUTOINCREMENT`, rebuilds `stock_moves` without `AUTOINCREMENT` (creating
+   `idx_stock_moves_product`), rebuilds `stock_levels` and `low_stock_index` as
+   `WITHOUT ROWID`, and drops the server browse/sort indexes. All rows and ids are
+   preserved.
+6. Recreates FTS triggers, including the guarded `products_fts_au` update trigger.
+7. Rebuilds FTS if the catalogue exists and `fts_built` is not set; rebuilds
    `low_stock_index` once if `low_stock_built` is not set; inserts default settings;
    creates the default branch and fills missing `stock_levels` rows.
-7. Writes `schema_version = 3`.
+8. Writes `schema_version = 4`.
 
-Later cold starts see `schema_version = 3` and skip the whole block. The D1 schema is
+Later cold starts see `schema_version = 4` and skip the whole block. The D1 schema is
 separate: apply `migrations/0001_catalog.sql` and `migrations/0002_backups.sql` with
 `wrangler d1 migrations apply` before deploying the Worker.
 
+The v4 migration runs once per existing store on its first request after deployment.
+In a local `wrangler dev` simulation on a v3 store with 4,833 imported products, the
+first request (login) wrote **27,256 rows** and read 73,829 rows once (copying products,
+levels, moves and indexes; the old 4,833-product import itself had written 75,359).
+Fresh stores start at v4 with no migration copy.
+
 Verified by `tests/migration.test.js`:
-* v2 database with real data migrates to v3 and keeps every row (T15);
+* v2 database with real data migrates to v4 and keeps every row, id and stock move
+  (T15);
 * v2 database with duplicate non-empty `client_ref` boots and keeps both sales;
-* fresh database is created at v3 and later cold starts run no DDL.
+* fresh database is created at v4 and later cold starts run no DDL.
 
 ## 3. Quotas (Cloudflare Workers Free plan)
 
@@ -207,28 +231,42 @@ new index set), output saved in `docs/measurements/explain-indexes.txt`. Every r
 index was checked with `EXPLAIN QUERY PLAN`; `SELECT`, `INSERT`, `UPDATE`, `DELETE`,
 joins and report queries were reviewed, and the FTS tables/triggers were left intact.
 
-Removed (11): `idx_products_active_cat_name_en`, `idx_products_active_cat_name_ar`,
-`idx_products_active_price`, `idx_products_active_supplier`, `idx_products_active_unit`,
-`idx_stock_levels_branch`, `idx_sale_items_product`, `idx_return_items_product`,
-`idx_purchase_items_product`, `idx_customers_customer`, `idx_suppliers_supplier`.
-Most were duplicates of the primary key or another index, or only served a sort that
-the POS now produces from IndexedDB.
+Schema v3 removed 11 indexes: `idx_products_active_cat_name_en`,
+`idx_products_active_cat_name_ar`, `idx_products_active_price`,
+`idx_products_active_supplier`, `idx_products_active_unit`, `idx_stock_levels_branch`,
+`idx_sale_items_product`, `idx_return_items_product`, `idx_purchase_items_product`,
+`idx_customers_customer`, `idx_suppliers_supplier`.
 
-Kept: barcode and SKU partial indexes, `(active, category)`, `(active, name_en)`,
-`(active, name_ar)`, `(active, expiry)`, sale/return/purchase item parent indexes,
-`sales(branch_id, ts)`, `(branch_id, status, kind, ts)`, `(ts)`, `returns(branch_id, ts)`,
-`expenses(branch_id, ts)`, `stock_moves(branch_id, ts)`, `stock_moves(product_id,
-branch_id)`, `purchases(ts)`, `purchases(supplier_id, ts)`, `audit_log(ts)`,
-`alerts(branch_id, id)`, `cash_sessions(branch_id, status, opened_at)`,
-`cash_moves(session_id)`, `payments(sale_id)`, `print_jobs(status, id)`,
-`change_requests(status, id)`, plus the new partial unique `idx_sales_client_ref`.
+Schema v4 removed 6 more: `idx_products_active_cat`, `idx_products_active_name_en`,
+`idx_products_active_name_ar`, `idx_products_active_expiry`,
+`idx_stock_moves_branch_ts`, `idx_low_stock_branch_stock`. The four product browse
+indexes cost one row write per product per index on every bulk import while the POS
+reads its full list from IndexedDB; the low-stock table is small enough to sort without
+its extra index, and the branch/date movement report scans the ledger only when opened.
+On products only the two lookup indexes remain: `idx_products_barcode` and
+`idx_products_sku` (partial, `WHERE barcode/sku <> ''`).
+
+Still kept: `idx_sale_items_sale`, `idx_return_items_return`, `idx_purchase_items_purchase`,
+`idx_sales_branch_ts`, `idx_sales_branch_status_ts`, `idx_sales_ts`,
+`idx_returns_branch_ts`, `idx_expenses_branch_ts`, `idx_stock_moves_product`,
+`idx_purchases_ts`, `idx_purchases_supplier`, `idx_audit_ts`, `idx_alerts_branch`,
+`idx_cash_sessions_branch_status`, `idx_cash_moves_session`, `idx_payments_sale`,
+`idx_print_jobs_status`, `idx_change_requests_status`, plus the new partial unique
+`idx_sales_client_ref`.
 
 Accepted trade-offs:
-* Server-side list fallback with `sort=category`, `price`, `supplier` or `unit` now
-  scans active products and sorts with a temp B-tree. The POS reads IndexedDB first when
-  the local catalogue is ready; these sorts only run on a cold browser before first
-  sync, or on non-POS views. If server-side sorting becomes hot, add a covering index
-  back for that specific sort instead of all five.
+* Server-side list fallback with any sort or category filter now scans active products
+  and sorts with a temp B-tree. The POS reads IndexedDB first when the local catalogue
+  is ready; these plans only run on a cold browser before first sync, or on non-POS
+  views/admin pages. On 10,000 products one admin list load is about 10,000 rows read
+  (well inside the 5M/day read limit) and writes nothing. If server-side sorting
+  becomes hot, add a covering index back for that specific sort instead of all six.
+* The stock movement report across branches/dates scans `stock_moves`; per-product
+  history still uses `idx_stock_moves_product`.
+* Product ids no longer use `AUTOINCREMENT`; archived/deleted unused products may have
+  their id reused only if they are the highest id. Sales and stock history keep their
+  references to archived products, so normal operation never reuses an id that history
+  still points to.
 * `sale_items`, `return_items` and `purchase_items` no longer have a `product_id`
   index. The product delete "used" check reads `stock_moves(product_id, branch_id)`
   first and only falls back to `sale_items` for restored data that has no stock moves.
@@ -280,7 +318,7 @@ implementation report is approved:
 
 1. Pull/merge the branch into the deployment line (`origin/freebuff/52c6568e7947aa95b7adc159`
    head `ef2e9aa`); do **not** merge the older `c4d48e9` line.
-2. `npm test` must pass (67 tests, including T1–T17 and the existing suite).
+2. `npm test` must pass (68 tests, including T1–T17, T10c and the existing suite).
 3. Back up production first: download a full JSON backup from the store and let the
    nightly D1 catalogue backup finish.
 4. Apply D1 migrations (additive, no destructive change):

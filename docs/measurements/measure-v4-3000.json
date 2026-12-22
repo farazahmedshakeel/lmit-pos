@@ -1,0 +1,144 @@
+{
+  "base": "http://127.0.0.1:8794",
+  "slug": "measuremxyci27a",
+  "rows_imported": 3000,
+  "at": "2026-12-22T06:51:17.362Z",
+  "results": [
+    {
+      "name": "server product list (80 rows fallback)",
+      "elapsed_ms": 27,
+      "operations": [
+        {
+          "operation": "GET /api/products",
+          "requests": 1,
+          "queries": 3,
+          "rows_read": 11,
+          "rows_written": 0
+        }
+      ]
+    },
+    {
+      "name": "large import (3000 rows, 1,500-row chunks)",
+      "elapsed_ms": 713,
+      "operations": [
+        {
+          "operation": "POST /api/products/import",
+          "requests": 2,
+          "queries": 5894,
+          "rows_read": 31493,
+          "rows_written": 10214
+        }
+      ]
+    },
+    {
+      "name": "3-line sale",
+      "elapsed_ms": 64,
+      "operations": [
+        {
+          "operation": "POST /api/sales",
+          "requests": 1,
+          "queries": 45,
+          "rows_read": 41,
+          "rows_written": 33
+        }
+      ]
+    },
+    {
+      "name": "refund (1 line, cash)",
+      "elapsed_ms": 40,
+      "operations": [
+        {
+          "operation": "POST /api/returns",
+          "requests": 1,
+          "queries": 24,
+          "rows_read": 38,
+          "rows_written": 18
+        }
+      ]
+    },
+    {
+      "name": "stock adjustment (-1)",
+      "elapsed_ms": 33,
+      "operations": [
+        {
+          "operation": "POST /api/products/:id/stock",
+          "requests": 1,
+          "queries": 11,
+          "rows_read": 11,
+          "rows_written": 7
+        }
+      ]
+    },
+    {
+      "name": "product update (price)",
+      "elapsed_ms": 32,
+      "operations": [
+        {
+          "operation": "PUT /api/products/:id",
+          "requests": 1,
+          "queries": 8,
+          "rows_read": 21,
+          "rows_written": 6
+        }
+      ]
+    },
+    {
+      "name": "product create",
+      "elapsed_ms": 36,
+      "operations": [
+        {
+          "operation": "POST /api/products",
+          "requests": 1,
+          "queries": 16,
+          "rows_read": 22,
+          "rows_written": 11
+        }
+      ]
+    },
+    {
+      "name": "barcode lookup",
+      "elapsed_ms": 16,
+      "operations": [
+        {
+          "operation": "GET /api/products/lookup",
+          "requests": 1,
+          "queries": 3,
+          "rows_read": 4,
+          "rows_written": 0
+        }
+      ]
+    },
+    {
+      "name": "stock transfer (2 units to branch 2)",
+      "elapsed_ms": 30,
+      "operations": [
+        {
+          "operation": "POST /api/stock/transfer",
+          "requests": 1,
+          "queries": 21,
+          "rows_read": 32,
+          "rows_written": 12
+        }
+      ]
+    },
+    {
+      "name": "void (3 lines)",
+      "elapsed_ms": 25,
+      "operations": [
+        {
+          "operation": "POST /api/sales/:id/void",
+          "requests": 1,
+          "queries": 28,
+          "rows_read": 43,
+          "rows_written": 20
+        }
+      ]
+    }
+  ],
+  "totals": {
+    "queries": 6389,
+    "rows_read": 47827,
+    "rows_written": 10477,
+    "requests": 39
+  }
+}

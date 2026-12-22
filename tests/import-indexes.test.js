@@ -43,7 +43,8 @@ test('T12: 4,833-row chunked import is idempotent, keeps FTS and low stock exact
   assert.equal(scalar(store, 'SELECT COUNT(*) FROM products'), COUNT);
   const withStock = products.filter((p) => p.stock > 0).length;
   assert.equal(scalar(store, 'SELECT COUNT(*) FROM stock_levels WHERE branch_id=1'), withStock);
-  assert.equal(scalar(store, "SELECT COUNT(*) FROM stock_moves WHERE kind='import'"), withStock);
+  // New bulk-imported products seed their level directly; no per-row opening move.
+  assert.equal(scalar(store, "SELECT COUNT(*) FROM stock_moves WHERE kind='import'"), 0);
   // products.stock equals the branch level everywhere.
   assert.equal(scalar(store, `SELECT COUNT(*) FROM products p
     WHERE p.stock <> COALESCE((SELECT qty FROM stock_levels sl WHERE sl.product_id=p.id AND sl.branch_id=1), 0)`), 0);
@@ -110,7 +111,10 @@ test('T13: import writes only the rows and stock moves that actually changed', a
   assert.equal(scalar(store, 'SELECT stock FROM products WHERE id=?', idOf('A-1')), 10);
   assert.equal(scalar(store, 'SELECT stock FROM products WHERE id=?', idOf('B-1')), 8);
   assert.equal(scalar(store, 'SELECT stock FROM products WHERE id=?', idOf('G-1')), 0);
-  assert.deepEqual(rows(store, 'SELECT qty FROM stock_moves WHERE product_id=? ORDER BY id', idOf('B-1')).map((r) => r.qty), [5, 3]);
+  // Opening stock from the first import is in stock_levels only. The second
+  // import changed B-1 from 5 to 8, so that real adjustment writes one move.
+  assert.deepEqual(rows(store, 'SELECT qty FROM stock_moves WHERE product_id=? ORDER BY id', idOf('B-1')).map((r) => r.qty), [3]);
+  assert.equal(scalar(store, 'SELECT COUNT(*) FROM stock_moves'), 1);
   assert.equal(scalar(store, 'SELECT price FROM products WHERE id=?', idOf('A-1')), 120);
 
   // Third import adds one new product; catalogue membership count is refreshed.
@@ -150,25 +154,32 @@ test('import validation: request cap, rollback on bad row, and FTS triggers surv
 test('index review: kept indexes exist, write-amplifying indexes are gone', async () => {
   const { store, client } = await bootStore();
   const indexes = rows(store, "SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'idx_%' ORDER BY name").map((r) => r.name);
-  for (const kept of ['idx_products_barcode', 'idx_products_sku', 'idx_products_active_cat',
-    'idx_products_active_name_en', 'idx_products_active_name_ar', 'idx_products_active_expiry',
-    'idx_sale_items_sale', 'idx_stock_moves_product', 'idx_payments_sale', 'idx_stock_moves_branch_ts']) {
+  for (const kept of ['idx_products_barcode', 'idx_products_sku',
+    'idx_sale_items_sale', 'idx_stock_moves_product', 'idx_payments_sale']) {
     assert.ok(indexes.includes(kept), `${kept} exists`);
   }
-  for (const dropped of ['idx_products_active_cat_name_en', 'idx_products_active_cat_name_ar', 'idx_products_active_price',
+  for (const dropped of ['idx_products_active_cat', 'idx_products_active_name_en', 'idx_products_active_name_ar',
+    'idx_products_active_expiry', 'idx_stock_moves_branch_ts', 'idx_low_stock_branch_stock',
+    'idx_products_active_cat_name_en', 'idx_products_active_cat_name_ar', 'idx_products_active_price',
     'idx_products_active_supplier', 'idx_products_active_unit', 'idx_stock_levels_branch', 'idx_sale_items_product',
     'idx_return_items_product', 'idx_purchase_items_product', 'idx_customers_customer', 'idx_suppliers_supplier']) {
     assert.ok(!indexes.includes(dropped), `${dropped} was dropped`);
   }
+  const tableSql = (name) => store.state.db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name=?").get(name)?.sql || '';
+  assert.doesNotMatch(tableSql('products'), /AUTOINCREMENT/i);
+  assert.match(tableSql('stock_levels'), /WITHOUT ROWID/i);
+  assert.match(tableSql('low_stock_index'), /WITHOUT ROWID/i);
+  assert.doesNotMatch(tableSql('stock_moves'), /AUTOINCREMENT/i);
   // FTS query plan uses the virtual table, not a scan of products.
   const plan = rows(store, "EXPLAIN QUERY PLAN SELECT rowid FROM products_fts WHERE products_fts MATCH 'milk'").map((r) => r.detail).join(' | ');
   assert.match(plan, /products_fts/);
   // A sale writes no stock_levels branch-index entry and no sale_items product index.
   const planSale = rows(store, 'EXPLAIN QUERY PLAN SELECT * FROM sale_items WHERE sale_id=?', 1).map((r) => r.detail).join(' | ');
   assert.match(planSale, /idx_sale_items_sale/);
-  // Sanity: list query by name uses the kept covering name index.
+  // The server browse list scans products (the browser uses its local catalogue);
+  // no per-product name index write is paid on import.
   const planList = rows(store, "EXPLAIN QUERY PLAN SELECT id FROM products WHERE active=1 ORDER BY name_ar LIMIT 80").map((r) => r.detail).join(' | ');
-  assert.match(planList, /idx_products_active_name_ar/);
+  assert.ok(!planList.includes('idx_products_active_name_ar'), 'server list does not depend on a dropped index');
 });
 
 test('T14: product price update writes only the product row and audit; zero-change stock edit writes nothing', async () => {
