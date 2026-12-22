@@ -258,6 +258,11 @@ export default {
       const asset = new URL('/admin.html', url);
       return env.ASSETS.fetch(new Request(asset.toString(), request));
     }
+    // Public installer download page. Files come from GitHub Releases, not Cloudflare storage.
+    if (path === '/download' || path === '/download/') {
+      const asset = new URL('/download.html', url);
+      return env.ASSETS.fetch(new Request(asset.toString(), request));
+    }
     if (path.startsWith('/api/admin/')) {
       const stub = env.PLATFORM.get(env.PLATFORM.idFromName('platform'));
       return stub.fetch(request);
@@ -274,15 +279,19 @@ export default {
     if (tenantPage) {
       const platform = env.PLATFORM.get(env.PLATFORM.idFromName('platform'));
       const tenant = await platform.resolveTenant(tenantPage[1]);
-      if (!tenant) return new Response('Store not found.', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' } });
+      if (!tenant) return friendlyPage("We couldn't find this store", 'Check the store link your provider gave you, or contact support.');
       if (!tenant.active || subscriptionExpired(tenant))
-        return new Response('This store subscription has ended. Contact the platform owner.', { status: 403, headers: { 'content-type': 'text/plain; charset=utf-8' } });
+        return friendlyPage("We couldn't verify your subscription", 'Check your internet connection or contact support. Your existing sales stay saved on this computer.');
       const asset = new URL('/index.html', url);
       return env.ASSETS.fetch(new Request(asset.toString(), request));
     }
     return env.ASSETS.fetch(request);
   },
 };
+
+function friendlyPage(title, message) {
+  return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>SnS POS</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#F7F7F3;color:#0E2B2D;font:16px/1.6 system-ui,Segoe UI,Arial,sans-serif}.card{max-width:440px;margin:20px;padding:34px 30px;background:#fff;border:1px solid #e4e0d5;border-radius:18px;text-align:center;box-shadow:0 10px 30px rgba(14,43,45,.08)}img{width:120px;height:auto;margin-bottom:14px}h1{font-size:22px;margin:0 0 8px}p{margin:0 0 20px;color:#4b5b5c}button{font:inherit;font-weight:700;padding:12px 22px;border:0;border-radius:10px;background:#0E2B2D;color:#fff;cursor:pointer}</style></head><body><div class="card"><img src="/brand/social/sns-pos-stacked-800x470.png" alt="SnS POS"><h1>${title}</h1><p>${message}</p><button onclick="location.reload()">Try Again</button></div></body></html>`, { status: 404, headers: { 'content-type': 'text/html; charset=utf-8' } });
+}
 
 function apiFeature(method, path) {
   if (path === '/api/state' || path === '/api/login' || path === '/api/logout' || path === '/api/setup' || path === '/api/reset') return null;
@@ -1358,14 +1367,15 @@ export class Pos extends DurableObject {
     }
 
     if (path === '/api/backup' && method === 'POST') {
-      await this.requireUser(request, 'settings.manage');
-      throw APPROVAL_REQUIRED;
-    }
-    if (false) {
       const user = await this.requireUser(request, 'settings.manage');
+      // Recovering onto a replacement computer is allowed while the store is empty.
+      // Restoring over existing sales still needs provider approval so nothing is lost by mistake.
+      const hasProducts = this.one('SELECT COUNT(*) AS n FROM products').n > 0;
+      const hasSales = this.one('SELECT COUNT(*) AS n FROM sales').n > 0;
+      if (hasProducts || hasSales) throw APPROVAL_REQUIRED;
       const body = await this.readBody(request);
       const data = body?.backup && typeof body.backup === 'object' ? body.backup : body;
-      if (!data || typeof data !== 'object') throw { status: 400, code: 'invalid', message: 'This file is not a backup.' };
+      if (!data || typeof data !== 'object' || Array.isArray(data)) throw { status: 400, code: 'invalid', message: 'That file is not a SnS backup. Choose the backup file you saved earlier.' };
       const products = Array.isArray(data.products) ? data.products : [];
       const list = (key) => (Array.isArray(data[key]) ? data[key] : []);
       const stockLevels = list('stock_levels');
@@ -1383,7 +1393,7 @@ export class Pos extends DurableObject {
       const returnItems = list('return_items');
       const settings = data.settings && typeof data.settings === 'object' ? data.settings : null;
       if (!products.length && !sales.length && !settings)
-        throw { status: 400, code: 'empty', message: 'This backup has no products, sales or settings.' };
+        throw { status: 400, code: 'empty', message: 'This backup file is empty. Choose a backup that contains your store data.' };
       const counts = this.ctx.storage.transactionSync(() => {
         let restored = { products: 0, sales: 0, sale_items: 0 };
         if (products.length) {

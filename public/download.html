@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Download SnS POS</title>
+  <meta name="robots" content="noindex">
+  <link rel="icon" href="/brand/favicon.svg" type="image/svg+xml">
+  <meta name="theme-color" content="#0E2B2D">
+  <link rel="stylesheet" href="/css/app.css">
+  <style>
+    .dl-wrap { max-width: 980px; margin: 0 auto; padding: 28px 16px 70px; }
+    .dl-top { display: flex; align-items: center; gap: 12px; padding: 14px 20px; background: var(--forest-900); color: var(--cream-50); }
+    .dl-top img { height: 38px; width: auto; border-radius: 6px; }
+    .dl-top .spacer { flex: 1; }
+    .dl-hero { text-align: center; margin: 26px 0 22px; }
+    .dl-hero h1 { font-size: 28px; margin: 0 0 8px; color: var(--forest-800); }
+    .dl-hero p { color: var(--muted); margin: 0; }
+    .dl-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
+    @media (max-width: 760px) { .dl-grid { grid-template-columns: 1fr; } }
+    .dl-card { background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 22px; display: grid; gap: 10px; }
+    .dl-card h2 { margin: 0; font-size: 20px; color: var(--forest-800); }
+    .dl-card p { margin: 0; color: var(--muted); font-size: 13.5px; }
+    .dl-card ul { margin: 0; padding-inline-start: 18px; color: var(--muted); font-size: 13px; display: grid; gap: 3px; }
+    .dl-card .btn { min-height: 46px; font-size: 15px; }
+    .dl-meta { font-size: 12.5px; color: var(--muted); min-height: 18px; }
+    .dl-note { margin-top: 18px; font-size: 12.5px; color: var(--muted); text-align: center; }
+    .dl-note a { color: inherit; }
+  </style>
+</head>
+<body>
+  <div class="dl-top">
+    <img src="/brand/social/sns-pos-primary-horizontal-inverse-1700x780.png" alt="SnS POS">
+    <div class="spacer"></div>
+    <a class="ghost" href="/admin" style="color:var(--cream-50)">Admin sign in</a>
+  </div>
+  <div class="dl-wrap">
+    <div class="dl-hero">
+      <h1>Download SnS POS</h1>
+      <p>Installers are downloaded from GitHub Releases. No account or sign in is needed.</p>
+    </div>
+    <div class="dl-grid">
+      <section class="dl-card">
+        <h2>SnS POS for Supermarkets</h2>
+        <p>The Windows installer for supermarket and grocery stores. Works offline after activation.</p>
+        <ul>
+          <li>Receipts, products, stock, returns and reports</li>
+          <li>Local backup and restore</li>
+          <li>Works when the internet stops</li>
+        </ul>
+        <button class="btn brass" id="dl-user" data-kind="user">Download User Installer</button>
+        <div class="dl-meta" id="dl-user-meta"></div>
+      </section>
+      <section class="dl-card">
+        <h2>SnS POS Admin Setup</h2>
+        <p>The administrator setup for this computer. Use it to manage the store from one place.</p>
+        <ul>
+          <li>Administrator tools</li>
+          <li>No GitHub account is needed</li>
+          <li>No Cloudflare sign in is asked here</li>
+        </ul>
+        <button class="btn" id="dl-admin" data-kind="admin">Download Admin Installer</button>
+        <div class="dl-meta" id="dl-admin-meta"></div>
+      </section>
+    </div>
+    <p class="dl-note">All releases: <a href="https://github.com/farazahmedshakeel/lmit-pos/releases" target="_blank" rel="noopener">github.com/farazahmedshakeel/lmit-pos/releases</a></p>
+  </div>
+  <script type="module" src="/js/download.js"></script>
+</body>
+</html>

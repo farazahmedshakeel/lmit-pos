@@ -8,6 +8,7 @@ import { initPrinting } from './printing.js';
 import { initPrintersUI } from './printers-ui.js';
 import { initAlerts } from './alerts.js';
 import { initRecovery } from './recovery.js';
+import { friendlyMessage, isTechnicalText } from './friendly.js';
 
 // ---------- state ----------
 const state = {
@@ -20,6 +21,7 @@ const state = {
   sidebarHidden: localStorage.getItem('pos_sidebar_hidden') === '1',
   category: '', query: '', invQuery: '', invBy: 'all', invSort: 'name', invCategory: '',
   view: 'dashboard', sales: [], report: null, dashboard: null, loaded: {},
+  setup: null, lastBackupAt: localStorage.getItem('pos_last_backup') || '', showDiagnostics: false,
   customers: [], suppliers: [], purchases: [], expenses: [], employees: [], held: [], cash: null,
   printers: [], printJobs: [], alertsData: null,
   reportKind: 'sales_daily', reportRows: null, reportRange: { from: todayStr(), to: todayStr() },
@@ -502,13 +504,20 @@ async function api(method, path, body) {
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
-    const err = new Error(state.lang === 'ar' ? 'لا يوجد اتصال بالإنترنت' : 'No internet connection');
+    const err = new Error(friendlyMessage('offline', state.lang));
     err.offline = true;
     throw err;
   }
   let data = {};
   try { data = await res.json(); } catch { /* empty */ }
-  if (!res.ok) throw new Error(data.error?.message || `HTTP ${res.status}`);
+  if (!res.ok) {
+    // Customers only see simple language. Technical details stay in diagnostics.
+    const err = new Error(friendlyMessage({ code: data.error?.code, message: data.error?.message, status: res.status }, state.lang));
+    err.code = data.error?.code || '';
+    err.status = res.status;
+    err.technical = isTechnicalText(data.error?.message || '');
+    throw err;
+  }
   return data;
 }
 
@@ -608,7 +617,7 @@ function onboardingEmployee(index, roles) {
   </div>`;
 }
 
-async function renderOnboarding() {
+async function renderOnboardingLegacy() {
   document.documentElement.lang = state.lang;
   document.documentElement.dir = state.lang === 'ar' ? 'rtl' : 'ltr';
   let seller = state.settings?.seller || {};
@@ -755,6 +764,490 @@ async function renderOnboarding() {
   });
 }
 
+// ---------- guided first-time setup ----------
+// One short path for an ordinary shop owner: get started, store details,
+// language and money, receipt printer, products, first backup. Everything is
+// saved as the customer goes, and technical choices stay out of sight.
+const APP_VERSION = '1.1.0';
+const backupKey = () => `pos_last_backup${tenantSlug ? `_${tenantSlug}` : ''}`;
+function backupDone() {
+  state.lastBackupAt = new Date().toISOString();
+  try { localStorage.setItem(backupKey(), state.lastBackupAt); } catch { /* private mode */ }
+}
+function backupStatusText() {
+  if (!state.lastBackupAt) return setupText('لم تُنشئ نسخة احتياطية بعد.', 'No backup yet.');
+  let when = state.lastBackupAt;
+  try { when = new Date(state.lastBackupAt).toLocaleString(state.lang === 'ar' ? 'ar-SA' : 'en-GB', { dateStyle: 'medium', timeStyle: 'short' }); } catch { /* keep raw */ }
+  return setupText(`آخر نسخة احتياطية: ${when}`, `Last backup: ${when}`);
+}
+function setupText(ar, en) { return state.lang === 'ar' ? ar : en; }
+function readBackupData(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  const products = Array.isArray(data.products) ? data.products : [];
+  const sales = Array.isArray(data.sales) ? data.sales : [];
+  const settings = data.settings && typeof data.settings === 'object' ? data.settings : null;
+  if (!products.length && !sales.length && !settings) return null;
+  return { products, sales, settings };
+}
+function confirmRestore(data, verified, afterRestore) {
+  const L = setupText;
+  const sellerName = verified.settings?.seller?.name || data.store_name || L('متجر بدون اسم', 'Unnamed store');
+  const lastSale = verified.sales.length ? new Date(Math.max(...verified.sales.map((s) => Number(s.ts) || 0))).toLocaleDateString(state.lang === 'ar' ? 'ar-SA' : 'en-GB') : '';
+  openModal(`<h2>${L('استعادة نسخة احتياطية', 'Restore Backup')}</h2>
+    <div class="card" style="margin:8px 0">
+      <div><b>${esc(sellerName)}</b></div>
+      <div class="muted">${L('عدد المنتجات', 'Products')}: ${verified.products.length}</div>
+      <div class="muted">${L('عدد المبيعات', 'Sales')}: ${verified.sales.length}${lastSale ? ` (${L('آخر بيع', 'last sale')}: ${esc(lastSale)})` : ''}</div>
+    </div>
+    <p class="muted" style="font-size:13px">${L('تستبدل الاستعادة المنتجات والمبيعات والإعدادات الحالية بمحتوى هذا الملف. لا يمكن التراجع بعد التأكيد.', 'Restoring replaces the current products, sales and settings with the contents of this file. This cannot be undone.')}</p>
+    <div class="err" id="restore-err" hidden></div>
+    <div class="row" style="margin-top:14px">
+      <button class="btn grow" id="restore-do">${L('استعادة النسخة', 'Restore Backup')}</button>
+      <button class="btn line" id="restore-cancel">${L('الاحتفاظ بالبيانات الحالية', 'Keep Current Data')}</button>
+    </div>`);
+  document.getElementById('restore-cancel').addEventListener('click', closeModal);
+  document.getElementById('restore-do').addEventListener('click', async () => {
+    const button = document.getElementById('restore-do');
+    button.disabled = true;
+    try {
+      await api('POST', '/api/backup', { backup: data });
+      closeModal();
+      if (afterRestore) await afterRestore();
+    } catch (e) { modalError('restore-err', e); button.disabled = false; }
+  });
+}
+
+async function renderOnboarding() {
+  document.documentElement.lang = state.lang;
+  document.documentElement.dir = state.lang === 'ar' ? 'rtl' : 'ltr';
+  if (!state.authed) { renderAuth(); return; }
+  if (!state.setup) state.setup = { step: 'welcome', loaded: false, parsed: null };
+  if (!state.setup.loaded) {
+    try {
+      const res = await api('GET', '/api/settings');
+      state.settings = applyLocalLogo(res.settings);
+      if (Array.isArray(res.branches) && res.branches.length) state.branches = res.branches;
+    } catch { /* use defaults */ }
+    state.setup.loaded = true;
+  }
+  const ar = state.lang === 'ar';
+  const L = setupText;
+  const se = state.settings?.seller || {};
+  const st = state.settings?.store || {};
+  const step = state.setup.step;
+  if (step === 'printer') {
+    try { const p = await api('GET', '/api/printers'); state.printers = p.printers || []; } catch { /* keep */ }
+  }
+  const steps = ['welcome', 'business', 'money', 'printer', 'products', 'backup'];
+  const active = Math.max(0, steps.indexOf(step));
+  const doneAll = step === 'done';
+  const head = (title, hint) => `<div class="setup-progress" aria-hidden="true">${steps.map((_, i) => `<span class="${doneAll || i <= active ? 'on' : ''}"></span>`).join('')}</div>
+    ${step === 'welcome' ? '' : `<div class="setup-step">${L(`الخطوة ${active + 1} من ${steps.length}`, `Step ${active + 1} of ${steps.length}`)}</div>`}
+    <h1>${title}</h1><p class="muted">${hint}</p>`;
+
+  let body = '';
+  if (step === 'welcome') {
+    body = `${head(L('مرحباً بك في SnS PoS', 'Welcome to SnS PoS'), L('لنجهّز سوبرماركتك في خطوات قصيرة.', "Let's get your supermarket ready in a few short steps."))}
+      <div class="setup-actions">
+        <button class="btn brass" id="su-start">${L('ابدأ الآن', 'Get Started')}</button>
+      </div>
+      <div class="setup-recover">
+        <b>${L('مرحباً بعودتك. لنجهّز سوبرماركتك.', "Welcome back. Let's restore your supermarket.")}</b>
+        <p class="muted">${L('هل لديك نسخة احتياطية من جهاز سابق؟', 'Do you have a backup from another computer?')}</p>
+        <div class="row">
+          <button class="btn line" id="su-restore">${L('استعادة من نسخة احتياطية', 'Restore From Backup')}</button>
+          <button class="btn line" id="su-new">${L('الإعداد كمتجر جديد', 'Set Up As New')}</button>
+        </div>
+        <input type="file" id="su-restore-file" accept=".json,application/json" hidden>
+        <div class="err" id="su-err" hidden></div>
+      </div>`;
+  } else if (step === 'business') {
+    body = `${head(L('بيانات متجرك', 'Your store details'), L('نستخدم هذه البيانات في الفواتير والإيصالات.', 'We use these details on receipts and invoices.'))}
+      <div class="err" id="su-err" hidden></div>
+      <label class="ob-field"><span class="req">${L('اسم المتجر', 'Store name')}</span><input id="su-name" maxlength="120" value="${esc(se.name || '')}" placeholder="${L('سوبرماركت النور', 'Al Noor Supermarket')}"></label>
+      <div class="ob-grid">
+        <label class="ob-field">${L('الرقم الضريبي', 'VAT number')}<input id="su-vat" maxlength="20" inputmode="numeric" dir="ltr" value="${esc(se.vat || '')}"></label>
+        <label class="ob-field">${L('المدينة', 'City')}<input id="su-city" maxlength="80" value="${esc(se.city || '')}"></label>
+      </div>
+      <div class="ob-grid">
+        <label class="ob-field">${L('رقم الهاتف', 'Phone')}<input id="su-phone" maxlength="30" inputmode="tel" dir="ltr" value="${esc(st.phone || '')}"></label>
+        <label class="ob-field">${L('العنوان', 'Address')}<input id="su-addr" maxlength="200" value="${esc(se.address || '')}"></label>
+      </div>
+      <div class="row setup-nav" style="margin-top:14px">
+        <button class="btn line" id="su-back">${L('رجوع', 'Back')}</button>
+        <button class="btn brass grow" id="su-next">${L('متابعة', 'Continue')}</button>
+      </div>`;
+  } else if (step === 'money') {
+    const currencies = ['SAR', 'AED', 'KWD', 'QAR', 'BHD', 'OMR', 'EGP', 'USD'];
+    body = `${head(L('اللغة والعملة', 'Language and money'), L('يمكنك تغيير أي إعداد لاحقاً من الإعدادات.', 'You can change any of these later in Settings.'))}
+      <div class="ob-field"><span>${L('لغة التطبيق', 'App language')}</span>
+        <div class="row">
+          <button class="btn ${ar ? '' : 'line'}" id="su-lang-ar" type="button">العربية</button>
+          <button class="btn ${ar ? 'line' : ''}" id="su-lang-en" type="button">English</button>
+        </div>
+      </div>
+      <div class="ob-grid">
+        <label class="ob-field">${L('العملة', 'Currency')}<select id="su-currency">${currencies.map((c) => `<option value="${c}"${c === (st.currency || 'SAR') ? ' selected' : ''}>${c}</option>`).join('')}</select></label>
+        <label class="ob-field">${L('نسبة الضريبة %', 'VAT rate %')}<input id="su-vat-rate" type="number" min="0" max="100" value="${Number(st.vat_rate ?? 15)}"></label>
+      </div>
+      <div class="err" id="su-err" hidden></div>
+      <div class="row setup-nav" style="margin-top:14px">
+        <button class="btn line" id="su-back">${L('رجوع', 'Back')}</button>
+        <button class="btn brass grow" id="su-next">${L('متابعة', 'Continue')}</button>
+      </div>`;
+  } else if (step === 'printer') {
+    const list = state.printers || [];
+    const rows = list.map((p) => `<div class="setup-printer-row">
+        <div><b>${esc(p.name)}</b><div class="muted">${p.paper_width || 80} mm · ${p.transport === 'browser' ? L('نافذة الطباعة العادية', 'Normal print window') : L('طابعة شبكة', 'Network printer')}</div></div>
+        <div class="row">
+          <span class="pill ${p.last_status === 'online' ? '' : p.last_status === 'offline' ? 'no' : 'partial'}">${p.last_status === 'online' ? L('جاهزة', 'Ready') : p.last_status === 'offline' ? L('غير متصلة', 'Not connected') : L('لم تُختبر', 'Not tested')}</span>
+          <button class="btn line sm" data-su-test="${p.id}">${L('طباعة إيصال تجريبي', 'Print Test Receipt')}</button>
+        </div>
+      </div>`).join('');
+    body = `${head(L('طابعة الإيصالات', 'Choose your receipt printer'), L('اختر الطابعة أو أضف واحدة. يمكنك الاستمرار بدون طابعة الآن.', 'Choose a printer or add one. You can also continue without a printer for now.'))}
+      ${list.length ? `<div class="setup-printers">${rows}</div>` : `<p class="muted">${L('لا توجد طابعة مضافة بعد.', 'No printer added yet.')}</p>`}
+      <div class="card setup-printer-add">
+        <h2>${L('إضافة طابعة', 'Add a printer')}</h2>
+        <label class="field"><span>${L('اسم الطابعة', 'Printer name')}</span><input id="su-pr-name" maxlength="60" value="${L('طابعة الكاشير', 'Receipt printer')}"></label>
+        <label class="field"><span>${L('نوع الاتصال', 'Connection')}</span><select id="su-pr-transport">
+          <option value="agent">${L('طابعة على الشبكة أو USB (موصى به)', 'Network or USB printer (recommended)')}</option>
+          <option value="browser">${L('استخدام نافذة الطباعة العادية في Windows', 'Use the normal Windows print window')}</option>
+        </select></label>
+        <div id="su-pr-net">
+          <label class="field"><span>${L('عنوان الطابعة', 'Printer address')}</span><input id="su-pr-host" dir="ltr" placeholder="192.168.1.50"></label>
+          <p class="muted" style="font-size:12px">${L('اطبع صفحة معلومات من الطابعة لتجد العنوان، أو انظر الملصق أسفلها. مثال: 192.168.1.50', 'Print the printer information page to find the address, or look at the label under it. Example: 192.168.1.50')}</p>
+          <details class="adv-fold"><summary>${L('إعدادات متقدمة', 'Advanced Settings')}</summary>
+            <label class="field"><span>${L('المنفذ', 'Port')}</span><input id="su-pr-port" type="number" min="1" max="65535" value="9100" dir="ltr"></label>
+          </details>
+        </div>
+        <label class="field"><span>${L('حجم الورق', 'Paper size')}</span><select id="su-pr-paper"><option value="80">80 mm</option><option value="58">58 mm</option></select></label>
+        <div class="err" id="su-pr-err" hidden></div>
+        <button class="btn" id="su-pr-add">${L('حفظ الطابعة', 'Save Printer')}</button>
+      </div>
+      <div class="err" id="su-err" hidden></div>
+      <div class="row setup-nav" style="margin-top:14px">
+        <button class="btn line" id="su-back">${L('رجوع', 'Back')}</button>
+        <button class="btn brass grow" id="su-next">${L('متابعة', 'Continue')}</button>
+      </div>`;
+  } else if (step === 'products') {
+    const preview = state.setup.previewHtml || '';
+    body = `${head(L('أضف منتجاتك', 'Add your products'), L('استورد ملف المنتجات من الكاشير القديم أو من Excel، أو تخطَّ هذه الخطوة وأضف المنتجات لاحقاً.', 'Import your product file from your old till or Excel, or skip and add products later.'))}
+      <div class="card">
+        <p class="muted">${L('اختر ملف CSV أو TSV. يجب أن يحتوي الصف الأول على أسماء الأعمدة مثل: Product, Price, Barcode.', 'Choose a CSV or TSV file. The first row must have column names such as Product, Price and Barcode.')}</p>
+        <label class="field"><span>${L('ملف المنتجات', 'Product file')}</span><input type="file" id="su-import-file" accept=".csv,.tsv,.txt"></label>
+        <div id="su-preview">${preview}</div>
+        <div class="err" id="su-err" hidden></div>
+        <div class="row" style="margin-top:10px">
+          <button class="btn brass" id="su-import" ${state.setup.parsed ? '' : 'disabled'}>${L('استيراد المنتجات', 'Import Products')}</button>
+        </div>
+      </div>
+      <div class="row setup-nav" style="margin-top:14px">
+        <button class="btn line" id="su-back">${L('رجوع', 'Back')}</button>
+        <button class="btn line grow" id="su-skip">${L('تخطي الآن', 'Skip for Now')}</button>
+      </div>`;
+  } else {
+    body = `${head(L('احتفظ بنسخة آمنة', 'Keep a safe copy'), L('احتفظ بنسخة من بيانات سوبرماركتك في مكان آمن. يساعدك هذا على استعادة مبيعاتك ومخزونك إذا توقف جهازك عن العمل.', 'Keep a copy of your supermarket data somewhere safe. This helps you recover your sales and inventory if your computer stops working.'))}
+      <div class="card">
+        <p class="backup-last" id="su-backup-last">${backupStatusText()}</p>
+        <button class="btn" id="su-backup">${L('إنشاء نسخة احتياطية', 'Create Backup')}</button>
+        <p class="muted" style="font-size:12px;margin-top:8px">${L('يمكنك اختيار مجلد USB أو أي مجلد آمن عند الحفظ.', 'You can choose a USB drive or any safe folder when saving.')}</p>
+      </div>
+      <div class="err" id="su-err" hidden></div>
+      <div class="row setup-nav" style="margin-top:14px">
+        <button class="btn line" id="su-back">${L('رجوع', 'Back')}</button>
+        <button class="btn brass grow" id="su-finish">${L('إنهاء الإعداد', 'Finish Setup')}</button>
+      </div>`;
+  }
+
+  $app.innerHTML = `
+    <div class="onboard-wrap">
+      <div class="onboard setup-wizard">
+        <img class="onboard-logo" src="/brand/social/sns-pos-stacked-800x470.png" alt="SnS POS" width="200" height="118">
+        ${body}
+        <div class="ob-foot">
+          <button type="button" class="ghost" id="su-lang">${t('lang')}</button>
+          <button type="button" class="ghost" id="su-logout">${t('logout')}</button>
+        </div>
+      </div>
+    </div>`;
+
+  const showErr = (id, message) => {
+    const box = document.getElementById(id);
+    if (box) { box.textContent = message; box.hidden = false; }
+    else toast(message, true);
+  };
+  const go = (next) => { state.setup.step = next; render(); };
+  const errText = (e) => e?.message || friendlyMessage('generic', state.lang);
+
+  document.getElementById('su-lang')?.addEventListener('click', () => {
+    state.lang = state.lang === 'ar' ? 'en' : 'ar';
+    localStorage.setItem('pos_lang', state.lang);
+    render();
+  });
+  document.getElementById('su-logout')?.addEventListener('click', async () => {
+    try { await api('POST', '/api/logout'); } catch { /* ignore */ }
+    localStorage.removeItem(csrfKey); localStorage.removeItem(logoKey);
+    location.reload();
+  });
+  document.getElementById('su-start')?.addEventListener('click', () => go('business'));
+  document.getElementById('su-new')?.addEventListener('click', () => go('business'));
+  document.getElementById('su-back')?.addEventListener('click', () => {
+    if (step === 'business') go('welcome');
+    else if (step === 'money') go('business');
+    else if (step === 'printer') go('money');
+    else if (step === 'products') go('printer');
+    else if (step === 'backup') go('products');
+  });
+
+  if (step === 'welcome') {
+    document.getElementById('su-restore')?.addEventListener('click', () => document.getElementById('su-restore-file')?.click());
+    document.getElementById('su-restore-file')?.addEventListener('change', async (event) => {
+      const file = event.target.files?.[0];
+      event.target.value = '';
+      if (!file) return;
+      let data;
+      try { data = JSON.parse(await file.text()); } catch { return showErr('su-err', L('هذا الملف ليس نسخة احتياطية من SnS. اختر الملف الذي حفظته سابقاً.', 'That file is not a SnS backup. Choose the backup file you saved earlier.')); }
+      const verified = readBackupData(data);
+      if (!verified) return showErr('su-err', L('هذا الملف ليس نسخة احتياطية من SnS. اختر الملف الذي حفظته سابقاً.', 'That file is not a SnS backup. Choose the backup file you saved earlier.'));
+      confirmRestore(data, verified, async () => {
+        try { await api('POST', '/api/onboarding', {}); } catch { /* restore already finished */ }
+        state.needsOnboarding = false;
+        state.setup = null;
+        state.loaded = {}; state.dashboard = null; state.report = null; state.sales = [];
+        await loadData();
+        state.dataReady = true;
+        render();
+        toast(L('تمت استعادة سوبرماركتك بنجاح.', 'Your supermarket was restored successfully.'));
+      });
+    });
+  }
+
+  if (step === 'business') {
+    document.getElementById('su-next')?.addEventListener('click', async () => {
+      const name = document.getElementById('su-name').value.trim();
+      if (!name) return showErr('su-err', L('اكتب اسم المتجر للمتابعة.', 'Enter your store name to continue.'));
+      const button = document.getElementById('su-next');
+      button.disabled = true;
+      try {
+        const res = await api('PUT', '/api/settings', {
+          seller: {
+            name, vat: document.getElementById('su-vat').value.trim(),
+            city: document.getElementById('su-city').value.trim(),
+            address: document.getElementById('su-addr').value.trim(),
+          },
+          store: { phone: document.getElementById('su-phone').value.trim() },
+        });
+        state.settings = applyLocalLogo(res.settings);
+        go('money');
+      } catch (e) { showErr('su-err', errText(e)); button.disabled = false; }
+    });
+  }
+
+  if (step === 'money') {
+    document.getElementById('su-lang-ar')?.addEventListener('click', () => { state.lang = 'ar'; localStorage.setItem('pos_lang', 'ar'); render(); });
+    document.getElementById('su-lang-en')?.addEventListener('click', () => { state.lang = 'en'; localStorage.setItem('pos_lang', 'en'); render(); });
+    document.getElementById('su-next')?.addEventListener('click', async () => {
+      const button = document.getElementById('su-next');
+      button.disabled = true;
+      try {
+        const rate = Number(document.getElementById('su-vat-rate').value);
+        const res = await api('PUT', '/api/settings', {
+          store: {
+            currency: document.getElementById('su-currency').value,
+            vat_rate: Number.isFinite(rate) ? Math.max(0, Math.min(100, Math.round(rate))) : 15,
+          },
+        });
+        state.settings = applyLocalLogo(res.settings);
+        go('printer');
+      } catch (e) { showErr('su-err', errText(e)); button.disabled = false; }
+    });
+  }
+
+  if (step === 'printer') {
+    const netWrap = document.getElementById('su-pr-net');
+    const syncTransport = () => { if (netWrap) netWrap.hidden = document.getElementById('su-pr-transport')?.value === 'browser'; };
+    document.getElementById('su-pr-transport')?.addEventListener('change', syncTransport);
+    syncTransport();
+    document.getElementById('su-pr-add')?.addEventListener('click', async () => {
+      const button = document.getElementById('su-pr-add');
+      const transport = document.getElementById('su-pr-transport').value;
+      const host = document.getElementById('su-pr-host').value.trim();
+      if (transport !== 'browser' && !host) return showErr('su-pr-err', L('اكتب عنوان الطابعة، مثال: 192.168.1.50', 'Enter the printer address, for example 192.168.1.50'));
+      button.disabled = true;
+      try {
+        await api('POST', '/api/printers', {
+          name: document.getElementById('su-pr-name').value.trim() || L('طابعة الكاشير', 'Receipt printer'),
+          transport, host: transport === 'browser' ? '' : host,
+          port: transport === 'browser' ? 0 : Number(document.getElementById('su-pr-port').value) || 9100,
+          manufacturer: 'Generic ESC/POS', model: '', branch_id: state.branches.find((b) => b.active !== 0)?.id || state.branchId || 1,
+          terminal: '', paper_width: document.getElementById('su-pr-paper').value, copies: 1,
+          autocut: true, encoding: 'cp1256', arabic: true, drawer: false, is_default: true, enabled: true,
+        });
+        toast(L('تم حفظ الطابعة.', 'Printer saved.'));
+        render();
+      } catch (e) { showErr('su-pr-err', errText(e)); button.disabled = false; }
+    });
+    document.querySelectorAll('[data-su-test]').forEach((b) => b.addEventListener('click', async () => {
+      const p = (state.printers || []).find((x) => x.id === Number(b.dataset.suTest));
+      if (!p) return;
+      if (p.transport === 'browser') { toast(L('ستفتح نافذة الطباعة العادية عند بيع أول منتج.', 'The normal print window opens when you make your first sale.')); return; }
+      if (!printing) { toast(L('الطباعة غير جاهزة الآن. حاول مرة أخرى.', 'Printing is not ready yet. Please try again.'), true); return; }
+      b.disabled = true;
+      try {
+        const res = await printing.testReceipt(p);
+        toast(res?.ok ? L('تمت طباعة إيصال الاختبار.', 'Test receipt printed.') : (res?.error || L('تعذر الوصول إلى الطابعة. تأكد من تشغيلها واتصالها ثم حاول مرة أخرى.', `We couldn't reach your receipt printer. Check that it is on and connected, then try again.`)), !res?.ok);
+      } catch { toast(L('تعذر الوصول إلى الطابعة. تأكد من تشغيلها واتصالها ثم حاول مرة أخرى.', `We couldn't reach your receipt printer. Check that it is on and connected, then try again.`), true); }
+      b.disabled = false;
+    }));
+    document.getElementById('su-next')?.addEventListener('click', () => go('products'));
+  }
+
+  if (step === 'products') {
+    document.getElementById('su-import-file')?.addEventListener('change', async (event) => {
+      const file = event.target.files?.[0];
+      if (!file) return;
+      try {
+        const parsed = parseProductRows(await file.text(), { vatIncluded: state.settings.store?.vat_included !== false });
+        if (!parsed.products.length) {
+          state.setup.parsed = null; state.setup.previewHtml = '';
+          document.getElementById('su-preview').innerHTML = '';
+          document.getElementById('su-import').disabled = true;
+          return showErr('su-err', L('لم نجد منتجات في هذا الملف. تأكد أن الصف الأول يحتوي على أسماء الأعمدة مثل Product و Price.', 'We could not find products in this file. Check that the first row has column names such as Product and Price.'));
+        }
+        state.setup.parsed = parsed.products;
+        state.setup.previewHtml = `<div class="card" style="margin:8px 0"><b>${L('جاهز للاستيراد', 'Ready to import')}</b>
+          <div class="muted">${L('عدد المنتجات', 'Products')}: ${parsed.products.length}${parsed.skipped ? ` · ${L('صفوف تم تخطيها', 'rows skipped')}: ${parsed.skipped}` : ''}</div>
+          <div class="muted">${parsed.products.slice(0, 5).map((p) => esc(ar ? p.name_ar : p.name_en)).join(' · ')}</div></div>`;
+        document.getElementById('su-preview').innerHTML = state.setup.previewHtml;
+        document.getElementById('su-err').hidden = true;
+        document.getElementById('su-import').disabled = false;
+      } catch {
+        showErr('su-err', L('تعذر قراءة هذا الملف. تأكد أنه ملف CSV أو TSV ثم حاول مرة أخرى.', 'We could not read this file. Check that it is a CSV or TSV file and try again.'));
+      }
+    });
+    document.getElementById('su-import')?.addEventListener('click', async () => {
+      const products = state.setup.parsed;
+      if (!products || !products.length) return;
+      const button = document.getElementById('su-import');
+      button.disabled = true; button.textContent = L('جار الاستيراد...', 'Importing...');
+      try {
+        const CHUNK = 1500;
+        let inserted = 0, updated = 0;
+        for (let i = 0; i < products.length; i += CHUNK) {
+          const res = await api('POST', '/api/products/import', { products: products.slice(i, i + CHUNK), branch_id: state.branchId });
+          inserted += res.inserted || 0; updated += res.updated || 0;
+        }
+        state.setup.parsed = null; state.setup.previewHtml = '';
+        await loadData();
+        toast(L(`تم استيراد المنتجات بنجاح. جديد: ${inserted}، محدّث: ${updated}`, `Products imported successfully. New: ${inserted}, updated: ${updated}`));
+        go('backup');
+      } catch (e) { showErr('su-err', errText(e)); button.disabled = false; button.textContent = L('استيراد المنتجات', 'Import Products'); }
+    });
+    document.getElementById('su-skip')?.addEventListener('click', () => go('backup'));
+  }
+
+  if (step === 'backup') {
+    document.getElementById('su-backup')?.addEventListener('click', async () => {
+      const button = document.getElementById('su-backup');
+      button.disabled = true;
+      try {
+        const data = await api('GET', '/api/backup');
+        const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+        downloadBlob(blob, `sns-backup-${todayStr()}.json`);
+        backupDone();
+        const last = document.getElementById('su-backup-last');
+        if (last) last.textContent = backupStatusText();
+        toast(L('تم إنشاء نسختك الاحتياطية بنجاح.', 'Your backup was created successfully.'));
+      } catch {
+        showErr('su-err', L('تعذر إكمال نسختك الاحتياطية. مبيعاتك الحالية محفوظة. تأكد من توفر مساحة كافية وحاول مرة أخرى.', "We couldn't complete your backup. Your current sales are still saved. Check that you have enough storage space and try again."));
+      }
+      button.disabled = false;
+    });
+    document.getElementById('su-finish')?.addEventListener('click', async () => {
+      const button = document.getElementById('su-finish');
+      button.disabled = true;
+      try {
+        await api('POST', '/api/onboarding', {});
+        state.needsOnboarding = false;
+        state.setup = null;
+        state.loaded = {}; state.dashboard = null; state.report = null;
+        await loadData();
+        state.dataReady = true;
+        render();
+        toast(L('أنت جاهز للبيع.', "You're ready to sell."));
+      } catch (e) { showErr('su-err', errText(e)); button.disabled = false; }
+    });
+  }
+}
+
+// ---------- advanced settings and diagnostics (owner or technician only) ----------
+function viewAdvanced() {
+  if (!can('settings.manage')) {
+    return `<div class="page-head"><h1>${setupText('إعدادات متقدمة', 'Advanced Settings')}</h1></div>
+      <div class="card"><p class="muted">${setupText('هذه الصفحة متاحة لصاحب المتجر فقط.', 'This page is available to the store owner only.')}</p></div>`;
+  }
+  const L = setupText;
+  const online = navigator.onLine;
+  const pending = pendingCount();
+  const agent = printersUI?.agentState?.() || { checked: false, ok: false };
+  const sub = state.subscription || {};
+  const diag = [
+    `app_version: ${APP_VERSION}`,
+    `online: ${online}`,
+    `pending_sales: ${pending}`,
+    `store: ${tenantSlug || 'default'}`,
+    `user_role: ${state.user?.role || 'owner'}`,
+    `subscription_plan: ${sub.plan || '-'}`,
+    `subscription_expired: ${!!sub.expired}`,
+    `printer_agent: ${agent.checked ? (agent.ok ? 'connected' : 'not connected') : 'not checked'}`,
+    `printer_agent_url: ${agent.url || '-'}`,
+    `service_worker: ${navigator.serviceWorker?.controller ? 'active' : 'none'}`,
+    `last_backup: ${state.lastBackupAt || '-'}`,
+    `browser: ${navigator.userAgent}`,
+  ].join('\n');
+  return `<div class="page-head"><h1>${L('إعدادات متقدمة', 'Advanced Settings')}</h1></div>
+    <p class="muted">${L('هذه الصفحة للمسؤول أو الفني. لا تحتاجها للبيع اليومي.', 'This page is for the owner or technician. You do not need it for daily sales.')}</p>
+    <div class="card">
+      <h2>${L('حالة النظام', 'System status')}</h2>
+      <div class="adv-rows">
+        <div><span>${L('الاتصال', 'Connection')}</span><b>${online ? L('متصل بالإنترنت', 'Connected to the internet') : L('أنت تعمل دون إنترنت. يمكنك متابعة البيع.', 'Working offline. You can keep selling.')}</b></div>
+        <div><span>${L('المبيعات بانتظار الإرسال', 'Sales waiting to sync')}</span><b>${pending}</b></div>
+        <div><span>${L('المزامنة', 'Sync')}</span><b>${pending ? L('جار تحديث لوحة التحكم عبر الإنترنت.', 'Updating your online dashboard.') : L('كل شيء محدّث.', 'Everything is up to date.')}</b></div>
+        <div><span>${L('الاشتراك', 'Subscription')}</span><b>${sub.expired ? L('تعذر التحقق من الاشتراك. تحقق من الاتصال أو تواصل مع الدعم.', "We couldn't verify your subscription right now. Check your internet connection or contact support.") : L('الاشتراك ساري.', 'Subscription is active.')}</b></div>
+        <div><span>${L('طابعة الإيصالات', 'Receipt printer')}</span><b>${agent.checked && agent.ok ? L('الطابعة متصلة.', 'Printer connection is ready.') : L('لم يتم تأكيد الاتصال بالطابعة.', 'Printer connection is not confirmed.')}</b></div>
+      </div>
+      <div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap">
+        <button class="btn" id="adv-update">${L('التحقق من التحديثات', 'Check for Updates')}</button>
+        <button class="btn line" id="adv-settings">${L('فتح إعدادات المتجر', 'Open Store Settings')}</button>
+      </div>
+    </div>
+    <div class="card">
+      <h2>${L('التشخيص المفصل', 'Detailed diagnostics')}</h2>
+      <p class="muted">${L('معلومات تقنية للدعم والفني فقط.', 'Technical information for support and technicians only.')}</p>
+      <button class="btn line" id="adv-diag-toggle">${state.showDiagnostics ? L('إخفاء التشخيص', 'Hide Diagnostics') : L('إظهار التشخيص', 'Show Diagnostics')}</button>
+      <pre id="adv-diag" class="adv-diag" dir="ltr" ${state.showDiagnostics ? '' : 'hidden'}>${esc(diag)}</pre>
+    </div>
+    <p class="muted" style="font-size:12px">${L(`إصدار التطبيق ${APP_VERSION}`, `App version ${APP_VERSION}`)}</p>`;
+}
+function wireAdvanced() {
+  if (!can('settings.manage')) return;
+  document.getElementById('adv-settings')?.addEventListener('click', () => { state.view = 'settings'; render(); });
+  document.getElementById('adv-diag-toggle')?.addEventListener('click', () => {
+    state.showDiagnostics = !state.showDiagnostics;
+    render();
+  });
+  document.getElementById('adv-update')?.addEventListener('click', async () => {
+    const button = document.getElementById('adv-update');
+    button.disabled = true;
+    button.textContent = setupText('جار التحقق من التحديثات...', 'Checking for updates...');
+    try {
+      const reg = await navigator.serviceWorker?.getRegistration();
+      await reg?.update();
+    } catch { /* offline update check is silent */ }
+    setTimeout(() => location.reload(), 700);
+  });
+}
+
 function render() {
   document.documentElement.lang = state.lang;
   document.documentElement.dir = state.lang === 'ar' ? 'rtl' : 'ltr';
@@ -771,13 +1264,14 @@ function render() {
     ['nav_sales_group', ['dashboard', 'pos', 'sales', 'customers']],
     ['nav_stock_group', ['inventory', 'purchases', 'suppliers']],
     ['nav_money_group', ['cash', 'expenses', 'reports', 'insights']],
-    ['nav_admin_group', ['employees', 'branches', 'settings']],
-  ].map(([title, ids]) => [title, ids.filter((id) => allowed(id) && (id !== 'insights' || can('reports.view')))]).filter(([, ids]) => ids.length);
+    ['nav_admin_group', ['employees', 'branches', 'settings', 'advanced']],
+  ].map(([title, ids]) => [title, ids.filter((id) => allowed(id) && (id !== 'insights' || can('reports.view')) && (id !== 'advanced' || can('settings.manage')))]).filter(([, ids]) => ids.length);
   const labels = {
     dashboard: t('dashboard'), pos: t('pos'), sales: t('sales'), customers: t('customers'),
     inventory: t('inventory'), purchases: t('purchases'), suppliers: t('suppliers'),
     cash: t('cash_register'), expenses: t('expenses'), reports: t('reports'), insights: state.lang === 'ar' ? 'المركز الذكي' : 'Smart Center',
     employees: t('employees'), branches: t('branches'), settings: t('settings'),
+    advanced: state.lang === 'ar' ? 'إعدادات متقدمة' : 'Advanced Settings',
   };
   const visibleTabs = groups.flatMap(([, ids]) => ids);
   if (!visibleTabs.includes(state.view)) state.view = visibleTabs[0] || 'none';
@@ -861,6 +1355,7 @@ function renderView() {
   if (state.view === 'cash') return viewCash();
   if (state.view === 'employees') return viewEmployees();
   if (state.view === 'branches') return viewBranches();
+  if (state.view === 'advanced') return viewAdvanced();
   return viewSettings();
 }
 
@@ -3126,10 +3621,15 @@ function viewSettings() {
       ${sectionHead('06', t('settings_group_system'), t('settings_group_system_hint'))}
       <div class="settings-two-col">
         <div class="card">
-          <h2>${t('data_tools')}</h2>
-          <p class="muted" style="font-size:12px">${t('backup_hint')}</p>
-          <button class="btn" id="backup-btn">${t('backup')}</button>
-          <button class="btn line danger-text" id="reset-request-btn" style="margin-inline-start:8px">${t('req_reset')}</button>
+          <h2>${setupText('النسخ الاحتياطي', 'Backup')}</h2>
+          <p class="muted" style="font-size:12.5px">${setupText('احتفظ بنسخة من بيانات سوبرماركتك في مكان آمن. يساعدك هذا على استعادة مبيعاتك ومخزونك إذا توقف جهازك عن العمل.', 'Keep a copy of your supermarket data somewhere safe. This helps you recover your sales and inventory if your computer stops working.')}</p>
+          <p class="backup-last" id="backup-last">${backupStatusText()}</p>
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <button class="btn" id="backup-btn">${setupText('إنشاء نسخة احتياطية', 'Create Backup')}</button>
+            <button class="btn line" id="restore-btn">${setupText('استعادة نسخة احتياطية', 'Restore Backup')}</button>
+            <button class="btn line danger-text" id="reset-request-btn">${t('req_reset')}</button>
+          </div>
+          <input type="file" id="restore-file" accept=".json,application/json" hidden>
           <p class="muted" style="font-size:12px;margin-top:8px">${t('req_reset_hint')}</p>
         </div>
         <div class="card">
@@ -3259,41 +3759,37 @@ function wireSettings() {
     } catch (e) { settingsError(e); }
   });
   document.getElementById('reset-request-btn')?.addEventListener('click', () => requestApproval('reset_account', null, t('req_reset_label')));
+  document.getElementById('restore-btn')?.addEventListener('click', () => document.getElementById('restore-file')?.click());
   document.getElementById('restore-file')?.addEventListener('change', async (event) => {
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
     let data;
-    try { data = JSON.parse(await file.text()); } catch { return toast(t('restore_bad'), true); }
-    if (!data || typeof data !== 'object') return toast(t('restore_bad'), true);
-    openModal(`
-      <h2>${t('restore_title')}</h2>
-      <p class="muted" style="font-size:13px">${t('restore_warn')}</p>
-      <div class="err" id="restore-err" hidden></div>
-      <div class="row" style="margin-top:14px">
-        <button class="btn grow" id="restore-do">${t('restore_do')}</button>
-        <button class="btn line" id="restore-cancel">${t('cancel')}</button>
-      </div>`);
-    document.getElementById('restore-cancel').addEventListener('click', closeModal);
-    document.getElementById('restore-do').addEventListener('click', async () => {
-      const button = document.getElementById('restore-do');
-      button.disabled = true;
-      try {
-        await api('POST', '/api/backup', { backup: data });
-        closeModal();
-        state.report = null; state.dashboard = null; state.loaded = {}; state.sales = [];
-        await loadData();
-        render();
-        toast(t('restore_done'));
-      } catch (e) { modalError('restore-err', e); button.disabled = false; }
+    try { data = JSON.parse(await file.text()); } catch { return toast(setupText('هذا الملف ليس نسخة احتياطية من SnS. اختر الملف الذي حفظته سابقاً.', 'That file is not a SnS backup. Choose the backup file you saved earlier.'), true); }
+    const verified = readBackupData(data);
+    if (!verified) return toast(setupText('هذا الملف ليس نسخة احتياطية من SnS. اختر الملف الذي حفظته سابقاً.', 'That file is not a SnS backup. Choose the backup file you saved earlier.'), true);
+    confirmRestore(data, verified, async () => {
+      state.report = null; state.dashboard = null; state.loaded = {}; state.sales = [];
+      await loadData();
+      render();
+      toast(setupText('تمت استعادة النسخة الاحتياطية بنجاح.', 'Backup restored successfully.'));
     });
   });
   document.getElementById('backup-btn')?.addEventListener('click', async () => {
+    const button = document.getElementById('backup-btn');
+    button.disabled = true;
     try {
       const data = await api('GET', '/api/backup');
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
       downloadBlob(blob, `sns-backup-${todayStr()}.json`);
-    } catch (e) { settingsError(e); }
+      backupDone();
+      const last = document.getElementById('backup-last');
+      if (last) last.textContent = backupStatusText();
+      toast(setupText('تم إنشاء نسختك الاحتياطية بنجاح.', 'Your backup was created successfully.'));
+    } catch {
+      toast(setupText('تعذر إكمال نسختك الاحتياطية. مبيعاتك الحالية محفوظة. تأكد من توفر مساحة كافية وحاول مرة أخرى.', "We couldn't complete your backup. Your current sales are still saved. Check that you have enough storage space and try again."), true);
+    }
+    button.disabled = false;
   });
   document.getElementById('pw-save')?.addEventListener('click', async () => {
     try {
@@ -4752,6 +5248,7 @@ render = function () {
   else if (state.view === 'cash') wireCash();
   else if (state.view === 'employees') wireEmployees();
   else if (state.view === 'branches') wireBranches();
+  else if (state.view === 'advanced') wireAdvanced();
   else if (state.view === 'settings') wireSettings();
   alertsUI?.wireBell();
   recovery?.save();

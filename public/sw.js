@@ -1,14 +1,14 @@
 // Service worker for SnS PoS. Keeps the POS usable through internet interruptions:
 // the app shell, the printing modules and the last loaded catalogue are served
 // from cache when the network is unreachable.
-const SHELL = 'sns-shell-v2';
+const SHELL = 'sns-shell-v3';
 const API = 'sns-api-v1';
 const API_READS = /\/api\/(s\/[a-z0-9-]+\/)?(state|products|settings|customers|suppliers|permissions|printers)(\?.*)?$/;
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(SHELL).then((c) => Promise.all(
     ['/', '/index.html', '/css/app.css', '/js/app.js', '/js/smart.js', '/js/labels.js', '/js/code128.js', '/js/qr.js', '/js/offline.js', '/js/paper.js',
-      '/js/import.js', '/js/escpos.js', '/js/printing.js', '/js/printers-ui.js', '/js/alerts.js', '/js/recovery.js', '/site.webmanifest']
+      '/js/import.js', '/js/escpos.js', '/js/printing.js', '/js/printers-ui.js', '/js/alerts.js', '/js/recovery.js', '/js/friendly.js', '/site.webmanifest']
       .map((u) => c.add(u).catch(() => {})))).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', (e) => {
@@ -30,7 +30,7 @@ async function networkFirst(request, cacheName, ms, fallbackUrl) {
   } catch {
     const hit = await cache.match(request) || (fallbackUrl && await cache.match(fallbackUrl));
     if (hit) return hit;
-    return new Response(JSON.stringify({ error: { code: 'offline', message: 'No internet connection.' } }),
+    return new Response(JSON.stringify({ error: { code: 'offline', message: "You're currently offline. Your supermarket can continue selling." } }),
       { status: 503, headers: { 'content-type': 'application/json' } });
   }
 }

@@ -1,0 +1,170 @@
+// Customer-friendly messages for SnS PoS.
+// Ordinary customers must never see technical errors (HTTP codes, SQL, JSON,
+// stack traces, database or worker wording). Every failure is translated here
+// into plain language that says what happened, whether the work is safe, and
+// what to do next. Technical details stay in the protected diagnostics area.
+
+const MESSAGES = {
+  offline: {
+    en: "You're currently offline. Your supermarket can continue selling. Sales are saved on this computer and sent when the internet returns.",
+    ar: 'لا يوجد اتصال بالإنترنت حالياً. يمكنك متابعة البيع في السوبرماركت. تُحفظ المبيعات على هذا الجهاز وتُرسل عند عودة الاتصال.',
+  },
+  printer: {
+    en: "We couldn't reach your receipt printer. Your sales are safe. Check that the printer is on and connected, then try again.",
+    ar: 'تعذر الوصول إلى طابعة الإيصالات. مبيعاتك محفوظة. تأكد من تشغيل الطابعة واتصالها ثم حاول مرة أخرى.',
+  },
+  storage: {
+    en: 'Your computer is running low on storage. Your sales are saved. Please free up some space to keep SnS working properly.',
+    ar: 'مساحة التخزين على الجهاز منخفضة. مبيعاتك محفوظة. يرجى تفريغ بعض المساحة ليبقى SnS يعمل بشكل صحيح.',
+  },
+  backup: {
+    en: "We couldn't complete your backup. Your current sales are still saved. Check that you have enough storage space and try again.",
+    ar: 'تعذر إكمال النسخة الاحتياطية. مبيعاتك الحالية محفوظة. تأكد من توفر مساحة كافية ثم حاول مرة أخرى.',
+  },
+  subscription: {
+    en: "We couldn't verify your subscription right now. Your existing local sales remain available. Check your internet connection or contact support.",
+    ar: 'تعذر التحقق من اشتراكك الآن. مبيعاتك المحفوظة على الجهاز متاحة. تحقق من اتصال الإنترنت أو تواصل مع الدعم.',
+  },
+  server: {
+    en: "We're having trouble connecting. Please try again.",
+    ar: 'نواجه مشكلة في الاتصال. يرجى المحاولة مرة أخرى.',
+  },
+  busy: {
+    en: 'Your request is taking longer than expected. Please try again in a moment.',
+    ar: 'يستغرق طلبك وقتاً أطول من المتوقع. يرجى المحاولة بعد قليل.',
+  },
+  invalid: {
+    en: "We couldn't complete this request. Please try again.",
+    ar: 'تعذر إكمال هذا الطلب. يرجى المحاولة مرة أخرى.',
+  },
+  sync: {
+    en: 'Some of your latest information is still waiting to be uploaded. Your local POS is working normally.',
+    ar: 'بعض معلوماتك الأخيرة بانتظار الإرسال. نقطة البيع المحلية تعمل بشكل طبيعي.',
+  },
+  permission: {
+    en: "You don't have permission to do this. Ask the store owner to allow it.",
+    ar: 'لا تملك صلاحية تنفيذ هذا الإجراء. اطلب من صاحب المتجر السماح به.',
+  },
+  notfound: {
+    en: "We couldn't find that item. It may have been removed. Refresh the page and try again.",
+    ar: 'تعذر العثور على هذا العنصر. ربما تم حذفه. حدّث الصفحة وحاول مرة أخرى.',
+  },
+  rate: {
+    en: 'Too many tries. Please wait a moment and try again.',
+    ar: 'محاولات كثيرة. يرجى الانتظار قليلاً ثم حاول مرة أخرى.',
+  },
+  approval: {
+    en: 'This change needs approval to keep your current sales safe. Send a request from Settings and your provider will review it.',
+    ar: 'يحتاج هذا التغيير إلى موافقة للحفاظ على مبيعاتك الحالية. أرسل طلباً من الإعدادات وسيراجعه مزود الخدمة.',
+  },
+  generic: {
+    en: "We couldn't complete this request. Please try again.",
+    ar: 'تعذر إكمال هذا الطلب. يرجى المحاولة مرة أخرى.',
+  },
+};
+
+// Errors where the server text is already simple and useful to a customer.
+const KEEP_CODES = new Set([
+  'bad_credentials', 'email_required', 'weak_password', 'wrong_email', 'already_setup',
+  'name_required', 'duplicate_barcode', 'not_found', 'invalid', 'empty',
+]);
+
+const RULES = [
+  [/offline|no internet|failed to fetch|networkerror|load failed|network request/i, 'offline'],
+  [/sqlite|database is locked|d1_|storage error|transaction|constraint failed/i, 'busy'],
+  [/synchroni[sz]ation|sync queue|sync failed/i, 'sync'],
+  [/licen[cs]e|subscription|validation failed/i, 'subscription'],
+  [/approval/i, 'approval'],
+  [/printer|print job/i, 'printer'],
+  [/disk|storage space|quota exceeded|storage full/i, 'storage'],
+  [/backup/i, 'backup'],
+  [/timeout|timed out|aborted|took too long/i, 'busy'],
+  [/permission|forbidden|not allowed|unauthorized/i, 'permission'],
+  [/http\s*\d{3}|status code|internal server/i, 'server'],
+  [/json|unexpected token|syntaxerror|invalid api|response is not/i, 'invalid'],
+  [/rate limit|too many/i, 'rate'],
+  [/not found|\b404\b/i, 'notfound'],
+];
+
+const CODE_TO_KEY = {
+  offline: 'offline',
+  subscription_expired: 'subscription',
+  store_inactive: 'subscription',
+  not_found: 'notfound',
+  feature_disabled: 'permission',
+  permission: 'permission',
+  forbidden: 'permission',
+  slow_down: 'rate',
+  approval_required: 'approval',
+  printer_failed: 'printer',
+  offline_sync: 'sync',
+};
+
+const TECHNICAL = /sqlite|database|worker|durable object|json|sql|stack|trace|http \d{3}|status \d{3}|api|endpoint|undefined|null|exception|error:|errno|econn|timeout|csrf|cookie|token|sha-?256|hash|object\b|column|table\b|row \d+|wrangler|cloudflare/i;
+
+export const isTechnicalText = (text) => TECHNICAL.test(String(text ?? ''));
+
+export function friendlyMessage(input, lang = 'en') {
+  const key = lang === 'ar' ? 'ar' : 'en';
+  let code = '';
+  let text = '';
+  let status = 0;
+  if (input && typeof input === 'object') {
+    code = String(input.code || '');
+    text = String(input.message || input.error?.message || '');
+    status = Number(input.status || 0);
+  } else {
+    text = String(input ?? '');
+  }
+
+  const mapped = CODE_TO_KEY[code];
+  if (mapped) return MESSAGES[mapped][key];
+
+  if (!text) {
+    if (status === 401 || status === 403) return MESSAGES.permission[key];
+    if (status === 404) return MESSAGES.notfound[key];
+    if (status === 429) return MESSAGES.rate[key];
+    if (status >= 500) return MESSAGES.server[key];
+    return MESSAGES.generic[key];
+  }
+
+  if (KEEP_CODES.has(code) && !isTechnicalText(text) && text.length <= 140) return text;
+
+  for (const [pattern, name] of RULES) {
+    if (pattern.test(text)) return MESSAGES[name][key];
+  }
+
+  if (status === 401 || status === 403) return MESSAGES.permission[key];
+  if (status === 404) return MESSAGES.notfound[key];
+  if (status === 429) return MESSAGES.rate[key];
+  if (status >= 500) return MESSAGES.server[key];
+
+  if (isTechnicalText(text)) return MESSAGES.generic[key];
+
+  // A short plain message written for people can pass through.
+  if (text.length <= 180 && !/[{}\[\]<>]/.test(text)) return text;
+  return MESSAGES.generic[key];
+}
+
+// Short label for the always-visible connection status.
+export function connectionStatus({ online = true, pending = 0, failed = 0 } = {}, lang = 'en') {
+  const key = lang === 'ar' ? 'ar' : 'en';
+  if (failed > 0) {
+    return {
+      tone: 'warn',
+      en: `${failed} sale${failed === 1 ? '' : 's'} need your review.`,
+      ar: `${failed} عملية بيع تحتاج إلى مراجعتك.`,
+    }[key];
+  }
+  if (!online) {
+    return {
+      tone: 'warn',
+      en: pending ? `Working offline. ${pending} sale${pending === 1 ? '' : 's'} waiting to sync.` : 'Working offline. You can keep selling.',
+      ar: pending ? `أنت تعمل دون إنترنت. ${pending} عملية بانتظار الإرسال.` : 'أنت تعمل دون إنترنت. يمكنك متابعة البيع.',
+    }[key];
+  }
+  if (pending > 0) {
+    return { tone: 'ok', en: 'Updating your online dashboard.', ar: 'جار تحديث لوحة التحكم عبر الإنترنت.' }[key];
+  }
+  return { tone: 'ok', en: "You're ready to sell.", ar: 'أنت جاهز للبيع.' }[key];
+}

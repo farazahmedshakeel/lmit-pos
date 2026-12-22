@@ -1,3 +1,5 @@
+import { installerFor, fileSize } from './releases.js';
+
 const $app = document.getElementById('admin-app');
 const $modal = document.getElementById('admin-modal');
 
@@ -78,6 +80,7 @@ function render() {
     <div class="admin-top">
       <div class="brand"><img src="/brand/app-icon.svg" alt="" width="24" height="24">SnS <span>POS</span> <small>Platform</small></div>
       <div class="spacer"></div>
+      <a class="ghost" href="/download" target="_blank" rel="noopener" style="color:var(--cream-50)">Download page</a>
       <span class="admin-note">${esc(state.username || 'Admin')}</span>
       <button class="ghost" id="admin-account">Account</button>
       <button class="ghost" id="admin-logout">Sign out</button>
@@ -96,6 +99,18 @@ function render() {
         <div class="stat"><div class="v">${state.tenants.length - live - expired}</div><div class="k">Suspended</div></div>
         <div class="stat"><div class="v">${sar(subscriptionValue)}</div><div class="k">Active subscription value</div></div>
         <div class="stat"><div class="v">${endingSoon}</div><div class="k">Ending in 30 days</div></div>
+      </div>
+      <div class="card" style="margin-bottom:14px">
+        <div class="actions" style="justify-content:space-between;align-items:center">
+          <h2 style="margin:0">Windows installers (GitHub Releases)</h2>
+        </div>
+        <p class="admin-note">Installer files live on GitHub Releases, not in Cloudflare storage. Downloading needs no GitHub account and no GitHub credentials. You can open the public download page or grab each installer directly.</p>
+        <div class="actions" style="margin-top:10px">
+          <button class="btn sm" data-installer="user">Download User Installer</button>
+          <button class="btn line sm" data-installer="admin">Download Admin Installer</button>
+          <a class="btn line sm" href="/download" target="_blank" rel="noopener">Open public download page</a>
+        </div>
+        <div class="admin-note" id="installer-status" style="margin-top:8px"></div>
       </div>
       <div class="card" style="margin-bottom:14px">
         <div class="actions" style="justify-content:space-between;align-items:center">
@@ -146,6 +161,25 @@ function render() {
     </div>`;
 
   document.getElementById('admin-logout').addEventListener('click', logout);
+  $app.querySelectorAll('[data-installer]').forEach((b) => b.addEventListener('click', async () => {
+    const status = document.getElementById('installer-status');
+    const kind = b.dataset.installer;
+    b.disabled = true;
+    status.textContent = 'Finding the latest release on GitHub...';
+    try {
+      const item = await installerFor(kind);
+      if (item.direct) {
+        const details = [item.version, fileSize(item.size)].filter(Boolean).join(', ');
+        status.textContent = `Starting the ${kind === 'admin' ? 'admin' : 'user'} installer download${details ? ` (${details})` : ''}.`;
+      } else {
+        status.textContent = 'No direct installer file is published yet. You can download it from the GitHub releases page.';
+      }
+      window.open(item.url, '_blank', 'noopener');
+    } catch {
+      status.textContent = "We're having trouble connecting. Please try again.";
+    }
+    b.disabled = false;
+  }));
   document.getElementById('admin-account').addEventListener('click', changeAdminAccount);
   document.getElementById('create-store').addEventListener('submit', createStore);
   for (const [attr, verb] of [['approve', 'approve'], ['reject', 'reject']]) {
