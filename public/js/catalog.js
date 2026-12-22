@@ -270,6 +270,32 @@ export function get(id, branchId) {
   const hit = S.byId.get(Number(id));
   return hit ? present(hit, branchId) : null;
 }
+// Write a stock change straight into the local catalogue after a sale, void,
+// return or offline sale, so IndexedDB and the in-memory maps show the new
+// quantity immediately (including after a reload while offline). The next
+// catalogue sync replaces the record with the authoritative copy from D1.
+export function adjustLocalStock(id, qtyDelta, branchId) {
+  const p = S.byId.get(Number(id));
+  const delta = Number(qtyDelta) || 0;
+  if (!p || !delta) return;
+  const levels = { ...(p.stock_levels || {}) };
+  const levelKeys = Object.keys(levels);
+  const bid = Number(branchId) || (levelKeys.length ? Number(levelKeys[0]) : 1);
+  const base = levels[bid] !== undefined ? Number(levels[bid]) : Number(p.stock || 0);
+  levels[bid] = Math.round((base + delta) * 1000) / 1000;
+  p.stock_levels = levels;
+  p.stock = Math.round((Number(p.stock || 0) + delta) * 1000) / 1000;
+  indexProduct(p);
+  if (S.db) {
+    try {
+      const t = S.db.transaction('products', 'readwrite');
+      const request = t.objectStore('products').put(p);
+      request.onerror = () => {};
+      t.onerror = () => {};
+    } catch { /* the in-memory copy is already updated */ }
+  }
+}
+
 export function lookup(code) {
   const q = lower(String(code || '').trim());
   if (!q) return null;

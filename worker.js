@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS sales(
   payment TEXT NOT NULL, gross INTEGER NOT NULL, discount INTEGER NOT NULL DEFAULT 0,
   total INTEGER NOT NULL, net INTEGER NOT NULL, vat INTEGER NOT NULL,
   prev_hash TEXT NOT NULL, hash TEXT NOT NULL, qr TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'completed', voided_at INTEGER
+  status TEXT NOT NULL DEFAULT 'completed', voided_at INTEGER, client_ref TEXT
 );
 CREATE TABLE IF NOT EXISTS sale_items(
   sale_id INTEGER NOT NULL, product_id INTEGER, name_ar TEXT, name_en TEXT,
@@ -396,7 +396,7 @@ async function catalogDevice(env, request, slug) {
   const token = String(request.headers.get('x-device-token') || '');
   if (!id || token.length < 32) return null;
   try {
-    const row = await env.CATALOG.prepare('SELECT id, tenant_slug, revoked_at FROM devices WHERE id=? AND token_hash=?')
+    const row = await env.CATALOG.prepare('SELECT id, tenant_slug, revoked_at, last_seen_at, last_sync_version FROM devices WHERE id=? AND token_hash=?')
       .bind(id, await sha(token)).first();
     if (!row || row.tenant_slug !== slug || row.revoked_at) return null;
     return row;
@@ -426,10 +426,19 @@ async function catalogRead(env, request, url, slug, action) {
       }
     }
     const hasMore = rows.length === limit;
-    try {
-      await db.prepare('UPDATE devices SET last_seen_at=?, last_sync_version=? WHERE id=?')
-        .bind(Date.now(), hasMore ? Math.min(next, version) : version, device.id).run();
-    } catch { /* last seen is optional */ }
+    // Device bookkeeping is skipped when nothing changed and the device was
+    // seen recently. A quiet register polling with no catalogue changes then
+    // costs zero D1 writes.
+    const prevVersion = Number(device.last_sync_version || 0);
+    const nextCursor = hasMore ? Math.min(next, version) : version;
+    const advanced = hasMore || version !== prevVersion || nextCursor !== prevVersion;
+    const stale = Date.now() - Number(device.last_seen_at || 0) > 10 * 60_000;
+    if (advanced || stale) {
+      try {
+        await db.prepare('UPDATE devices SET last_seen_at=?, last_sync_version=? WHERE id=?')
+          .bind(Date.now(), hasMore ? nextCursor : Math.max(prevVersion, version), device.id).run();
+      } catch { /* last seen is optional */ }
+    }
     return json({ version, since: next, has_more: hasMore, server_version: version, count: Number(state?.product_count || 0), products, deleted });
   } catch (e) {
     console.error('Catalog read failed', e?.message || e);
@@ -500,22 +509,39 @@ const same = (a, b) => {
 // Bump this when the store schema or a one-time data fix changes. Cold starts
 // must not re-run CREATE / ALTER / index checks or the stock_levels backfill:
 // that backfill scans every product row on every wake.
-const POS_SCHEMA_VERSION = 2;
+const POS_SCHEMA_VERSION = 3;
 
 export class Pos extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
-    this.sql = ctx.storage.sql;
     this.ctx = ctx;
+    this._rawSql = ctx.storage.sql;
+    this.sql = this._meteredSql(this._rawSql);
+    this._startedAt = Date.now();
     this.mem = new Map();
     this.metrics = new Map();
     this._metric = null;
+    this._totals = { queries: 0, rows_read: 0, rows_written: 0, requests: 0 };
     this.cacheHits = 0;
     this.cacheMisses = 0;
+    this._persistedKeys = new Map();
     this._tenantSlug = null;
-    this._catalogIds = new Set();
-    this._catalogRemoved = new Set();
-    this._catalogAll = false;
+    // Catalogue changes are tracked per request context (see fetch), so two
+    // overlapping requests can never steal or clear each other's dirty ids.
+    this._catalogCtx = { ids: new Set(), removed: new Set(), all: false, membership: false };
+    Object.defineProperties(this, {
+      _catalogIds: { get: () => this._catalogCtx.ids, set: (v) => { this._catalogCtx.ids = v; } },
+      _catalogRemoved: { get: () => this._catalogCtx.removed, set: (v) => { this._catalogCtx.removed = v; } },
+      _catalogAll: { get: () => this._catalogCtx.all, set: (v) => { this._catalogCtx.all = !!v; } },
+      _catalogMembership: { get: () => this._catalogCtx.membership, set: (v) => { this._catalogCtx.membership = !!v; } },
+    });
+    this._pendingCatalogIds = new Set();
+    this._pendingCatalogRemoved = new Set();
+    this._pendingCatalogAll = false;
+    this._pendingCatalogMembership = false;
+    this._catalogDrain = Promise.resolve();
+    this._catalogDirtyLoaded = false;
+    this._catalogDirtyPersisted = false;
     ctx.blockConcurrencyWhile(() => {
       let version = 0;
       try { version = Number(this.getSetting('schema_version')) || 0; } catch { /* brand-new database: settings does not exist yet */ }
@@ -555,7 +581,12 @@ export class Pos extends DurableObject {
       const secols = this.sql.exec('PRAGMA table_info(sessions)').toArray().map((c) => c.name);
       for (const [col, type] of [['employee_id', 'INTEGER'], ['role', "TEXT NOT NULL DEFAULT 'owner'"]])
         if (!secols.includes(col)) this.sql.exec(`ALTER TABLE sessions ADD COLUMN ${col} ${type}`);
-      try { this.sql.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_sales_client_ref ON sales(client_ref) WHERE client_ref IS NOT NULL AND client_ref <> ''"); } catch { /* older duplicate references: lookup still protects */ }
+      try { this.sql.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_sales_client_ref ON sales(client_ref) WHERE client_ref IS NOT NULL AND client_ref <> ''"); }
+      catch {
+        // Older databases can contain duplicate client references from before the
+        // reference was stored atomically. Keep a lookup index; duplicates need review.
+        try { this.sql.exec("CREATE INDEX IF NOT EXISTS idx_sales_client_ref_lookup ON sales(client_ref) WHERE client_ref IS NOT NULL AND client_ref <> ''"); } catch { /* keep booting */ }
+      }
       // Indexes for the real access paths: catalogue lookup/paging, checkout history,
       // reports and dashboards. Each one backs a filter or sort that runs often.
       for (const sql of [
@@ -570,58 +601,49 @@ export class Pos extends DurableObject {
         "CREATE INDEX IF NOT EXISTS idx_products_active_cat ON products(active, category)",
         "CREATE INDEX IF NOT EXISTS idx_products_active_name_en ON products(active, name_en COLLATE NOCASE, id)",
         "CREATE INDEX IF NOT EXISTS idx_products_active_name_ar ON products(active, name_ar, id)",
-        "CREATE INDEX IF NOT EXISTS idx_products_active_cat_name_en ON products(active, category, name_en COLLATE NOCASE, id)",
-        "CREATE INDEX IF NOT EXISTS idx_products_active_cat_name_ar ON products(active, category, name_ar, id)",
-        "CREATE INDEX IF NOT EXISTS idx_products_active_price ON products(active, price, id)",
-        "CREATE INDEX IF NOT EXISTS idx_products_active_supplier ON products(active, supplier_id)",
-        "CREATE INDEX IF NOT EXISTS idx_products_active_unit ON products(active, unit)",
         "CREATE INDEX IF NOT EXISTS idx_products_active_expiry ON products(active, expiry)",
-        "CREATE INDEX IF NOT EXISTS idx_stock_levels_branch ON stock_levels(branch_id, product_id)",
         "CREATE INDEX IF NOT EXISTS idx_sale_items_sale ON sale_items(sale_id)",
-        "CREATE INDEX IF NOT EXISTS idx_sale_items_product ON sale_items(product_id)",
         "CREATE INDEX IF NOT EXISTS idx_sales_branch_ts ON sales(branch_id, ts)",
         "CREATE INDEX IF NOT EXISTS idx_sales_branch_status_ts ON sales(branch_id, status, kind, ts)",
         "CREATE INDEX IF NOT EXISTS idx_sales_ts ON sales(ts)",
         "CREATE INDEX IF NOT EXISTS idx_returns_branch_ts ON returns(branch_id, ts)",
         "CREATE INDEX IF NOT EXISTS idx_return_items_return ON return_items(return_id)",
-        "CREATE INDEX IF NOT EXISTS idx_return_items_product ON return_items(product_id)",
         "CREATE INDEX IF NOT EXISTS idx_expenses_branch_ts ON expenses(branch_id, ts)",
         "CREATE INDEX IF NOT EXISTS idx_stock_moves_branch_ts ON stock_moves(branch_id, ts)",
         "CREATE INDEX IF NOT EXISTS idx_stock_moves_product ON stock_moves(product_id, branch_id)",
         "CREATE INDEX IF NOT EXISTS idx_purchases_ts ON purchases(ts)",
         "CREATE INDEX IF NOT EXISTS idx_purchases_supplier ON purchases(supplier_id, ts)",
         "CREATE INDEX IF NOT EXISTS idx_purchase_items_purchase ON purchase_items(purchase_id)",
-        "CREATE INDEX IF NOT EXISTS idx_purchase_items_product ON purchase_items(product_id)",
         "CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_log(ts)",
         "CREATE INDEX IF NOT EXISTS idx_alerts_branch ON alerts(branch_id, id)",
         "CREATE INDEX IF NOT EXISTS idx_cash_sessions_branch_status ON cash_sessions(branch_id, status, opened_at)",
         "CREATE INDEX IF NOT EXISTS idx_cash_moves_session ON cash_moves(session_id)",
         "CREATE INDEX IF NOT EXISTS idx_payments_sale ON payments(sale_id)",
         "CREATE INDEX IF NOT EXISTS idx_print_jobs_status ON print_jobs(status, id)",
-        "CREATE INDEX IF NOT EXISTS idx_customers_customer ON customers(id)",
-        "CREATE INDEX IF NOT EXISTS idx_suppliers_supplier ON suppliers(id)",
         "CREATE INDEX IF NOT EXISTS idx_change_requests_status ON change_requests(status, id)",
-      ]) { try { this.sql.exec(sql); } catch { /* keep booting if an old table shape rejects an index */ } }
+      ]) { try { this.sql.exec(sql); } catch { /* keep booting if an old index name is in use */ } }
+      // schema v3: drop indexes that were duplicated, unused, or only added a
+      // write to every sale / import line. Evidence: dev-tools/explain-indexes.mjs.
+      for (const sql of [
+        'DROP INDEX IF EXISTS idx_products_active_cat_name_en',
+        'DROP INDEX IF EXISTS idx_products_active_cat_name_ar',
+        'DROP INDEX IF EXISTS idx_products_active_price',
+        'DROP INDEX IF EXISTS idx_products_active_supplier',
+        'DROP INDEX IF EXISTS idx_products_active_unit',
+        'DROP INDEX IF EXISTS idx_stock_levels_branch',
+        'DROP INDEX IF EXISTS idx_sale_items_product',
+        'DROP INDEX IF EXISTS idx_return_items_product',
+        'DROP INDEX IF EXISTS idx_purchase_items_product',
+        'DROP INDEX IF EXISTS idx_customers_customer',
+        'DROP INDEX IF EXISTS idx_suppliers_supplier',
+      ]) { try { this.sql.exec(sql); } catch { /* keep booting */ } }
       // Full-text search for the product catalogue (barcode, SKU, names, variant).
       // External-content table: no duplicate product data is stored.
       try {
         this.sql.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS products_fts USING fts5(
           name_ar, name_en, barcode, sku, variant_label,
           content='products', content_rowid='id', tokenize='unicode61 remove_diacritics 2')`);
-        this.sql.exec('DROP TRIGGER IF EXISTS products_fts_au');
-        for (const sql of [
-          `CREATE TRIGGER IF NOT EXISTS products_fts_ai AFTER INSERT ON products BEGIN
-             INSERT INTO products_fts(rowid,name_ar,name_en,barcode,sku,variant_label)
-             VALUES(new.id,new.name_ar,new.name_en,new.barcode,new.sku,new.variant_label); END`,
-          `CREATE TRIGGER IF NOT EXISTS products_fts_ad AFTER DELETE ON products BEGIN
-             INSERT INTO products_fts(products_fts,rowid,name_ar,name_en,barcode,sku,variant_label)
-             VALUES('delete',old.id,old.name_ar,old.name_en,old.barcode,old.sku,old.variant_label); END`,
-          `CREATE TRIGGER IF NOT EXISTS products_fts_au AFTER UPDATE OF name_ar,name_en,barcode,sku,variant_label ON products BEGIN
-             INSERT INTO products_fts(products_fts,rowid,name_ar,name_en,barcode,sku,variant_label)
-             VALUES('delete',old.id,old.name_ar,old.name_en,old.barcode,old.sku,old.variant_label);
-             INSERT INTO products_fts(rowid,name_ar,name_en,barcode,sku,variant_label)
-             VALUES(new.id,new.name_ar,new.name_en,new.barcode,new.sku,new.variant_label); END`,
-        ]) this.sql.exec(sql);
+        this.createFtsTriggers();
         const hasProduct = !!this.one('SELECT 1 AS n FROM products LIMIT 1');
         if (hasProduct && !this.getSetting('fts_built')) {
           this.sql.exec("INSERT INTO products_fts(products_fts) VALUES('rebuild')");
@@ -677,20 +699,34 @@ export class Pos extends DurableObject {
   }
   one(query, ...params) {
     const rows = this.sql.exec(query, ...params).toArray();
-    this._noteRead(rows.length, query);
     return rows[0];
   }
   all(query, ...params) {
-    const rows = this.sql.exec(query, ...params).toArray();
-    this._noteRead(rows.length, query);
-    return rows;
+    return this.sql.exec(query, ...params).toArray();
   }
-  _noteRead(rows, query) {
-    const m = this._metric;
-    if (!m) return;
-    m.queries += 1;
-    m.rows += rows;
-    if (rows > m.worst_rows) { m.worst_rows = rows; m.worst_query = this._fingerprint(query); }
+  // Every statement goes through one thin wrapper so the SQLite cursor
+  // counters (rowsRead / rowsWritten) are added to in-memory metrics. The
+  // wrapper never writes to the database and never changes query results.
+  _meteredSql(raw) {
+    return {
+      exec: (query, ...params) => {
+        const cursor = raw.exec(query, ...params);
+        const rows = cursor && typeof cursor.toArray === 'function' ? cursor.toArray() : [];
+        const reads = Number(cursor?.rowsRead) || 0;
+        const writes = Number(cursor?.rowsWritten) || 0;
+        const metric = this._metric;
+        if (metric) {
+          metric.queries += 1;
+          metric.rows_read += reads;
+          metric.rows_written += writes;
+          if (writes > 0) metric.write_queries += 1;
+          if (reads > metric.worst_rows_read) { metric.worst_rows_read = reads; metric.worst_query = this._fingerprint(query); }
+        }
+        const totals = this._totals;
+        if (totals) { totals.queries += 1; totals.rows_read += reads; totals.rows_written += writes; }
+        return { toArray: () => rows, rowsRead: reads, rowsWritten: writes };
+      },
+    };
   }
   _fingerprint(query) {
     return String(query || '').replace(/\s+/g, ' ').replace(/'[^']*'/g, '?').replace(/\b\d+\b/g, '?').slice(0, 180);
@@ -709,6 +745,7 @@ export class Pos extends DurableObject {
           if (this.mem.size > 200) this.mem.clear();
           this.mem.set(key, { val: saved.val, exp: saved.exp });
         }
+        this._persistedKeys?.set(key, saved.exp);
         this.cacheHits += 1;
         return saved.val;
       }
@@ -719,16 +756,74 @@ export class Pos extends DurableObject {
       if (this.mem.size > 200) this.mem.clear();
       this.mem.set(key, { val, exp: now + ttl });
     }
-    if (persist) this.setSetting(`pcache:${key}`, { val, exp: now + ttl });
+    if (persist) {
+      this.setSetting(`pcache:${key}`, { val, exp: now + ttl });
+      this._persistedKeys?.set(key, now + ttl);
+    }
     return val;
   }
   cacheClear() {
     if (this.mem) this.mem.clear();
+    this._persistedKeys?.clear();
     try { this.sql.exec("DELETE FROM settings WHERE key LIKE 'pcache:%'"); } catch { /* keep going */ }
   }
   cacheDrop(prefixes) {
-    if (!this.mem) return;
-    for (const key of [...this.mem.keys()]) if (prefixes.some((p) => key.startsWith(p))) this.mem.delete(key);
+    if (this.mem) for (const key of [...this.mem.keys()]) if (prefixes.some((p) => key.startsWith(p))) this.mem.delete(key);
+    // Also remove persisted copies this object knows about, so a later wake
+    // cannot serve a value that was already invalidated.
+    if (this._persistedKeys) {
+      for (const key of [...this._persistedKeys.keys()]) {
+        if (!prefixes.some((p) => key.startsWith(p))) continue;
+        this._persistedKeys.delete(key);
+        try { this.sql.exec('DELETE FROM settings WHERE key=?', `pcache:${key}`); } catch { /* keep going */ }
+      }
+    }
+  }
+  branchCount() {
+    return Number(this.cacheGet('branches:count', 60_000, () => Number(this.one('SELECT COUNT(*) AS n FROM branches')?.n || 0))) || 0;
+  }
+  createFtsTriggers() {
+    // Replace the update trigger so older databases pick up the WHEN guard:
+    // an UPDATE that sets the name/barcode columns to their existing values
+    // (price edit, stock edit, import update) must not rewrite the FTS index.
+    this.sql.exec('DROP TRIGGER IF EXISTS products_fts_au');
+    for (const sql of [
+      `CREATE TRIGGER IF NOT EXISTS products_fts_ai AFTER INSERT ON products BEGIN
+         INSERT INTO products_fts(rowid,name_ar,name_en,barcode,sku,variant_label)
+         VALUES(new.id,new.name_ar,new.name_en,new.barcode,new.sku,new.variant_label); END`,
+      `CREATE TRIGGER IF NOT EXISTS products_fts_ad AFTER DELETE ON products BEGIN
+         INSERT INTO products_fts(products_fts,rowid,name_ar,name_en,barcode,sku,variant_label)
+         VALUES('delete',old.id,old.name_ar,old.name_en,old.barcode,old.sku,old.variant_label); END`,
+      `CREATE TRIGGER IF NOT EXISTS products_fts_au AFTER UPDATE OF name_ar,name_en,barcode,sku,variant_label ON products
+         WHEN old.name_ar IS NOT new.name_ar OR old.name_en IS NOT new.name_en
+           OR old.barcode IS NOT new.barcode OR old.sku IS NOT new.sku
+           OR old.variant_label IS NOT new.variant_label
+         BEGIN
+           INSERT INTO products_fts(products_fts,rowid,name_ar,name_en,barcode,sku,variant_label)
+           VALUES('delete',old.id,old.name_ar,old.name_en,old.barcode,old.sku,old.variant_label);
+           INSERT INTO products_fts(rowid,name_ar,name_en,barcode,sku,variant_label)
+           VALUES(new.id,new.name_ar,new.name_en,new.barcode,new.sku,new.variant_label); END`,
+    ]) this.sql.exec(sql);
+  }
+  // Bulk imports drop the FTS triggers, write rows, then rebuild the index once
+  // and put the triggers back. If the import fails its transaction rolls back,
+  // which also restores the triggers.
+  ftsDefer() {
+    this._ftsDeferred = false;
+    try {
+      this.sql.exec('DROP TRIGGER IF EXISTS products_fts_ai');
+      this.sql.exec('DROP TRIGGER IF EXISTS products_fts_au');
+      this.sql.exec('DROP TRIGGER IF EXISTS products_fts_ad');
+      this._ftsDeferred = true;
+    } catch { this._ftsDeferred = false; }
+  }
+  ftsRestore(rebuild = true) {
+    if (!this._ftsDeferred) return;
+    this._ftsDeferred = false;
+    if (rebuild) {
+      try { this.sql.exec("INSERT INTO products_fts(products_fts) VALUES('rebuild')"); } catch { /* search falls back to LIKE */ }
+    }
+    try { this.createFtsTriggers(); } catch { /* next schema bump recreates the triggers */ }
   }
   rebuildLowStockIndex() {
     this.sql.exec('DELETE FROM low_stock_index');
@@ -751,8 +846,9 @@ export class Pos extends DurableObject {
     }
   }
   run(query, ...params) {
-    this.sql.exec(query, ...params).toArray();
-    return this.one('SELECT last_insert_rowid() AS id').id;
+    // RETURNING id saves the extra SELECT last_insert_rowid() statement.
+    const rows = this.sql.exec(`${query} RETURNING id`, ...params).toArray();
+    return rows[0]?.id;
   }
   // Insert backup rows into a table, using only the columns the table has.
   restoreRows(table, rows) {
@@ -802,29 +898,79 @@ export class Pos extends DurableObject {
   stockAt(productId, branchId) {
     const row = this.one('SELECT qty FROM stock_levels WHERE product_id=? AND branch_id=?', productId, branchId);
     if (row) return Number(row.qty);
+    // A branch with no row yet starts at 0 once the product has any branch
+    // rows. Only products that predate stock_levels fall back to products.stock.
+    if (this.one('SELECT 1 AS n FROM stock_levels WHERE product_id=? LIMIT 1', productId)) return 0;
     const product = this.one('SELECT stock FROM products WHERE id=?', productId);
     return Number(product?.stock || 0);
   }
+  // Recompute the total from the branch levels. Maintenance helper; the hot
+  // path (setStock) avoids the SUM when the store has a single branch.
   syncStock(productId) {
     const total = Number(this.one('SELECT COALESCE(SUM(qty),0) AS n FROM stock_levels WHERE product_id=?', productId)?.n || 0);
-    this.sql.exec('UPDATE products SET stock=? WHERE id=?', total, productId);
+    const current = this.one('SELECT stock FROM products WHERE id=?', productId);
+    if (current && Number(current.stock) !== total) this.sql.exec('UPDATE products SET stock=? WHERE id=?', total, productId);
     return total;
   }
-  setStock(productId, branchId, qty, { kind = 'adjust', ref = '', note = '', employee = '' } = {}) {
-    this._catalogIds?.add(Number(productId));
-    const before = this.stockAt(productId, branchId);
+  // Change one branch level. Writes only what actually changed:
+  //  - identical quantity: nothing is written
+  //  - products.stock is updated only when the total differs
+  //  - low_stock_index is touched only when this branch crosses the low level
+  //    (or when an already-low product gets a new quantity)
+  setStock(productId, branchId, qty, { kind = 'adjust', ref = '', note = '', employee = '', knownBefore, knownExists } = {}) {
+    const product = this.one('SELECT stock, low_stock, active, name_ar, name_en FROM products WHERE id=?', productId);
+    let level;
+    if (knownBefore !== undefined) level = knownExists ? { qty: knownBefore } : null;
+    else level = this.one('SELECT qty FROM stock_levels WHERE product_id=? AND branch_id=?', productId, branchId);
+    let before;
+    if (knownBefore !== undefined) before = Number(knownBefore);
+    else if (level) before = Number(level.qty);
+    else if (this.one('SELECT 1 AS n FROM stock_levels WHERE product_id=? LIMIT 1', productId)) before = 0;
+    else before = Number(product?.stock || 0);
     const next = Math.round(qty * 1000) / 1000;
-    this.sql.exec(`INSERT INTO stock_levels(product_id,branch_id,qty) VALUES(?,?,?)
-      ON CONFLICT(product_id,branch_id) DO UPDATE SET qty=excluded.qty`, productId, branchId, next);
-    this.sql.exec('INSERT INTO stock_moves(ts,product_id,branch_id,qty,kind,ref,note,employee,balance) VALUES(?,?,?,?,?,?,?,?,?)',
-      Date.now(), productId, branchId, next - before, kind, ref, note, employee, next);
-    this.syncStock(productId);
-    if (!this._bulk) this.lowStockRefresh(productId);
+    if (level && before === next) return next;
+    if (!product) return before;
+    this._catalogIds?.add(Number(productId));
+    if (level) this.sql.exec('UPDATE stock_levels SET qty=? WHERE product_id=? AND branch_id=?', next, productId, branchId);
+    else this.sql.exec('INSERT INTO stock_levels(product_id,branch_id,qty) VALUES(?,?,?)', productId, branchId, next);
+    if (next !== before) {
+      this.sql.exec('INSERT INTO stock_moves(ts,product_id,branch_id,qty,kind,ref,note,employee,balance) VALUES(?,?,?,?,?,?,?,?,?)',
+        Date.now(), productId, branchId, next - before, kind, ref, note, employee, next);
+    }
+    // With a single branch the total is this branch's quantity, so no SUM query.
+    let total = next;
+    if (this.branchCount() > 1) {
+      total = Number(this.one('SELECT COALESCE(SUM(qty),0) AS n FROM stock_levels WHERE product_id=?', productId)?.n || 0);
+    }
+    if (Number(product.stock) !== total) this.sql.exec('UPDATE products SET stock=? WHERE id=?', total, productId);
+    const low = Number(product.low_stock) || 0;
+    const wasLow = before <= low;
+    const isLow = next <= low;
+    const active = Number(product.active) !== 0;
+    if (!active) {
+      if (wasLow) this.sql.exec('DELETE FROM low_stock_index WHERE branch_id=? AND product_id=?', branchId, productId);
+    } else if (isLow) {
+      if (!wasLow || next !== before) {
+        this.sql.exec('INSERT OR REPLACE INTO low_stock_index(branch_id,product_id,name_ar,name_en,low_stock,stock) VALUES(?,?,?,?,?,?)',
+          branchId, productId, product.name_ar, product.name_en, product.low_stock, next);
+      }
+    } else if (wasLow) {
+      this.sql.exec('DELETE FROM low_stock_index WHERE branch_id=? AND product_id=?', branchId, productId);
+    }
     this.cacheDrop(['alerts:', 'dashboard:', 'legacyreport:', 'insights', 'posstats:', 'products:summary:']);
     return next;
   }
   adjustStock(productId, branchId, delta, meta = {}) {
-    return this.setStock(productId, branchId, this.stockAt(productId, branchId) + Number(delta || 0), meta);
+    const d = Math.round(Number(delta || 0) * 1000) / 1000;
+    if (!d) return this.stockAt(productId, branchId);
+    const level = this.one('SELECT qty FROM stock_levels WHERE product_id=? AND branch_id=?', productId, branchId);
+    let current = level ? Number(level.qty) : 0;
+    if (!level) {
+      const hasLevels = this.one('SELECT 1 AS n FROM stock_levels WHERE product_id=? LIMIT 1', productId);
+      if (!hasLevels) current = Number(this.one('SELECT stock FROM products WHERE id=?', productId)?.stock || 0);
+    }
+    return this.setStock(productId, branchId, Math.round((current + d) * 1000) / 1000,
+      { ...meta, knownBefore: current, knownExists: !!level });
   }
   audit(user, action, entity, entityId, detail, branchId = 1) {
     if (entity === 'product' && Number(entityId) > 0) this._catalogIds?.add(Number(entityId));
@@ -947,11 +1093,16 @@ export class Pos extends DurableObject {
       const target = req.target_id;
       if (req.kind === 'delete_product') {
         this._catalogIds?.add(Number(target));
-        const used = this.one('SELECT COUNT(*) AS n FROM sale_items WHERE product_id=?', target).n;
-        if (used) this.sql.exec('UPDATE products SET active=0 WHERE id=?', target);
-        else {
+        this._catalogMembership = true;
+        const used = this.one('SELECT 1 AS n FROM stock_moves WHERE product_id=? LIMIT 1', target)
+          || this.one('SELECT 1 AS n FROM sale_items WHERE product_id=? LIMIT 1', target);
+        if (used) {
+          this.sql.exec('UPDATE products SET active=0 WHERE id=?', target);
+          this.sql.exec('DELETE FROM low_stock_index WHERE product_id=?', target);
+        } else {
           this.sql.exec('DELETE FROM products WHERE id=?', target);
           this.sql.exec('DELETE FROM stock_levels WHERE product_id=?', target);
+          this.sql.exec('DELETE FROM low_stock_index WHERE product_id=?', target);
         }
       } else if (req.kind === 'delete_customer') {
         this.sql.exec('UPDATE customers SET active=0 WHERE id=?', target);
@@ -1069,11 +1220,14 @@ export class Pos extends DurableObject {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, '') || '/';
     const op = `${request.method} ${path.replace(/\/\d+/g, '/:id')}`;
-    const metric = { op, queries: 0, rows: 0, worst_rows: 0, worst_query: '', at: Date.now() };
+    const started = Date.now();
+    const isWrite = request.method !== 'GET' && request.method !== 'HEAD';
+    const metric = { op, queries: 0, rows_read: 0, rows_written: 0, write_queries: 0, worst_rows_read: 0, worst_query: '', at: started, is_write: isWrite };
+    const prevMetric = this._metric;
+    const prevCatalogCtx = this._catalogCtx;
+    const catalogCtx = { ids: new Set(), removed: new Set(), all: false, membership: false };
     this._metric = metric;
-    this._catalogIds = new Set();
-    this._catalogRemoved = new Set();
-    this._catalogAll = false;
+    this._catalogCtx = catalogCtx;
     try {
       const headerSlug = request.headers.get('x-tenant-slug') || '';
       if (!this._tenantSlug) {
@@ -1081,23 +1235,45 @@ export class Pos extends DurableObject {
       }
       if (!this._tenantSlug && headerSlug) { this._tenantSlug = headerSlug; this.setSetting('tenant_slug', headerSlug); }
       const response = await this.route(request, url, path);
-      try { await this.flushCatalog(); } catch (e) { console.error('Catalog mirror failed', e?.message || e); }
+      this._metric = prevMetric;
+      const fullMirror = catalogCtx.all;
+      const hasCatalogWork = fullMirror || catalogCtx.ids.size || catalogCtx.removed.size
+        || this._pendingCatalogIds.size || this._pendingCatalogRemoved.size || this._pendingCatalogAll || !this._catalogDirtyLoaded;
+      if (hasCatalogWork) {
+        const pending = this.scheduleCatalogFlush(catalogCtx);
+        // Checkout and full rebuilds never wait for the cloud catalogue copy.
+        // Other product/stock writes keep the synchronous mirror so a device
+        // that syncs right after a product edit sees the change immediately.
+        if ((fullMirror || op === 'POST /api/sales') && this.ctx && typeof this.ctx.waitUntil === 'function') this.ctx.waitUntil(pending);
+        else await pending;
+      }
       return response;
     } catch (error) {
       if (error && typeof error.status === 'number') return bad(error.status, error.code, error.message);
       console.error('Request failed', request.method, path, error);
       return bad(500, 'server_error', 'Something went wrong. Try again.');
     } finally {
-      this._metric = null;
-      const m = this.metrics.get(op) || { op, requests: 0, queries: 0, rows: 0, max_rows: 0, slow_requests: 0, samples: 0, worst_query: '', last_at: 0 };
+      this._metric = prevMetric;
+      this._catalogCtx = prevCatalogCtx;
+      const elapsed = Date.now() - started;
+      const m = this.metrics.get(op) || {
+        op, is_write: isWrite, requests: 0, queries: 0, rows_read: 0, rows_written: 0,
+        max_rows_read: 0, max_rows_written: 0, worst_rows_read: 0, worst_query: '', ms_total: 0, last_at: 0,
+      };
       m.requests += 1;
       m.queries += metric.queries;
-      m.rows += metric.rows;
-      m.max_rows = Math.max(m.max_rows, metric.rows);
-      if (metric.rows >= 500) m.slow_requests += 1;
-      if (metric.worst_rows > (m.worst_rows || 0)) { m.worst_rows = metric.worst_rows; m.worst_query = metric.worst_query; }
+      m.rows_read += metric.rows_read;
+      m.rows_written += metric.rows_written;
+      m.max_rows_read = Math.max(m.max_rows_read, metric.rows_read);
+      m.max_rows_written = Math.max(m.max_rows_written, metric.rows_written);
+      if (metric.worst_query && metric.worst_rows_read >= (m.worst_rows_read || 0)) {
+        m.worst_rows_read = metric.worst_rows_read;
+        m.worst_query = metric.worst_query;
+      }
+      m.ms_total += elapsed;
       m.last_at = metric.at;
       this.metrics.set(op, m);
+      if (this._totals) this._totals.requests += 1;
       if (this.metrics.size > 80) { const oldest = [...this.metrics.values()].sort((a, b) => a.last_at - b.last_at)[0]; if (oldest) this.metrics.delete(oldest.op); }
     }
   }
@@ -1127,49 +1303,125 @@ export class Pos extends DurableObject {
   // Copy touched products to the cloud catalogue (D1) after the business write
   // has finished. Each flush bumps one version number so devices download only
   // what changed. Failures never fail the product operation.
+  //
+  // Reliability: ids/removals collect in _pendingCatalog* and are drained one
+  // flush at a time. A failed drain puts its work back and saves it in the
+  // settings row `catalog_dirty`, so the next request (or a fresh Durable Object
+  // after eviction) retries until D1 accepts it. Nothing extra is written when
+  // a flush succeeds.
   async flushCatalog() {
+    return this.scheduleCatalogFlush();
+  }
+  scheduleCatalogFlush(ctx = this._catalogCtx) {
+    for (const id of ctx.ids || []) this._pendingCatalogIds.add(Number(id));
+    for (const id of ctx.removed || []) this._pendingCatalogRemoved.add(Number(id));
+    if (ctx.all) this._pendingCatalogAll = true;
+    if (ctx.membership) this._pendingCatalogMembership = true;
+    ctx.ids = new Set();
+    ctx.removed = new Set();
+    ctx.all = false;
+    ctx.membership = false;
+    if (!this._catalogDirtyLoaded) this._loadPersistedCatalogDirty();
+    const next = () => this._drainCatalog();
+    this._catalogDrain = (this._catalogDrain || Promise.resolve()).then(next, next);
+    return this._catalogDrain;
+  }
+  _loadPersistedCatalogDirty() {
+    this._catalogDirtyLoaded = true;
+    try {
+      const saved = this.getSetting('catalog_dirty');
+      if (saved && typeof saved === 'object') {
+        for (const id of saved.ids || []) this._pendingCatalogIds.add(Number(id));
+        for (const id of saved.removed || []) this._pendingCatalogRemoved.add(Number(id));
+        if (saved.all) this._pendingCatalogAll = true;
+        if (saved.membership) this._pendingCatalogMembership = true;
+        this._catalogDirtyPersisted = true;
+      }
+    } catch { /* first boot before the settings table exists */ }
+  }
+  async _drainCatalog() {
     const db = this.env?.CATALOG;
     if (!db) return;
-    if (!this._catalogAll && !this._catalogIds?.size && !this._catalogRemoved?.size) return;
-    if (this._catalogAll) { await this.mirrorAllCatalog(); return; }
-    const slug = this._tenantSlug || 'sns';
-    await db.prepare('INSERT INTO catalog_state(tenant_slug,version,product_count) VALUES(?,1,0) ON CONFLICT(tenant_slug) DO UPDATE SET version=version+1').bind(slug).run();
-    const st = await db.prepare('SELECT version FROM catalog_state WHERE tenant_slug=?').bind(slug).first();
-    const version = Number(st?.version || 1);
-    const now = Date.now();
-    const ids = [...this._catalogIds];
-    for (let i = 0; i < ids.length; i += 100) {
-      const chunk = ids.slice(i, i + 100);
-      const ph = chunk.map(() => '?').join(',');
-      const prods = this.all(`SELECT id,name_ar,name_en,category,barcode,sku,unit,price,cost,wholesale,low_stock,expiry,stop_sale,note,description,discount,tax,active,sort,supplier_id,parent_id,variant_label,stock FROM products WHERE id IN (${ph})`, ...chunk);
-      const levels = this.all(`SELECT product_id,branch_id,qty FROM stock_levels WHERE product_id IN (${ph})`, ...chunk);
-      const byId = new Map(prods.map((p) => [p.id, p]));
-      const levelsBy = new Map();
-      for (const l of levels) {
-        if (!levelsBy.has(l.product_id)) levelsBy.set(l.product_id, {});
-        levelsBy.get(l.product_id)[l.branch_id] = l.qty;
-      }
-      const stmts = [];
-      for (const id of chunk) {
-        const p = byId.get(id);
-        if (!p) {
-          stmts.push(db.prepare('INSERT INTO catalog_products(tenant_slug,product_id,data,version,deleted,updated_at) VALUES(?,?,?,?,1,?) ON CONFLICT(tenant_slug,product_id) DO UPDATE SET data=excluded.data,version=excluded.version,deleted=1,updated_at=excluded.updated_at')
+    if (!this._catalogDirtyLoaded) this._loadPersistedCatalogDirty();
+    const all = this._pendingCatalogAll;
+    const ids = [...this._pendingCatalogIds];
+    const removed = [...this._pendingCatalogRemoved];
+    const membership = this._pendingCatalogMembership;
+    if (!all && !ids.length && !removed.length && !membership) return;
+    // Swap the buffers so changes that arrive while this flush is in flight are
+    // kept for the next drain, never lost or written twice.
+    this._pendingCatalogIds = new Set();
+    this._pendingCatalogRemoved = new Set();
+    this._pendingCatalogAll = false;
+    this._pendingCatalogMembership = false;
+    try {
+      if (all) {
+        await this.mirrorAllCatalog();
+      } else {
+        const slug = this._tenantSlug || 'sns';
+        await db.prepare('INSERT INTO catalog_state(tenant_slug,version,product_count) VALUES(?,1,0) ON CONFLICT(tenant_slug) DO UPDATE SET version=version+1').bind(slug).run();
+        const st = await db.prepare('SELECT version FROM catalog_state WHERE tenant_slug=?').bind(slug).first();
+        const version = Number(st?.version || 1);
+        const now = Date.now();
+        for (let i = 0; i < ids.length; i += 100) {
+          const chunk = ids.slice(i, i + 100);
+          const ph = chunk.map(() => '?').join(',');
+          const prods = this.all(`SELECT id,name_ar,name_en,category,barcode,sku,unit,price,cost,wholesale,low_stock,expiry,stop_sale,note,description,discount,tax,active,sort,supplier_id,parent_id,variant_label,stock FROM products WHERE id IN (${ph})`, ...chunk);
+          const levels = this.all(`SELECT product_id,branch_id,qty FROM stock_levels WHERE product_id IN (${ph})`, ...chunk);
+          const byId = new Map(prods.map((p) => [p.id, p]));
+          const levelsBy = new Map();
+          for (const l of levels) {
+            if (!levelsBy.has(l.product_id)) levelsBy.set(l.product_id, {});
+            levelsBy.get(l.product_id)[l.branch_id] = l.qty;
+          }
+          const stmts = [];
+          for (const id of chunk) {
+            const p = byId.get(id);
+            if (!p) {
+              stmts.push(db.prepare('INSERT INTO catalog_products(tenant_slug,product_id,data,version,deleted,updated_at) VALUES(?,?,?,?,1,?) ON CONFLICT(tenant_slug,product_id) DO UPDATE SET data=excluded.data,version=excluded.version,deleted=1,updated_at=excluded.updated_at')
+                .bind(slug, id, '{}', version, now));
+            } else {
+              const data = JSON.stringify({ ...p, stock_levels: levelsBy.get(id) || {} });
+              stmts.push(db.prepare('INSERT INTO catalog_products(tenant_slug,product_id,data,version,deleted,updated_at) VALUES(?,?,?,?,0,?) ON CONFLICT(tenant_slug,product_id) DO UPDATE SET data=excluded.data,version=excluded.version,deleted=0,updated_at=excluded.updated_at')
+                .bind(slug, id, data, version, now));
+            }
+          }
+          if (stmts.length) await db.batch(stmts);
+        }
+        const idSet = new Set(ids);
+        const gone = removed.filter((id) => !idSet.has(id)).map((id) =>
+          db.prepare('INSERT INTO catalog_products(tenant_slug,product_id,data,version,deleted,updated_at) VALUES(?,?,?,?,1,?) ON CONFLICT(tenant_slug,product_id) DO UPDATE SET data=excluded.data,version=excluded.version,deleted=1,updated_at=excluded.updated_at')
             .bind(slug, id, '{}', version, now));
-        } else {
-          const data = JSON.stringify({ ...p, stock_levels: levelsBy.get(id) || {} });
-          stmts.push(db.prepare('INSERT INTO catalog_products(tenant_slug,product_id,data,version,deleted,updated_at) VALUES(?,?,?,?,0,?) ON CONFLICT(tenant_slug,product_id) DO UPDATE SET data=excluded.data,version=excluded.version,deleted=0,updated_at=excluded.updated_at')
-            .bind(slug, id, data, version, now));
+        for (let i = 0; i < gone.length; i += 100) await db.batch(gone.slice(i, i + 100));
+        // product_count is a COUNT(*) only when products were added or removed;
+        // stock and price mirrors do not need to rescan the catalogue table.
+        if (membership) {
+          await db.prepare('UPDATE catalog_state SET product_count=(SELECT COUNT(*) FROM catalog_products WHERE tenant_slug=? AND deleted=0) WHERE tenant_slug=?')
+            .bind(slug, slug).run();
         }
       }
-      if (stmts.length) await db.batch(stmts);
+      if (this._catalogDirtyPersisted) {
+        this._catalogDirtyPersisted = false;
+        try { this.sql.exec("DELETE FROM settings WHERE key='catalog_dirty'"); } catch { /* keep going */ }
+      }
+    } catch (error) {
+      // Keep the failed work at the front of the queue and persist it.
+      for (const id of ids) this._pendingCatalogIds.add(id);
+      for (const id of removed) this._pendingCatalogRemoved.add(id);
+      if (all) this._pendingCatalogAll = true;
+      if (membership) this._pendingCatalogMembership = true;
+      this._catalogDirtyPersisted = true;
+      try {
+        this.setSetting('catalog_dirty', {
+          ids: [...this._pendingCatalogIds].slice(0, 2000),
+          removed: [...this._pendingCatalogRemoved].slice(0, 2000),
+          all: !!this._pendingCatalogAll,
+          membership: !!this._pendingCatalogMembership,
+          at: Date.now(),
+        });
+      } catch { /* keep retrying from memory */ }
+      console.error('Catalog mirror failed', error?.message || error);
     }
-    const gone = [] 
-    for (const id of this._catalogRemoved || []) {
-      if (!ids.includes(id)) gone.push(db.prepare('INSERT INTO catalog_products(tenant_slug,product_id,data,version,deleted,updated_at) VALUES(?,?,?,?,1,?) ON CONFLICT(tenant_slug,product_id) DO UPDATE SET data=excluded.data,version=excluded.version,deleted=1,updated_at=excluded.updated_at')
-        .bind(slug, id, '{}', version, now));
-    }
-    if (gone.length) await db.batch(gone);
-    await db.prepare('UPDATE catalog_state SET product_count=(SELECT COUNT(*) FROM catalog_products WHERE tenant_slug=? AND deleted=0) WHERE tenant_slug=?').bind(slug, slug).run();
   }
 
   // Full copy of all products into the cloud catalogue. Used once for the
@@ -1226,7 +1478,7 @@ export class Pos extends DurableObject {
         const body = await this.readBody(request);
         const name = this.vStr(body.name ?? '', 'Device name', { max: 60 }) || 'Device';
         const state = await db.prepare('SELECT version FROM catalog_state WHERE tenant_slug=?').bind(slug).first();
-        if (!state) await this.mirrorAllCatalog();
+        if (!state) { this._catalogAll = true; await this.flushCatalog(); }
         const randomHex = (n) => [...crypto.getRandomValues(new Uint8Array(n))].map((b) => b.toString(16).padStart(2, '0')).join('');
         const id = randomHex(8);
         const token = randomHex(32);
@@ -1437,14 +1689,15 @@ export class Pos extends DurableObject {
     if (path === '/api/products/import' && method === 'POST') {
       const importer = await this.requireUser(request, 'products.manage');
       const body = await this.readBody(request);
-      if (!Array.isArray(body.products) || !body.products.length || body.products.length > 25000)
-        throw { status: 400, code: 'invalid', message: 'Send between 1 and 25000 products.' };
+      if (!Array.isArray(body.products) || !body.products.length || body.products.length > 2000)
+        throw { status: 400, code: 'invalid', message: 'Send between 1 and 2000 products per request.' };
       const branch = this.branchFor(importer, body.branch_id);
       this._bulk = true;
       let result;
       try {
       result = this.ctx.storage.transactionSync(() => {
         let inserted = 0, updated = 0, unchanged = 0;
+        this.ftsDefer();
         // Load the match keys once per batch. A large catalogue import then
         // costs one read per existing product, not one query per row, and an
         // unchanged row writes nothing at all (safe to run again after a stop).
@@ -1534,7 +1787,14 @@ export class Pos extends DurableObject {
           }
         }
         this.cacheDrop(['products:summary:', 'alerts:', 'dashboard:', 'legacyreport:', 'insights', 'posstats:']);
-        this.rebuildLowStockIndex();
+        if (inserted || updated) {
+          this.rebuildLowStockIndex();
+          this.ftsRestore(true);
+        } else {
+          // Triggers were dropped for the batch; put them back even when no row changed.
+          this.ftsRestore(false);
+        }
+        if (inserted) this._catalogMembership = true;
         this.audit(importer, 'products.import', 'product', 0, { inserted, updated, unchanged, branch: branch.id }, branch.id);
         return { inserted, updated, unchanged };
       });
@@ -1562,9 +1822,11 @@ export class Pos extends DurableObject {
       const fields = this.productFields();
       let row = null;
       if (q) {
-        row = this.one(`SELECT ${fields} FROM products p LEFT JOIN stock_levels sl ON sl.product_id=p.id AND sl.branch_id=?
+        // INDEXED BY: without it SQLite prefers the (active, expiry) index here
+        // and scans every active product for a barcode that has its own index.
+        row = this.one(`SELECT ${fields} FROM products p INDEXED BY idx_products_barcode LEFT JOIN stock_levels sl ON sl.product_id=p.id AND sl.branch_id=?
           WHERE p.active=1 AND p.stop_sale=0 AND p.barcode=? AND p.barcode<>'' LIMIT 1`, branch.id, q) || null;
-        if (!row) row = this.one(`SELECT ${fields} FROM products p LEFT JOIN stock_levels sl ON sl.product_id=p.id AND sl.branch_id=?
+        if (!row) row = this.one(`SELECT ${fields} FROM products p INDEXED BY idx_products_sku LEFT JOIN stock_levels sl ON sl.product_id=p.id AND sl.branch_id=?
           WHERE p.active=1 AND p.stop_sale=0 AND p.sku=? AND p.sku<>'' LIMIT 1`, branch.id, q) || null;
       }
       const idNum = /^#?(\d+)$/.exec(idRaw || q);
@@ -1610,7 +1872,7 @@ export class Pos extends DurableObject {
           active: body.active === false ? 0 : 1,
           sort: this.vInt(body.sort ?? 0, 'sort', { max: 100000 }),
         };
-        if (product.barcode && this.one('SELECT id FROM products WHERE barcode=?', product.barcode))
+        if (product.barcode && this.one("SELECT id FROM products WHERE barcode=? AND barcode<>''", product.barcode))
           throw { status: 409, code: 'duplicate_barcode', message: 'That barcode is already used by another product.' };
         const branch = this.branchFor(user, body.branch_id);
         const id = this.ctx.storage.transactionSync(() => {
@@ -1624,7 +1886,10 @@ export class Pos extends DurableObject {
           if (product.stock) this.setStock(productId, branch.id, product.stock, { kind: 'opening', employee: user.name });
           return productId;
         });
-        this.lowStockRefresh(id);
+        // setStock already maintained the low-stock index for a product with
+        // opening stock. Only a zero-stock product needs the refresh here.
+        if (!product.stock) this.lowStockRefresh(id);
+        this._catalogMembership = true;
         this.audit(user, 'product.create', 'product', id, product.name_en, branch.id);
         return json({ product: this.one('SELECT * FROM products WHERE id=?', id) }, 201);
       }
@@ -1669,7 +1934,7 @@ export class Pos extends DurableObject {
           active: body.active === undefined ? existing.active : body.active ? 1 : 0,
           sort: this.vInt(body.sort ?? existing.sort, 'sort', { max: 100000 }),
         };
-        if (next.barcode && this.one('SELECT id FROM products WHERE barcode=? AND id<>?', next.barcode, id))
+        if (next.barcode && this.one("SELECT id FROM products WHERE barcode=? AND barcode<>'' AND id<>?", next.barcode, id))
           throw { status: 409, code: 'duplicate_barcode', message: 'That barcode is already used by another product.' };
         const branch = this.branchFor(user, body.branch_id);
         this.ctx.storage.transactionSync(() => {
@@ -1683,22 +1948,31 @@ export class Pos extends DurableObject {
             this.setStock(id, branch.id, target, { kind: 'adjust', note: 'Product edit', employee: user.name });
           }
         });
-        this.lowStockRefresh(id);
+        // The index row copies names, low_stock and stock. A plain price edit
+        // does not change any of them, so skip the refresh unless they changed.
+        const lowChanged = next.name_ar !== existing.name_ar || next.name_en !== existing.name_en
+          || Number(next.low_stock) !== Number(existing.low_stock) || Number(next.active) !== Number(existing.active);
+        if (lowChanged) this.lowStockRefresh(id);
         this.audit(user, 'product.update', 'product', id, next.name_en, branch.id);
         return json({ product: this.one('SELECT * FROM products WHERE id=?', id) });
       }
       if (method === 'DELETE') {
         const user = await this.requireUser(request, 'products.manage');
-        const used = this.one('SELECT COUNT(*) AS n FROM sale_items WHERE product_id=?', id).n;
+        // A stock move is written for every sale, purchase, return and
+        // adjustment, and stock_moves(product_id, branch_id) is indexed. The
+        // sale_items scan is only a fallback for restored data without moves.
+        const used = this.one('SELECT 1 AS n FROM stock_moves WHERE product_id=? LIMIT 1', id)
+          || this.one('SELECT 1 AS n FROM sale_items WHERE product_id=? LIMIT 1', id);
         if (used) {
           this.sql.exec('UPDATE products SET active=0 WHERE id=?', id);
-          this.lowStockRefresh(id);
+          this.sql.exec('DELETE FROM low_stock_index WHERE product_id=?', id);
           this.audit(user, 'product.archive', 'product', id, existing.name_en);
           return json({ ok: true, archived: true });
         }
         this.sql.exec('DELETE FROM products WHERE id=?', id);
         this.sql.exec('DELETE FROM stock_levels WHERE product_id=?', id);
         this.sql.exec('DELETE FROM low_stock_index WHERE product_id=?', id);
+        this._catalogMembership = true;
         this.audit(user, 'product.delete', 'product', id, existing.name_en);
         return json({ ok: true });
       }
@@ -1714,11 +1988,13 @@ export class Pos extends DurableObject {
       const branch = this.branchFor(user, body.branch_id);
       const current = this.stockAt(id, branch.id);
       const next = body.absolute ? delta : Math.max(0, current + delta);
-      this.setStock(id, branch.id, next, {
-        kind: body.reason === 'damaged' ? 'damaged' : 'adjust',
-        note: this.vStr(body.note ?? '', 'note', { max: 200 }), employee: user.name,
-      });
-      this.audit(user, 'stock.adjust', 'product', id, { delta: next - current, reason: body.reason || 'adjust' }, branch.id);
+      if (next !== current) {
+        this.setStock(id, branch.id, next, {
+          kind: body.reason === 'damaged' ? 'damaged' : 'adjust',
+          note: this.vStr(body.note ?? '', 'note', { max: 200 }), employee: user.name,
+        });
+        this.audit(user, 'stock.adjust', 'product', id, { delta: next - current, reason: body.reason || 'adjust' }, branch.id);
+      }
       return json({ product: this.one('SELECT * FROM products WHERE id=?', id), stock: next });
     }
     if (path === '/api/settings') {
@@ -1898,9 +2174,18 @@ export class Pos extends DurableObject {
       if (sale.status === 'voided') throw { status: 409, code: 'already_void', message: 'Sale is already voided.' };
       this.ctx.storage.transactionSync(() => {
         this.sql.exec("UPDATE sales SET status='voided', voided_at=? WHERE id=?", Date.now(), sale.id);
-        for (const item of this.all('SELECT * FROM sale_items WHERE sale_id=?', sale.id))
-          if (item.product_id) this.adjustStock(item.product_id, sale.branch_id || 1, item.qty,
+        // Returned items were already put back into stock, so a void restores
+        // only the quantity the customer still holds.
+        const returned = new Map();
+        for (const row of this.all(`SELECT ri.product_id AS product_id, COALESCE(SUM(ri.qty),0) AS qty
+          FROM return_items ri JOIN returns r ON r.id=ri.return_id WHERE r.sale_id=? GROUP BY ri.product_id`, sale.id)) {
+          returned.set(Number(row.product_id), Number(row.qty) || 0);
+        }
+        for (const item of this.all('SELECT product_id, SUM(qty) AS qty FROM sale_items WHERE sale_id=? AND product_id IS NOT NULL GROUP BY product_id', sale.id)) {
+          const back = Number(item.qty) - (returned.get(Number(item.product_id)) || 0);
+          if (back > 0) this.adjustStock(item.product_id, sale.branch_id || 1, back,
             { kind: 'void', ref: sale.number, employee: user.name });
+        }
         if (sale.payment === 'cash') this.cashMove(sale.session_id, 'void_refund', -sale.total, `Void ${sale.number}`, user, sale.branch_id || 1);
         if (sale.customer_id && sale.payment === 'credit') this.sql.exec('UPDATE customers SET balance=balance-? WHERE id=?', sale.total, sale.customer_id);
       });
@@ -2692,6 +2977,7 @@ export class Pos extends DurableObject {
         const name = this.vStr(body.name, 'name', { max: 80, req: true });
         const id = this.run('INSERT INTO branches(name,phone,address,active,created_at) VALUES(?,?,?,1,?)',
           name, this.vStr(body.phone ?? '', 'phone', { max: 30 }), this.vStr(body.address ?? '', 'address', { max: 200 }), Date.now());
+        this.cacheDrop(['branches:']);
         this.audit(user, 'branch.create', 'branch', id, name);
         return json({ branch: this.one('SELECT * FROM branches WHERE id=?', id) }, 201);
       }
@@ -2708,6 +2994,7 @@ export class Pos extends DurableObject {
         this.vStr(body.phone ?? existing.phone, 'phone', { max: 30 }),
         this.vStr(body.address ?? existing.address, 'address', { max: 200 }),
         body.active === false ? 0 : 1, id);
+      this.cacheDrop(['branches:']);
       this.audit(user, 'branch.update', 'branch', id, name);
       return json({ branch: this.one('SELECT * FROM branches WHERE id=?', id) });
     }
@@ -2963,18 +3250,25 @@ export class Pos extends DurableObject {
 
     if (path === '/api/diagnostics' && method === 'GET') {
       await this.requireUser(request, 'settings.manage');
+      // Read-only owner view of real SQLite cursor counters kept in memory.
+      // Nothing here writes to the database and no sale or customer data is shown.
       const operations = [...this.metrics.values()]
-        .sort((a, b) => b.rows - a.rows)
-        .slice(0, 25)
+        .sort((a, b) => (b.rows_written - a.rows_written) || (b.rows_read - a.rows_read))
+        .slice(0, 40)
         .map((m) => ({
-          operation: m.op, requests: m.requests, queries: m.queries,
-          estimated_rows: m.rows, average_rows: m.requests ? Math.round(m.rows / m.requests) : 0,
-          max_rows: m.max_rows, slow_requests: m.slow_requests,
+          operation: m.op, is_write: !!m.is_write, requests: m.requests, queries: m.queries,
+          rows_read: m.rows_read, rows_written: m.rows_written,
+          avg_rows_read: m.requests ? Math.round(m.rows_read / m.requests) : 0,
+          avg_rows_written: m.requests ? Math.round((m.rows_written / m.requests) * 10) / 10 : 0,
+          max_rows_read: m.max_rows_read, max_rows_written: m.max_rows_written,
+          avg_ms: m.requests ? Math.round((m.ms_total || 0) / m.requests) : 0,
           largest_query: m.worst_query || '', last_at: m.last_at,
         }));
       return json({
-        note: 'Estimated rows returned by this Durable Object SQL helper calls since the last restart. No customer or payment data is included.',
-        estimated_rows_total: operations.reduce((sum, o) => sum + o.estimated_rows, 0),
+        note: 'Measured with SQLite cursor counters (rowsRead / rowsWritten) in this Durable Object since its last start. Read-only; no store or customer data is included.',
+        source: 'sqlite_cursor_counters',
+        since: this._startedAt || null,
+        totals: { ...(this._totals || {}) },
         operations,
         cache: { entries: this.mem ? this.mem.size : 0, hits: this.cacheHits, misses: this.cacheMisses },
       });
@@ -3011,8 +3305,19 @@ export class Pos extends DurableObject {
     const ids = sales.map((s) => s.id);
     let cashFromPayments = 0, cardFromPayments = 0, otherFromPayments = 0;
     const byMethod = {};
+    // One grouped query per 400 sales instead of one query per sale.
+    const paymentsBySale = new Map();
+    for (let i = 0; i < ids.length; i += 400) {
+      const chunk = ids.slice(i, i + 400);
+      const rows = this.all(`SELECT sale_id, method, SUM(amount) AS amount FROM payments
+        WHERE sale_id IN (${chunk.map(() => '?').join(',')}) GROUP BY sale_id, method`, ...chunk);
+      for (const row of rows) {
+        if (!paymentsBySale.has(row.sale_id)) paymentsBySale.set(row.sale_id, []);
+        paymentsBySale.get(row.sale_id).push(row);
+      }
+    }
     for (const sale of sales) {
-      const rows = this.all('SELECT method, SUM(amount) AS amount FROM payments WHERE sale_id=? GROUP BY method', sale.id);
+      const rows = paymentsBySale.get(sale.id) || [];
       if (rows.length) {
         for (const p of rows) {
           byMethod[p.method] = (byMethod[p.method] || 0) + p.amount;
@@ -3556,11 +3861,12 @@ export class Pos extends DurableObject {
     const store = { ...DEFAULT_SETTINGS.store, ...this.getSetting('store') };
     const vatEnabled = store.vat_enabled !== false;
     const clientRef = typeof body.client_ref === 'string' ? body.client_ref.slice(0, 64) : '';
+    const duplicateSale = (dup) => json({ sale: dup, items: this.all('SELECT * FROM sale_items WHERE sale_id=?', dup.id),
+      payments: this.all('SELECT * FROM payments WHERE sale_id=?', dup.id), change: dup.change_due || 0, customer: null, duplicate: true });
     if (clientRef) {
       // A sale queued while offline may be retried; the same reference never creates a second invoice.
-      const dup = this.one('SELECT * FROM sales WHERE client_ref=?', clientRef);
-      if (dup) return json({ sale: dup, items: this.all('SELECT * FROM sale_items WHERE sale_id=?', dup.id),
-        payments: this.all('SELECT * FROM payments WHERE sale_id=?', dup.id), change: dup.change_due || 0, customer: null, duplicate: true });
+      const dup = this.one("SELECT * FROM sales WHERE client_ref=? AND client_ref<>''", clientRef);
+      if (dup) return duplicateSale(dup);
     }
     const branch = this.branchFor(user, body.branch_id);
     const items = [];
@@ -3670,39 +3976,67 @@ export class Pos extends DurableObject {
     const session = this.openSession(branch.id);
     const lowLevels = new Map(items.map((it) => [it.product.id, Number(it.product.low_stock) || 0]));
     const lowHits = [];
-    const id = this.ctx.storage.transactionSync(() => {
-      const sequence = (this.getSetting('sequence') || 0) + 1;
-      this.setSetting('sequence', sequence);
-      const number = invoiceNumber(sequence, this.getSetting('prefix') || 'SNS');
-      const saleId = this.run(`INSERT INTO sales(number,uuid,ts,iso,hijri,cashier,payment,gross,discount,total,net,vat,prev_hash,hash,qr,status,
-        kind,customer_id,branch_id,session_id,employee,paid,change_due,note${signed ? ',zatca_icv,zatca_pih,zatca_hash,zatca_xml,zatca_status' : ''})
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'completed','sale',?,?,?,?,?,?,?${signed ? ',?,?,?,?,?' : ''})`,
-        number, saleUuid, Date.now(), iso, hijriNow(), cashier, paymentLabel, gross, appliedDiscount,
-        total, net, vat, prevHash, hash, qr, customerId, branch.id, session?.id ?? null, user.name || 'owner',
-        paidTotal, change, String(body.note ?? '').slice(0, 300),
-        ...(signed ? [signed.icv, signed.pihUsed, signed.invoiceHashB64, signed.signedXml, 'pending'] : []));
-      for (const item of itemsOut) {
-        this.sql.exec(`INSERT INTO sale_items(sale_id,product_id,name_ar,name_en,qty,price,line_total,line_vat,line_net,cost,note)
-          VALUES(?,?,?,?,?,?,?,?,?,?,?)`, saleId, item.product_id, item.name_ar, item.name_en, item.qty,
-          item.price, item.line_total, item.line_vat, item.line_net, item.cost, item.note || '');
-        const after = this.adjustStock(item.product_id, branch.id, -item.qty, { kind: 'sale', ref: number, employee: user.name });
-        if (lowLevels.has(item.product_id) && after <= lowLevels.get(item.product_id)) lowHits.push({ product_id: item.product_id, after });
+    let saleNumber = '';
+    let id;
+    try {
+      id = this.ctx.storage.transactionSync(() => {
+        // Re-check stock inside the transaction. Concurrent checkouts are
+        // serialised here, so two registers can never oversell the last unit.
+        if (!store.allow_negative) {
+          const needBy = new Map();
+          for (const item of itemsOut) needBy.set(item.product_id, (needBy.get(item.product_id) || 0) + item.qty);
+          for (const [pid, qty] of needBy) {
+            const available = this.stockAt(pid, branch.id);
+            if (available < qty) {
+              const item = itemsOut.find((it) => it.product_id === pid);
+              throw { status: 400, code: 'out_of_stock', message: `${item?.name_en || item?.name_ar || 'Product'} has only ${available} left.` };
+            }
+          }
+        }
+        const sequence = (this.getSetting('sequence') || 0) + 1;
+        this.setSetting('sequence', sequence);
+        const number = invoiceNumber(sequence, this.getSetting('prefix') || 'SNS');
+        // client_ref is stored in the same INSERT as the sale, so the partial
+        // unique index rejects a concurrent duplicate before any stock moves.
+        const saleId = this.run(`INSERT INTO sales(number,uuid,ts,iso,hijri,cashier,payment,gross,discount,total,net,vat,prev_hash,hash,qr,status,
+          kind,customer_id,branch_id,session_id,employee,paid,change_due,note,client_ref${signed ? ',zatca_icv,zatca_pih,zatca_hash,zatca_xml,zatca_status' : ''})
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'completed','sale',?,?,?,?,?,?,?,?${signed ? ',?,?,?,?,?' : ''})`,
+          number, saleUuid, Date.now(), iso, hijriNow(), cashier, paymentLabel, gross, appliedDiscount,
+          total, net, vat, prevHash, hash, qr, customerId, branch.id, session?.id ?? null, user.name || 'owner',
+          paidTotal, change, String(body.note ?? '').slice(0, 300), clientRef || null,
+          ...(signed ? [signed.icv, signed.pihUsed, signed.invoiceHashB64, signed.signedXml, 'pending'] : []));
+        saleNumber = number;
+        for (const item of itemsOut) {
+          this.sql.exec(`INSERT INTO sale_items(sale_id,product_id,name_ar,name_en,qty,price,line_total,line_vat,line_net,cost,note)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?)`, saleId, item.product_id, item.name_ar, item.name_en, item.qty,
+            item.price, item.line_total, item.line_vat, item.line_net, item.cost, item.note || '');
+          const after = this.adjustStock(item.product_id, branch.id, -item.qty, { kind: 'sale', ref: number, employee: user.name });
+          if (lowLevels.has(item.product_id) && after <= lowLevels.get(item.product_id)) lowHits.push({ product_id: item.product_id, after });
+        }
+        if (priceOverrides.length)
+          this.audit(user, 'sale.price_override', 'sale', saleId, { number, changes: priceOverrides }, branch.id);
+        if (!creditSale) {
+          for (const p of payments) this.sql.exec('INSERT INTO payments(sale_id,method,amount,ref) VALUES(?,?,?,?)',
+            saleId, p.method, p.amount, p.ref);
+        }
+        if (customer && creditSale) this.sql.exec('UPDATE customers SET balance=balance+? WHERE id=?', total, customer.id);
+        if (signed) {
+          const z = this.getSetting('zatca');
+          this.setSetting('zatca', { ...z, icv: signed.icv, pih: signed.pihNext });
+        }
+        return saleId;
+      });
+    } catch (error) {
+      if (error && typeof error.status === 'number') throw error;
+      // A concurrent request with the same client_ref may have won the unique
+      // index. Return that sale instead of failing or creating a second one.
+      if (clientRef) {
+        const dup = this.one("SELECT * FROM sales WHERE client_ref=? AND client_ref<>''", clientRef);
+        if (dup) return duplicateSale(dup);
       }
-      if (priceOverrides.length)
-        this.audit(user, 'sale.price_override', 'sale', saleId, { number, changes: priceOverrides }, branch.id);
-      if (!creditSale) {
-        for (const p of payments) this.sql.exec('INSERT INTO payments(sale_id,method,amount,ref) VALUES(?,?,?,?)',
-          saleId, p.method, p.amount, p.ref);
-      }
-      if (customer && creditSale) this.sql.exec('UPDATE customers SET balance=balance+? WHERE id=?', total, customer.id);
-      if (signed) {
-        const z = this.getSetting('zatca');
-        this.setSetting('zatca', { ...z, icv: signed.icv, pih: signed.pihNext });
-      }
-      return saleId;
-    });
+      throw error;
+    }
     const saleCfg = this.alertSettings();
-    const saleNumber = this.one('SELECT number FROM sales WHERE id=?', id)?.number || '';
     try {
       if (saleCfg.unusual_discount && appliedDiscount > 0 && gross > 0) {
         const pct = Math.round((appliedDiscount / gross) * 100);
@@ -3744,7 +4078,6 @@ export class Pos extends DurableObject {
         // offline: stays pending, retried from Settings > ZATCA
       }
     }
-    if (clientRef) this.sql.exec('UPDATE sales SET client_ref=? WHERE id=?', clientRef, id);
     const sale = this.one('SELECT * FROM sales WHERE id=?', id);
     if (zatcaStatus) sale.zatca_status = zatcaStatus;
     this.audit(user, 'sale.create', 'sale', id, { total, payment: paymentLabel }, branch.id);

@@ -48,7 +48,7 @@ const T = {
     checkout: 'إتمام البيع', clear: 'تفريغ',
     name_ar: 'الاسم بالعربية', name_en: 'الاسم بالإنجليزية', category: 'القسم', barcode: 'الباركود',
     import_csv: 'استيراد CSV / TSV', export_csv: 'تصدير CSV', data_tools: 'النسخ الاحتياطي والبيانات',
-    backup: 'تنزيل نسخة احتياطية', backup_hint: 'ملف JSON يحوي المنتجات والمبيعات وإعدادات المتجر.',
+    backup: 'تنزيل نسخة احتياطية', backup_hint: 'ملف JSON كامل يحوي المنتجات والمبيعات والمخزون والعملاء والإعدادات.',
     restore: 'استعادة من ملف', restore_hint: 'اختر ملف نسخة احتياطية أنشأه هذا التطبيق.',
     restore_title: 'استعادة نسخة احتياطية', restore_warn: 'تستبدل الاستعادة المنتجات والمبيعات والإعدادات الحالية بمحتوى الملف. لا يمكن التراجع بعد التأكيد.',
     req_title: 'هل أنت متأكد؟', req_body: 'لا يمكن الحذف أو إعادة تعيين البيانات مباشرة. سيتم إرسال طلب إلى المسؤول، وعند الموافقة عليه ينفذ الحذف.', req_submit: 'إرسال الطلب', req_sent: 'تم إرسال الطلب إلى المسؤول', req_reset: 'طلب إعادة تعيين حسابي', req_reset_hint: 'لا يمكن مسح بيانات الحساب بنفسك. أرسل طلباً وسيراجعه المسؤول.', req_reset_label: 'إعادة تعيين بيانات الحساب بالكامل', req_delete_label: 'حذف',
@@ -158,7 +158,7 @@ const T = {
     checkout: 'Charge', clear: 'Clear',
     name_ar: 'Arabic name', name_en: 'English name', category: 'Category', barcode: 'Barcode',
     import_csv: 'Import CSV / TSV', export_csv: 'Export CSV', data_tools: 'Backup & data',
-    backup: 'Download backup', backup_hint: 'A JSON file with products, sales, and store settings.',
+    backup: 'Download backup', backup_hint: 'A full JSON file with products, sales, stock, customers and settings.',
     restore: 'Restore from file', restore_hint: 'Choose a backup file this app created.',
     restore_title: 'Restore a backup', restore_warn: 'Restoring replaces the current products, sales and settings with the contents of the file. This cannot be undone.',
     req_title: 'Are you sure?', req_body: 'Data cannot be deleted or reset directly. A request will be sent to the administrator and the deletion happens only if they approve it.', req_submit: 'Submit request', req_sent: 'Request sent to the administrator', req_reset: 'Request account reset', req_reset_hint: 'You cannot erase your account data yourself. Submit a request and the administrator will review it.', req_reset_label: 'Reset all account data', req_delete_label: 'Delete',
@@ -766,7 +766,9 @@ async function afterProductChange() {
   state.allProducts = null;
   state.posMeta = null;
   state.loaded.posStats = false;
-  await syncLocalCatalog({ silent: true });
+  // Product and stock routes mirror to the cloud catalogue before responding,
+  // so a forced sync here always brings the change straight into IndexedDB.
+  await syncLocalCatalog({ silent: true, force: true });
   await loadData();
   if (state.view === 'inventory') await loadInventory({ reset: true });
 }
@@ -829,9 +831,15 @@ async function registerDevice() {
   return dev;
 }
 let catalogSyncing = false;
-async function syncLocalCatalog({ silent = true } = {}) {
+let lastCatalogAttempt = 0;
+async function syncLocalCatalog({ silent = true, force = false } = {}) {
   if (!state.authed || !state.user || catalogSyncing) return { changed: 0 };
+  // loadData() runs several times in quick succession after a screen change or
+  // save. Skip the network call when a sync was attempted moments ago; polling,
+  // visibility and product changes bypass this.
+  if (!force && catalog.isReady() && Date.now() - lastCatalogAttempt < 3000) return { changed: 0, throttled: true };
   catalogSyncing = true;
+  lastCatalogAttempt = Date.now();
   try {
     if (!catalog.isReady()) { await registerDevice(); await catalog.init({ slug: catalogSlug() }); }
     const before = catalog.localCount();
@@ -852,29 +860,36 @@ async function syncLocalCatalog({ silent = true } = {}) {
   } finally { catalogSyncing = false; }
 }
 
-async function loadData() {
+async function loadData({ forceSync = false } = {}) {
   // Register this computer once, then download only catalogue changes since the
   // last sync. A new computer downloads the whole catalogue here.
-  await syncLocalCatalog({ silent: true });
-  const query = branchQuery();
-  const [s, c, sup, meta, pos] = await Promise.all([api('GET', '/api/settings'),
+  await syncLocalCatalog({ silent: true, force: forceSync });
+  const [s, c, sup, meta] = await Promise.all([api('GET', '/api/settings'),
     api('GET', '/api/customers'), api('GET', '/api/suppliers').catch(() => ({ suppliers: [] })),
-    loadPosMeta(true), api('GET', `/api/products?${posFilterParams(0, 80)}`).catch(() => ({ products: [], has_more: false }))]);
+    loadPosMeta(true)]);
   state.customers = c.customers || [];
   if (sup.suppliers) state.suppliers = sup.suppliers;
   state.invLoaded = false;
+  state.settings = applyLocalLogo(s.settings);
+  if (s.account) state.account = s.account;
+  if (Array.isArray(s.branches) && s.branches.length) state.branches = s.branches;
+  if (!state.branchId && state.branches.length) {
+    state.branchId = (state.branches.find((b) => Number(b.active) !== 0) || state.branches[0]).id;
+  }
+  // The first product page comes from the local catalogue when it is ready,
+  // so loading the POS does not wake the Durable Object to read 80 products.
+  const pos = catalog.isReady()
+    ? catalog.query(Object.fromEntries(new URLSearchParams(posFilterParams(0, 80))), state.branchId)
+    : await api('GET', `/api/products?${posFilterParams(0, 80)}`).catch(() => ({ products: [], has_more: false }));
   const rows = pos.products || [];
   state.posProducts = rows;
   cacheProducts(rows);
   state.posPage.loaded = true;
   state.posPage.hasMore = !!pos.has_more;
   if (pos.branch?.id) state.branchId = pos.branch.id;
-  state.settings = applyLocalLogo(s.settings);
-  if (s.account) state.account = s.account;
-  if (Array.isArray(s.branches) && s.branches.length) state.branches = s.branches;
   const session = localStorage.getItem(csrfKey);
   if (session) state.csrf = session;
-  void query; void meta;
+  void meta;
 }
 
 // ---------- shell ----------
@@ -2459,6 +2474,9 @@ async function submitSale(extra = {}, opts = {}) {
         p.stock = Math.max(0, Math.round(((Number(p.stock) || 0) - sold) * 1000) / 1000);
         p.stock_total = p.stock;
       }
+      // Keep IndexedDB and the local catalogue maps in step with the sale now,
+      // not only after the next catalogue sync.
+      catalog.adjustLocalStock(item.product_id ?? item.id, -(Number(item.qty) || 0), state.branchId);
     }
     state.cart = []; state.cartDiscount = 0; state.cartCustomer = null; state.cartPaid = '';
     state.cartPayment = 'cash'; state.cartNote = ''; state.posSel = []; state.posActive = -1;
@@ -2486,6 +2504,7 @@ function saveSaleOffline(body, summary) {
   for (const l of state.cart) {
     const prod = cachedProduct(l.id);
     if (prod && typeof prod.stock === 'number') prod.stock = Math.max(0, prod.stock - l.qty);
+    catalog.adjustLocalStock(l.id, -(Number(l.qty) || 0), state.branchId);
   }
   const paid = Number(body.paid) || 0;
   const change = body.payment === 'cash' && paid > summary.total ? paid - summary.total : 0;
@@ -2881,6 +2900,13 @@ function showReceipt(sale, items, autoPrint = false, settings = state.settings) 
     if (!confirm(t('confirm_void'))) return;
     try {
       const res = await api('POST', `/api/sales/${sale.id}/void`);
+      for (const it of items || []) {
+        const pid = it.product_id ?? it.id;
+        const qty = Number(it.qty) || 0;
+        catalog.adjustLocalStock(pid, qty, sale.branch_id || state.branchId);
+        const prod = cachedProduct(pid);
+        if (prod) { prod.stock = Math.round(((Number(prod.stock) || 0) + qty) * 1000) / 1000; prod.stock_total = prod.stock; }
+      }
       $modal.innerHTML = '';
       await loadSales();
       showReceipt(res.sale, items);
@@ -3555,9 +3581,10 @@ async function returnForm(saleId) {
         reason: document.getElementById('ret-reason').value.trim(),
         branch_id: state.branchId,
       });
+      for (const it of res.items || []) catalog.adjustLocalStock(it.product_id, Number(it.qty) || 0, state.branchId);
       closeModal();
       state.report = null; state.dashboard = null; state.loaded = {};
-      await loadData();
+      await loadData({ forceSync: true });
       await loadSales();
       render();
       toast(`${t('refunded')} · ${res.return?.number || money(res.return?.total || 0)}`);
@@ -3772,7 +3799,7 @@ function viewSettings() {
     </section>` : ''}
 
     ${can('settings.manage') ? `<section class="settings-block" id="settings-backups">
-      ${sectionHead('07', state.lang === 'ar' ? 'النسخ الاحتياطي' : 'Backups', state.lang === 'ar' ? 'نسخ احتياطية مجانية (في قاعدة البيانات) وتنزيل' : 'Free backups (in the database) and download')}
+      ${sectionHead('07', state.lang === 'ar' ? 'النسخ الاحتياطي' : 'Backups', state.lang === 'ar' ? 'النسخ التلقائية تغطي كتالوج المنتجات فقط (في قاعدة البيانات). نزّل النسخة الكاملة للمبيعات والعملاء والإعدادات.' : 'Automatic backups cover the product catalogue only (in the database). Download the full JSON backup for sales, customers and settings.')}
       <div class="card" id="settings-backups-body"><p class="muted">${state.lang === 'ar' ? 'جارٍ التحميل...' : 'Loading...'}</p></div>
     </section>` : ''}
 
@@ -5534,7 +5561,9 @@ boot().then(() => {
       if (res && res.changed) loadData().then(() => render()).catch(() => {});
     });
   };
-  setInterval(refreshCatalog, 45000);
+  // Polling is a safety net only: 3 minutes. Product changes sync immediately
+  // and tab focus / reconnect trigger a sync right away.
+  setInterval(refreshCatalog, 180000);
   window.addEventListener('online', refreshCatalog);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshCatalog(); });
   offline.flush();

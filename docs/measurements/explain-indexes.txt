@@ -1,0 +1,143 @@
+
+## list active, sort name_ar  (plan unchanged)
+  AFTER:  SEARCH p USING COVERING INDEX idx_products_active_name_ar (active=?)
+
+## list active, sort name_en  (plan unchanged)
+  AFTER:  SEARCH p USING COVERING INDEX idx_products_active_name_en (active=?)
+
+## list active, sort price
+  BEFORE: SEARCH p USING COVERING INDEX idx_products_active_price (active=?)
+  AFTER:  SEARCH p USING INDEX idx_products_active_expiry (active=?) | USE TEMP B-TREE FOR ORDER BY
+
+## list active, sort stock
+  BEFORE: SEARCH p USING INDEX idx_products_active_supplier (active=?) | SEARCH sl USING INDEX sqlite_autoindex_stock_levels_1 (product_id=? AND branch_id=?) LEFT-JOIN | USE TEMP B-TREE FOR ORDER BY
+  AFTER:  SEARCH p USING INDEX idx_products_active_expiry (active=?) | SEARCH sl USING INDEX sqlite_autoindex_stock_levels_1 (product_id=? AND branch_id=?) LEFT-JOIN | USE TEMP B-TREE FOR ORDER BY
+
+## list active, sort expiry  (plan unchanged)
+  AFTER:  SEARCH p USING COVERING INDEX idx_products_active_expiry (active=?) | USE TEMP B-TREE FOR ORDER BY
+
+## list active, sort category
+  BEFORE: SEARCH p USING COVERING INDEX idx_products_active_cat_name_en (active=?)
+  AFTER:  SEARCH p USING INDEX idx_products_active_expiry (active=?) | USE TEMP B-TREE FOR ORDER BY
+
+## category + name_ar
+  BEFORE: SEARCH p USING COVERING INDEX idx_products_active_cat_name_ar (active=? AND category>? AND category<?) | USE TEMP B-TREE FOR ORDER BY
+  AFTER:  SEARCH p USING INDEX idx_products_active_cat (active=? AND category>? AND category<?) | USE TEMP B-TREE FOR ORDER BY
+
+## category + name_en
+  BEFORE: SEARCH p USING COVERING INDEX idx_products_active_cat_name_en (active=? AND category>? AND category<?) | USE TEMP B-TREE FOR ORDER BY
+  AFTER:  SEARCH p USING INDEX idx_products_active_cat (active=? AND category>? AND category<?) | USE TEMP B-TREE FOR ORDER BY
+
+## category + price  (plan unchanged)
+  AFTER:  SEARCH p USING INDEX idx_products_active_cat (active=? AND category>? AND category<?) | USE TEMP B-TREE FOR ORDER BY
+
+## supplier filter  (plan unchanged)
+  AFTER:  SEARCH p USING INDEX idx_products_active_name_ar (active=?)
+
+## unit filter  (plan unchanged)
+  AFTER:  SEARCH p USING INDEX idx_products_active_name_ar (active=?)
+
+## meta categories  (plan unchanged)
+  AFTER:  SEARCH products USING COVERING INDEX idx_products_active_cat (active=?)
+
+## meta units
+  BEFORE: SEARCH products USING COVERING INDEX idx_products_active_unit (active=?)
+  AFTER:  SEARCH products USING INDEX idx_products_active_expiry (active=?) | USE TEMP B-TREE FOR DISTINCT
+
+## meta suppliers
+  BEFORE: SEARCH products USING COVERING INDEX idx_products_active_supplier (active=? AND supplier_id>?)
+  AFTER:  SEARCH products USING INDEX idx_products_active_expiry (active=?) | USE TEMP B-TREE FOR DISTINCT
+
+## meta total
+  BEFORE: SEARCH products USING COVERING INDEX idx_products_active_supplier (active=?)
+  AFTER:  SEARCH products USING COVERING INDEX idx_products_active_expiry (active=?)
+
+## dashboard expiring  (plan unchanged)
+  AFTER:  SEARCH products USING INDEX idx_products_active_expiry (active=?)
+
+## lookup barcode  (plan unchanged)
+  AFTER:  SEARCH p USING INDEX idx_products_barcode (barcode=?) | SEARCH sl USING INDEX sqlite_autoindex_stock_levels_1 (product_id=? AND branch_id=?) LEFT-JOIN
+
+## lookup sku  (plan unchanged)
+  AFTER:  SEARCH p USING INDEX idx_products_sku (sku=?) | SEARCH sl USING INDEX sqlite_autoindex_stock_levels_1 (product_id=? AND branch_id=?) LEFT-JOIN
+
+## duplicate barcode check (create)  (plan unchanged)
+  AFTER:  SEARCH products USING COVERING INDEX idx_products_barcode (barcode=?)
+
+## duplicate barcode check (update)  (plan unchanged)
+  AFTER:  SEARCH products USING COVERING INDEX idx_products_barcode (barcode=?)
+
+## checkout client_ref lookup  (plan unchanged)
+  AFTER:  SEARCH sales USING INDEX idx_sales_client_ref (client_ref=?)
+
+## import existing scan  (plan unchanged)
+  AFTER:  SCAN p | SEARCH sl USING INDEX sqlite_autoindex_stock_levels_1 (product_id=? AND branch_id=?) LEFT-JOIN
+
+## low stock rebuild  (plan unchanged)
+  AFTER:  SEARCH p USING INDEX idx_products_active_expiry (active=?) | SCAN b | SEARCH sl USING INDEX sqlite_autoindex_stock_levels_1 (product_id=? AND branch_id=?) LEFT-JOIN
+
+## product delete: stock levels  (plan unchanged)
+  AFTER:  SEARCH stock_levels USING COVERING INDEX sqlite_autoindex_stock_levels_1 (product_id=?)
+
+## product used: stock moves  (plan unchanged)
+  AFTER:  SEARCH stock_moves USING COVERING INDEX idx_stock_moves_product (product_id=?)
+
+## product used: sale items (no product index)
+  BEFORE: SEARCH sale_items USING COVERING INDEX idx_sale_items_product (product_id=?)
+  AFTER:  SCAN sale_items
+
+## sale items by sale  (plan unchanged)
+  AFTER:  SEARCH sale_items USING INDEX idx_sale_items_sale (sale_id=?)
+
+## returns by ts  (plan unchanged)
+  AFTER:  SCAN returns
+
+## return items by return  (plan unchanged)
+  AFTER:  SEARCH return_items USING INDEX idx_return_items_return (return_id=?)
+
+## return items report join  (plan unchanged)
+  AFTER:  SCAN ri | SEARCH r USING INTEGER PRIMARY KEY (rowid=?) | USE TEMP B-TREE FOR GROUP BY
+
+## purchase items by purchase  (plan unchanged)
+  AFTER:  SEARCH purchase_items USING INDEX idx_purchase_items_purchase (purchase_id=?)
+
+## customer by id  (plan unchanged)
+  AFTER:  SEARCH customers USING INTEGER PRIMARY KEY (rowid=?)
+
+## customer balance  (plan unchanged)
+  AFTER:  SCAN customers
+
+## supplier by id  (plan unchanged)
+  AFTER:  SEARCH suppliers USING INTEGER PRIMARY KEY (rowid=?)
+
+## supplier balance  (plan unchanged)
+  AFTER:  SCAN suppliers
+
+## stock levels by branch (no query in app)
+  BEFORE: SEARCH stock_levels USING INDEX idx_stock_levels_branch (branch_id=?)
+  AFTER:  SCAN stock_levels
+
+Kept indexes (9):
+  - idx_products_barcode
+  - idx_products_sku
+  - idx_products_active_cat
+  - idx_products_active_name_en
+  - idx_products_active_name_ar
+  - idx_products_active_expiry
+  - idx_sale_items_sale
+  - idx_return_items_return
+  - idx_purchase_items_purchase
+Dropped indexes (11):
+  - idx_products_active_cat_name_en
+  - idx_products_active_cat_name_ar
+  - idx_products_active_price
+  - idx_products_active_supplier
+  - idx_products_active_unit
+  - idx_stock_levels_branch
+  - idx_sale_items_product
+  - idx_return_items_product
+  - idx_purchase_items_product
+  - idx_customers_customer
+  - idx_suppliers_supplier
+
+Queries whose plan changed: 10

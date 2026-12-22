@@ -1,0 +1,26 @@
+name: Quota Monitor
+
+# Checks today's Cloudflare free-tier usage (UTC day) against the daily limits.
+# Warns at 60%, fails the run at 80% so the repository owners get a GitHub
+# notification before checkout writes hit the Durable Objects / D1 hard cap.
+on:
+  schedule:
+    - cron: '17 */2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  quota:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check Cloudflare free-tier quotas
+        run: node dev-tools/quota-check.mjs
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

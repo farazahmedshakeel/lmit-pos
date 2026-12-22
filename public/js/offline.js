@@ -51,7 +51,7 @@ export function initOffline({ state, api, toast, render, loadData, openModal, cl
     } finally { flushing = false; }
     if (sent) {
       toast(L(`تم إرسال ${sent} عمليات بيع كانت محفوظة بدون إنترنت`, `${sent} offline sales were synced`));
-      try { state.report = null; state.dashboard = null; state.loaded = {}; await loadData(); render(); } catch { /* next cycle */ }
+      try { state.report = null; state.dashboard = null; state.loaded = {}; await loadData({ forceSync: true }); render(); } catch { /* next cycle */ }
     }
     paint();
   }
