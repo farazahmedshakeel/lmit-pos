@@ -31,16 +31,25 @@ jobs:
       - name: Resolve version
         id: ver
         shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          $raw = if ('${{ github.event_name }}' == 'workflow_dispatch') { '${{ inputs.version }}' } elseif ('${{ github.ref_type }}' -eq 'tag') { '${{ github.ref_name }}' } else { "1.0.${{ github.run_number }}" }
-          $text = $raw.TrimStart('v')
-          $parts = ($text -split '[^0-9]+' | Where-Object { $_ -ne '' })
+          $raw = $env:INPUT_VERSION
+          if ($env:EVENT_NAME -ne 'workflow_dispatch') {
+            if ($env:REF_TYPE -eq 'tag') { $raw = $env:REF_NAME } else { $raw = "1.0.$($env:RUN_NUMBER)" }
+          }
+          if ([string]::IsNullOrWhiteSpace($raw)) { $raw = "1.0.$($env:RUN_NUMBER)" }
+          $text = $raw.Trim().TrimStart('v')
+          $parts = @($text -split '[^0-9]+' | Where-Object { $_ -ne '' })
           while ($parts.Count -lt 4) { $parts += '0' }
-          $four = ($parts[0..3] -join '.')
-          $tag = "v$text"
-          "version=$text" >> $env:GITHUB_OUTPUT
-          "ver4=$four" >> $env:GITHUB_OUTPUT
-          "tag=$tag" >> $env:GITHUB_OUTPUT
+          $four = (($parts[0..3]) -join '.')
+          "version=$text" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "ver4=$four" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=v$text" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: Build user installer (.exe)
         shell: pwsh
