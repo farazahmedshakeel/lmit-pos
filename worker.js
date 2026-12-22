@@ -350,7 +350,31 @@ export default {
     }
     return env.ASSETS.fetch(request);
   },
+  async scheduled(event, env, ctx) {
+    try { await runScheduledBackups(env); } catch (e) { console.error('Scheduled backup failed', e?.message || e); }
+  },
 };
+
+async function runScheduledBackups(env) {
+  const db = env.CATALOG;
+  if (!db) return;
+  const tenants = (await db.prepare('SELECT tenant_slug, version, product_count FROM catalog_state').all()).results || [];
+  for (const t of tenants) {
+    if (!t.tenant_slug || !t.product_count) continue;
+    const last = await db.prepare('SELECT product_version FROM catalog_backups WHERE tenant_slug=? ORDER BY created_at DESC LIMIT 1').bind(t.tenant_slug).first();
+    if (last && Number(last.product_version) === Number(t.version)) continue;
+    const rows = (await db.prepare('SELECT product_id, data FROM catalog_products WHERE tenant_slug=?').bind(t.tenant_slug).all()).results || [];
+    const products = rows.map((r) => { let d = {}; try { d = JSON.parse(r.data || '{}'); } catch {} return { id: Number(r.product_id), ...d }; }).sort((a, b) => a.id - b.id);
+    const canonical = JSON.stringify(products);
+    const hash = await sha(canonical);
+    const id = `b${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
+    const now = Date.now();
+    await db.prepare('INSERT INTO catalog_backups(tenant_slug,id,created_at,product_version,product_count,sha256,data) VALUES(?,?,?,?,?,?,?)')
+      .bind(t.tenant_slug, id, now, Number(t.version), products.length, hash, canonical).run();
+    const old = (await db.prepare('SELECT id FROM catalog_backups WHERE tenant_slug=? ORDER BY created_at DESC LIMIT 100 OFFSET 10').bind(t.tenant_slug).all()).results || [];
+    for (const o of old) await db.prepare('DELETE FROM catalog_backups WHERE tenant_slug=? AND id=?').bind(t.tenant_slug, o.id).run();
+  }
+}
 
 function apiFeature(method, path) {
   if (path === '/api/state' || path === '/api/login' || path === '/api/logout' || path === '/api/setup' || path === '/api/reset') return null;
@@ -1227,6 +1251,67 @@ export class Pos extends DurableObject {
         return json({ ok: true });
       }
       throw { status: 404, code: 'not_found', message: 'Unknown device route.' };
+    }
+    // Free (D1) versioned catalogue backups. No paid storage is used.
+    if (path === '/api/backups' || /^\/api\/backups\/[A-Za-z0-9-]{1,64}$/.test(path) || /^\/api\/backups\/[A-Za-z0-9-]{1,64}\/restore$/.test(path)) {
+      const db = this.env.CATALOG;
+      if (!db) throw { status: 503, code: 'catalog_unavailable', message: 'Backups are not available.' };
+      const slug = this._tenantSlug || 'sns';
+      await this.requireUser(request, 'settings.manage');
+      const idMatch = /^\/api\/backups\/([A-Za-z0-9-]{1,64})(?:\/restore)?$/.exec(path);
+      const isRestore = path.endsWith('/restore');
+      if (path === '/api/backups' && method === 'GET') {
+        const rows = (await db.prepare('SELECT id,created_at,product_version,product_count,sha256 FROM catalog_backups WHERE tenant_slug=? ORDER BY created_at DESC').bind(slug).all()).results || [];
+        return json({ backups: rows });
+      }
+      if (path === '/api/backups' && method === 'POST') {
+        const rows = (await db.prepare('SELECT product_id, data, version FROM catalog_products WHERE tenant_slug=?').bind(slug).all()).results || [];
+        const products = rows.map((r) => { let d = {}; try { d = JSON.parse(r.data || '{}'); } catch {} return { id: Number(r.product_id), ...d }; }).sort((a, b) => a.id - b.id);
+        const canonical = JSON.stringify(products);
+        const hash = await sha(canonical);
+        const state = await db.prepare('SELECT version FROM catalog_state WHERE tenant_slug=?').bind(slug).first();
+        const ver = Number(state?.version || 0);
+        const id = `b${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
+        const now = Date.now();
+        await db.prepare('INSERT INTO catalog_backups(tenant_slug,id,created_at,product_version,product_count,sha256,data) VALUES(?,?,?,?,?,?,?)')
+          .bind(slug, id, now, ver, products.length, hash, canonical).run();
+        const old = (await db.prepare('SELECT id FROM catalog_backups WHERE tenant_slug=? ORDER BY created_at DESC LIMIT 100 OFFSET 10').bind(slug).all()).results || [];
+        for (const o of old) await db.prepare('DELETE FROM catalog_backups WHERE tenant_slug=? AND id=?').bind(slug, o.id).run();
+        return json({ backup: { id, created_at: now, product_version: ver, product_count: products.length, sha256: hash } }, 201);
+      }
+      if (idMatch && method === 'GET' && !isRestore) {
+        const row = await db.prepare('SELECT id,created_at,product_version,product_count,sha256,data FROM catalog_backups WHERE tenant_slug=? AND id=?').bind(slug, idMatch[1]).first();
+        if (!row) throw { status: 404, code: 'not_found', message: 'Backup not found.' };
+        return json({ backup: row });
+      }
+      if (idMatch && isRestore && method === 'POST') {
+        const snap = await db.prepare('SELECT data,product_version,sha256 FROM catalog_backups WHERE tenant_slug=? AND id=?').bind(slug, idMatch[1]).first();
+        if (!snap) throw { status: 404, code: 'not_found', message: 'Backup not found.' };
+        let products = [];
+        try { products = JSON.parse(snap.data); } catch { throw { status: 400, code: 'backup_corrupt', message: 'Backup data is damaged.' }; }
+        if (!Array.isArray(products)) throw { status: 400, code: 'backup_corrupt', message: 'Backup data is damaged.' };
+        const sorted = products.slice().sort((a, b) => Number(a.id) - Number(b.id));
+        const canonical = JSON.stringify(sorted);
+        if (await sha(canonical) !== snap.sha256) throw { status: 400, code: 'backup_corrupt', message: 'Backup integrity check failed.' };
+        const current = await db.prepare('SELECT version FROM catalog_state WHERE tenant_slug=?').bind(slug).first();
+        const nv = Math.max(Number(current?.version || 0), Number(snap.product_version || 0)) + 1;
+        const now = Date.now();
+        await db.prepare('DELETE FROM catalog_products WHERE tenant_slug=?').bind(slug).run();
+        const stmts = products.map((p) => {
+          const { id: pid, ...data } = p;
+          return db.prepare('INSERT INTO catalog_products(tenant_slug,product_id,data,version,deleted,updated_at) VALUES(?,?,?,?,0,?)')
+            .bind(slug, Number(pid), JSON.stringify(data), nv, now);
+        });
+        for (let i = 0; i < stmts.length; i += 50) await db.batch(stmts.slice(i, i + 50));
+        await db.prepare('INSERT INTO catalog_state(tenant_slug,version,product_count,migrated_at) VALUES(?,?,?,?) ON CONFLICT(tenant_slug) DO UPDATE SET version=excluded.version, product_count=excluded.product_count, migrated_at=excluded.migrated_at')
+          .bind(slug, nv, products.length, now).run();
+        return json({ ok: true, version: nv, count: products.length });
+      }
+      if (idMatch && method === 'DELETE' && !isRestore) {
+        await db.prepare('DELETE FROM catalog_backups WHERE tenant_slug=? AND id=?').bind(slug, idMatch[1]).run();
+        return json({ ok: true });
+      }
+      throw { status: 404, code: 'not_found', message: 'Unknown backup route.' };
     }
     if (method === 'POST' && path === '/api/setup') {
       if (this.hasAccount()) throw { status: 409, code: 'already_setup', message: 'An account exists. Sign in.' };

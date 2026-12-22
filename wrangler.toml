@@ -33,3 +33,6 @@ new_sqlite_classes = ["Pos"]
 [[migrations]]
 tag = "v2"
 new_sqlite_classes = ["Platform"]
+
+[triggers]
+crons = ["0 2 * * *"]

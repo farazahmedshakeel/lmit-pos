@@ -3771,8 +3771,13 @@ function viewSettings() {
       <div class="card" id="settings-devices-body"><p class="muted">${state.lang === 'ar' ? 'جارٍ التحميل...' : 'Loading...'}</p></div>
     </section>` : ''}
 
+    ${can('settings.manage') ? `<section class="settings-block" id="settings-backups">
+      ${sectionHead('07', state.lang === 'ar' ? 'النسخ الاحتياطي' : 'Backups', state.lang === 'ar' ? 'نسخ احتياطية مجانية (في قاعدة البيانات) وتنزيل' : 'Free backups (in the database) and download')}
+      <div class="card" id="settings-backups-body"><p class="muted">${state.lang === 'ar' ? 'جارٍ التحميل...' : 'Loading...'}</p></div>
+    </section>` : ''}
+
     <section class="settings-block" id="settings-system">
-      ${sectionHead('07', t('settings_group_system'), t('settings_group_system_hint'))}
+      ${sectionHead('08', t('settings_group_system'), t('settings_group_system_hint'))}
       <div class="settings-two-col">
         <div class="card">
           <h2>${t('data_tools')}</h2>
@@ -3814,6 +3819,53 @@ function previewReceipt() {
   host.innerHTML = receiptHtml(sample, items, state.settings);
   void r;
 }
+async function renderBackupsSettings() {
+  const host = document.getElementById('settings-backups-body');
+  if (!host) return;
+  const ar = state.lang === 'ar';
+  const L = (a, e) => (ar ? a : e);
+  try {
+    const res = await api('GET', '/api/backups');
+    const rows = res.backups || [];
+    host.innerHTML = `
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+        <button class="btn" id="bk-create">${L('إنشاء نسخة الآن', 'Create backup now')}</button>
+        <button class="btn line" id="bk-download">${L('تنزيل المنتجات (JSON)', 'Download products (JSON)')}</button>
+      </div>
+      ${rows.length ? `<table class="list"><thead><tr><th>${L('التاريخ', 'Date')}</th><th>${L('المنتجات', 'Products')}</th><th>${L('الإصدار', 'Version')}</th><th></th></tr></thead><tbody>${rows.map((b) => `<tr>
+        <td>${fmtTime(b.created_at)}</td>
+        <td>${b.product_count}</td>
+        <td>${b.product_version}</td>
+        <td style="text-align:end"><button class="btn line sm" data-bk-download="${b.id}">${L('تنزيل', 'Download')}</button> <button class="btn line sm" data-bk-restore="${b.id}">${L('استعادة', 'Restore')}</button> <button class="btn line sm danger-text" data-bk-delete="${b.id}">${L('حذف', 'Delete')}</button></td></tr>`).join('')}</tbody></table>`
+      : `<p class="muted">${L('لا توجد نسخ احتياطية بعد.', 'No backups yet.')}</p>`}
+      <p class="muted" style="font-size:12px;margin-top:8px">${L('النسخ الاحتياطية مجانية وتُحفظ في قاعدة البيانات. الاستعادة تغير كتالوج المنتجات فقط.', 'Backups are free and stored in the database. Restore changes the product catalogue only.')}</p>`;
+    document.getElementById('bk-create')?.addEventListener('click', async () => {
+      try { await api('POST', '/api/backups'); toast(L('تم إنشاء النسخة.', 'Backup created.')); await renderBackupsSettings(); } catch (e) { toast(e.message, true); }
+    });
+    document.getElementById('bk-download')?.addEventListener('click', async () => {
+      try {
+        const rows = catalog.isReady() ? catalog.all(state.branchId || 1) : (await api('GET', '/api/products?limit=100000')).products || [];
+        const blob = new Blob([JSON.stringify({ exported_at: Date.now(), products: rows }, null, 2)], { type: 'application/json' });
+        const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `sns-products-${new Date().toISOString().slice(0,10)}.json`; a.click(); URL.revokeObjectURL(a.href);
+      } catch (e) { toast(e.message, true); }
+    });
+    host.querySelectorAll('[data-bk-download]').forEach((b) => b.addEventListener('click', async () => {
+      try {
+        const r = await api('GET', `/api/backups/${b.dataset.bkDownload}`);
+        const blob = new Blob([r.backup.data], { type: 'application/json' });
+        const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `sns-backup-${b.dataset.bkDownload}.json`; a.click(); URL.revokeObjectURL(a.href);
+      } catch (e) { toast(e.message, true); }
+    }));
+    host.querySelectorAll('[data-bk-restore]').forEach((b) => b.addEventListener('click', async () => {
+      if (!confirm(L('استعادة هذه النسخة؟', 'Restore this backup?'))) return;
+      try { const r = await api('POST', `/api/backups/${b.dataset.bkRestore}/restore`); toast(L(`تمت الاستعادة (${r.count} منتج).`, `Restored (${r.count} products).`)); await syncLocalCatalog({ silent: true }); await loadData().then(() => render()); await renderBackupsSettings(); } catch (e) { toast(e.message, true); }
+    }));
+    host.querySelectorAll('[data-bk-delete]').forEach((b) => b.addEventListener('click', async () => {
+      if (!confirm(L('حذف هذه النسخة؟', 'Delete this backup?'))) return;
+      try { await api('DELETE', `/api/backups/${b.dataset.bkDelete}`); await renderBackupsSettings(); } catch (e) { toast(e.message, true); }
+    }));
+  } catch (e) { host.innerHTML = `<p class="muted">${esc(e.message || '')}</p>`; }
+}
 async function renderDevicesSettings() {
   const host = document.getElementById('settings-devices-body');
   if (!host) return;
@@ -3844,6 +3896,7 @@ async function renderDevicesSettings() {
 function wireSettings() {
   smart().wireAutomation();
   void renderDevicesSettings();
+  void renderBackupsSettings();
   document.getElementById('se-save')?.addEventListener('click', async () => {
     try {
       const logo = document.getElementById('se-logo-value').value;
