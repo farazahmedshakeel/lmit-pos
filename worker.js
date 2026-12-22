@@ -248,6 +248,56 @@ function cleanFeatureList(value) {
   return [...new Set(list.filter((key) => FEATURE_KEYS.includes(key)))];
 }
 
+// Tenant lookup is on the hot path: every store API request and every store
+// page needs it. Keep a short-lived copy per Worker isolate so the Platform
+// Durable Object is not woken and charged row reads for every request.
+// Admin changes clear this cache in the same isolate; other isolates pick the
+// change up when the entry expires.
+const TENANT_CACHE_TTL = 30_000;
+const TENANT_MISS_TTL = 5_000;
+const tenantCache = new Map();
+
+// Temporary read diagnostics. Off by default. Enable with the Worker variable
+// DIAG_LOG=1 (wrangler dev --var DIAG_LOG:1 or the dashboard), or run locally
+// on localhost. Each line is one JSON object starting with {"diag":"rows"}.
+function diagEnabled(env, url) {
+  if (env?.DIAG_LOG === '1') return true;
+  return !!url && /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(String(url.host || ''));
+}
+function diagLog(env, url, entry) {
+  if (!diagEnabled(env, url)) return;
+  try { console.log(JSON.stringify({ diag: 'rows', ...entry })); } catch { /* logging must never fail a request */ }
+}
+function clearTenantCache() { tenantCache.clear(); }
+
+async function resolveTenantCached(env, slug) {
+  const key = String(slug || '');
+  const now = Date.now();
+  const hit = tenantCache.get(key);
+  if (hit && hit.exp > now) return { tenant: hit.tenant, cache_hit: true, rows: 0, queries: 0 };
+  const platform = env.PLATFORM.get(env.PLATFORM.idFromName('platform'));
+  let tenant = null;
+  let rows = 0;
+  let queries = 0;
+  try {
+    const res = await platform.resolveTenantDiag(key);
+    tenant = res?.tenant || null;
+    rows = Number(res?.rows) || 0;
+    queries = Number(res?.queries) || 0;
+  } catch {
+    // Plain RPC keeps a mixed rollout working if the Platform class is older.
+    tenant = (await platform.resolveTenant(key)) || null;
+    rows = 1;
+    queries = 1;
+  }
+  tenantCache.set(key, { tenant, exp: now + (tenant ? TENANT_CACHE_TTL : TENANT_MISS_TTL) });
+  if (tenantCache.size > 200) {
+    for (const [k, v] of tenantCache) if (v.exp <= now) tenantCache.delete(k);
+    if (tenantCache.size > 200) tenantCache.clear();
+  }
+  return { tenant, cache_hit: false, rows, queries };
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -260,7 +310,14 @@ export default {
     }
     if (path.startsWith('/api/admin/')) {
       const stub = env.PLATFORM.get(env.PLATFORM.idFromName('platform'));
-      return stub.fetch(request);
+      const started = Date.now();
+      const response = await stub.fetch(request);
+      // Platform admin writes can change a store's features, plan, active flag
+      // or subscription end date. Drop the local copy right away.
+      const mutating = request.method !== 'GET' && request.method !== 'HEAD';
+      if (mutating && response.ok && path !== '/api/admin/login' && path !== '/api/admin/logout' && path !== '/api/admin/account' && path !== '/api/admin/setup') clearTenantCache();
+      diagLog(env, url, { scope: 'worker.admin', route: `${request.method} ${path.replace(/\/\d+/g, '/:id')}`, ms: Date.now() - started, status: response.status });
+      return response;
     }
 
     const tenantApi = /^\/api\/s\/([a-z0-9][a-z0-9-]{1,40})(\/.*)?$/.exec(path);
@@ -272,8 +329,9 @@ export default {
     }
     const tenantPage = /^\/s\/([a-z0-9][a-z0-9-]{1,40})(\/.*)?$/.exec(path);
     if (tenantPage) {
-      const platform = env.PLATFORM.get(env.PLATFORM.idFromName('platform'));
-      const tenant = await platform.resolveTenant(tenantPage[1]);
+      const started = Date.now();
+      const { tenant, cache_hit: cacheHit, rows, queries } = await resolveTenantCached(env, tenantPage[1]);
+      diagLog(env, url, { scope: 'worker.page', route: '/s/:slug', slug: tenantPage[1], tenant_cache: cacheHit ? 'hit' : 'miss', platform_rows: rows, platform_queries: queries, ms: Date.now() - started });
       if (!tenant) return new Response('Store not found.', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' } });
       if (!tenant.active || subscriptionExpired(tenant))
         return new Response('This store subscription has ended. Contact the platform owner.', { status: 403, headers: { 'content-type': 'text/plain; charset=utf-8' } });
@@ -300,24 +358,35 @@ function apiFeature(method, path) {
 }
 
 async function tenantRequest(env, request, url, slug, apiPath) {
-  const platform = env.PLATFORM.get(env.PLATFORM.idFromName('platform'));
-  const tenant = await platform.resolveTenant(slug);
-  if (!tenant) return json({ error: { code: 'not_found', message: 'Store not found.' } }, 404);
-  if (!tenant.active) return json({ error: { code: 'store_inactive', message: 'This store is not active. Contact the platform owner.' } }, 403);
-  if (subscriptionExpired(tenant)) return json({ error: { code: 'subscription_expired', message: 'This store subscription has ended. Contact the platform owner.' } }, 403);
-  const features = tenantFeatures(tenant.features) ?? DEFAULT_FEATURE_KEYS.slice();
-  const need = apiFeature(request.method, apiPath);
-  if (need && !features.includes(need))
-    return json({ error: { code: 'feature_disabled', message: 'This feature is not enabled for this store.' } }, 403);
-  const target = new URL(request.url);
-  target.pathname = apiPath;
-  const headers = new Headers(request.headers);
-  headers.set('x-tenant-features', features.join(','));
-  headers.set('x-tenant-sub', tenant.sub_number || '');
-  headers.set('x-tenant-plan', encodeURIComponent(tenant.plan || ''));
-  headers.set('x-tenant-expires', tenant.subscription_ends_at ? String(tenant.subscription_ends_at) : '');
-  const stub = env.POS.get(env.POS.idFromName(tenant.do_name));
-  return stub.fetch(new Request(target.toString(), { method: request.method, headers, body: request.body }));
+  const started = Date.now();
+  const { tenant, cache_hit: cacheHit, rows: platformRows, queries: platformQueries } = await resolveTenantCached(env, slug);
+  let response;
+  if (!tenant) response = json({ error: { code: 'not_found', message: 'Store not found.' } }, 404);
+  else if (!tenant.active) response = json({ error: { code: 'store_inactive', message: 'This store is not active. Contact the platform owner.' } }, 403);
+  else if (subscriptionExpired(tenant)) response = json({ error: { code: 'subscription_expired', message: 'This store subscription has ended. Contact the platform owner.' } }, 403);
+  else {
+    const features = tenantFeatures(tenant.features) ?? DEFAULT_FEATURE_KEYS.slice();
+    const need = apiFeature(request.method, apiPath);
+    if (need && !features.includes(need)) {
+      response = json({ error: { code: 'feature_disabled', message: 'This feature is not enabled for this store.' } }, 403);
+    } else {
+      const target = new URL(request.url);
+      target.pathname = apiPath;
+      const headers = new Headers(request.headers);
+      headers.set('x-tenant-features', features.join(','));
+      headers.set('x-tenant-sub', tenant.sub_number || '');
+      headers.set('x-tenant-plan', encodeURIComponent(tenant.plan || ''));
+      headers.set('x-tenant-expires', tenant.subscription_ends_at ? String(tenant.subscription_ends_at) : '');
+      const stub = env.POS.get(env.POS.idFromName(tenant.do_name));
+      response = await stub.fetch(new Request(target.toString(), { method: request.method, headers, body: request.body }));
+    }
+  }
+  diagLog(env, url, {
+    scope: 'worker.tenant', route: `${request.method} ${apiPath.replace(/\/\d+/g, '/:id')}`, slug,
+    tenant_cache: cacheHit ? 'hit' : 'miss', platform_rows: platformRows, platform_queries: platformQueries,
+    ms: Date.now() - started, status: response.status,
+  });
+  return response;
 }
 
 const json = (data, status = 200, headers = {}) =>
@@ -347,6 +416,11 @@ const same = (a, b) => {
   return diff === 0;
 };
 
+// Bump this when the store schema or a one-time data fix changes. Cold starts
+// must not re-run CREATE / ALTER / index checks or the stock_levels backfill:
+// that backfill scans every product row on every wake.
+const POS_SCHEMA_VERSION = 2;
+
 export class Pos extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
@@ -358,6 +432,7 @@ export class Pos extends DurableObject {
     this.cacheHits = 0;
     this.cacheMisses = 0;
     ctx.blockConcurrencyWhile(() => {
+      if ((Number(this.getSetting('schema_version')) || 0) >= POS_SCHEMA_VERSION) return;
       this.sql.exec(SCHEMA);
       const cols = this.sql.exec('PRAGMA table_info(sales)').toArray().map((c) => c.name);
       for (const [col, type] of [
@@ -438,6 +513,7 @@ export class Pos extends DurableObject {
         "CREATE INDEX IF NOT EXISTS idx_print_jobs_status ON print_jobs(status, id)",
         "CREATE INDEX IF NOT EXISTS idx_customers_customer ON customers(id)",
         "CREATE INDEX IF NOT EXISTS idx_suppliers_supplier ON suppliers(id)",
+        "CREATE INDEX IF NOT EXISTS idx_change_requests_status ON change_requests(status, id)",
       ]) { try { this.sql.exec(sql); } catch { /* keep booting if an old table shape rejects an index */ } }
       // Full-text search for the product catalogue (barcode, SKU, names, variant).
       // External-content table: no duplicate product data is stored.
@@ -486,6 +562,7 @@ export class Pos extends DurableObject {
       const branchId = this.one('SELECT id FROM branches ORDER BY id LIMIT 1').id;
       this.sql.exec('INSERT OR IGNORE INTO stock_levels(product_id,branch_id,qty) SELECT id,?,stock FROM products', branchId);
       this.scrubLegacyBranding();
+      this.setSetting('schema_version', POS_SCHEMA_VERSION);
     });
   }
   scrubLegacyBranding() {
@@ -841,7 +918,7 @@ export class Pos extends DurableObject {
     const cookie = request.headers.get('cookie') || '';
     const token = /pos_sid=([a-f0-9]{64})/.exec(cookie)?.[1];
     if (!token) return null;
-    const row = this.one('SELECT * FROM sessions WHERE token_hash=? AND expires_at>?', await sha(token), Date.now());
+    const row = this.one('SELECT csrf, employee_id, role FROM sessions WHERE token_hash=? AND expires_at>?', await sha(token), Date.now());
     if (!row) return null;
     let employee = null;
     if (row.employee_id) {
@@ -3380,12 +3457,29 @@ function tenantSummary(tenant) {
   };
 }
 
+// Bump this when the Platform schema or one-time data fix changes. Migrations
+// must run once per database, not on every Durable Object cold start.
+const PLATFORM_SCHEMA_VERSION = 2;
+
 export class Platform extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
     this.ctx = ctx;
+    this.env = env;
+    this.tenantMem = new Map();
+    this.metrics = new Map();
+    this._metric = null;
+    this.adminRequestsCache = null;
     ctx.blockConcurrencyWhile(() => {
+      // The old constructor ran CREATE / ALTER / PRAGMA / UPDATE tenants /
+      // INSERT OR IGNORE on every wake. UPDATE and INSERT scan and write rows,
+      // so every cold start was billed as reads even when nothing changed.
+      let version = 0;
+      try {
+        version = Number(this.sql.exec("SELECT value FROM platform_settings WHERE key='schema_version'").toArray()[0]?.value) || 0;
+      } catch { /* brand-new database: table does not exist yet */ }
+      if (version >= PLATFORM_SCHEMA_VERSION) return;
       this.sql.exec(PLATFORM_SCHEMA);
       const cols = this.sql.exec('PRAGMA table_info(tenants)').toArray().map((c) => c.name);
       if (!cols.includes('features')) this.sql.exec('ALTER TABLE tenants ADD COLUMN features TEXT');
@@ -3395,17 +3489,45 @@ export class Platform extends DurableObject {
       if (!cols.includes('sub_number')) this.sql.exec("ALTER TABLE tenants ADD COLUMN sub_number TEXT NOT NULL DEFAULT ''");
       if (!cols.includes('phone')) this.sql.exec("ALTER TABLE tenants ADD COLUMN phone TEXT NOT NULL DEFAULT ''");
       if (!cols.includes('amount')) this.sql.exec('ALTER TABLE tenants ADD COLUMN amount INTEGER NOT NULL DEFAULT 0');
+      this.sql.exec('CREATE INDEX IF NOT EXISTS idx_admin_sessions_expires ON admin_sessions(expires_at)');
+      this.sql.exec('CREATE INDEX IF NOT EXISTS idx_tenants_active ON tenants(active)');
       this.sql.exec("UPDATE tenants SET sub_number = 'SUB-' || printf('%06d', id) WHERE sub_number IS NULL OR sub_number = ''");
       this.sql.exec(
         `INSERT OR IGNORE INTO tenants(slug,name,owner,do_name,active,created_at)
          VALUES('sns','SnS POS','OBiz','pos-primary',1,?)`, Date.now());
+      this.sql.exec("INSERT INTO platform_settings(key,value) VALUES('schema_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", String(PLATFORM_SCHEMA_VERSION));
     });
   }
-  one(query, ...params) { return this.sql.exec(query, ...params).toArray()[0]; }
-  all(query, ...params) { return this.sql.exec(query, ...params).toArray(); }
+  one(query, ...params) {
+    const rows = this.sql.exec(query, ...params).toArray();
+    this._noteRead(rows.length, query);
+    return rows[0];
+  }
+  all(query, ...params) {
+    const rows = this.sql.exec(query, ...params).toArray();
+    this._noteRead(rows.length, query);
+    return rows;
+  }
   run(query, ...params) {
     this.sql.exec(query, ...params).toArray();
+    if (this._metric) this._metric.queries += 1;
     return this.one('SELECT last_insert_rowid() AS id').id;
+  }
+  _noteRead(rows, query) {
+    const m = this._metric;
+    if (!m) return;
+    m.queries += 1;
+    m.rows += rows;
+    if (rows > m.worst_rows) { m.worst_rows = rows; m.worst_query = this._fingerprint(query); }
+  }
+  _fingerprint(query) {
+    return String(query || '').replace(/\s+/g, ' ').replace(/'[^']*'/g, '?').replace(/\b\d+\b/g, '?').slice(0, 180);
+  }
+  // Any write to a tenant row must drop both the in-object copy and the
+  // Worker-side copy so a suspended store or changed plan applies quickly.
+  invalidateTenants() {
+    this.tenantMem.clear();
+    this.adminRequestsCache = null;
   }
   getSetting(key) {
     const row = this.one('SELECT value FROM platform_settings WHERE key=?', key);
@@ -3430,7 +3552,7 @@ export class Platform extends DurableObject {
   }
   rateLimit(key, max, windowMs) {
     const now = Date.now();
-    const row = this.one('SELECT * FROM admin_rate WHERE key=?', key);
+    const row = this.one('SELECT n, reset FROM admin_rate WHERE key=?', key);
     if (row && row.reset > now) {
       if (row.n >= max) return false;
       this.sql.exec('UPDATE admin_rate SET n=n+1 WHERE key=?', key);
@@ -3438,6 +3560,11 @@ export class Platform extends DurableObject {
       this.sql.exec('INSERT INTO admin_rate(key,n,reset) VALUES(?,1,?) ON CONFLICT(key) DO UPDATE SET n=1,reset=excluded.reset', key, now + windowMs);
     }
     return true;
+  }
+  vInt(value, field, { min = 0, max = 10_000_000 } = {}) {
+    const n = Number(value);
+    if (!Number.isInteger(n) || n < min || n > max) throw { status: 400, code: 'invalid', message: `${field} is out of range.` };
+    return n;
   }
   sameOrigin(request) {
     const origin = request.headers.get('origin');
@@ -3449,7 +3576,7 @@ export class Platform extends DurableObject {
     const token = /sns_admin=([a-f0-9]{64})/.exec(cookie)?.[1];
     if (!token) return null;
     const tokenHash = await sha(token);
-    const row = this.one('SELECT * FROM admin_sessions WHERE token_hash=? AND expires_at>?', tokenHash, Date.now());
+    const row = this.one('SELECT csrf FROM admin_sessions WHERE token_hash=? AND expires_at>?', tokenHash, Date.now());
     return row ? { csrf: row.csrf, tokenHash } : null;
   }
   async requireAdmin(request) {
@@ -3462,18 +3589,61 @@ export class Platform extends DurableObject {
     return user;
   }
   async resolveTenant(slug) {
-    const row = this.one('SELECT slug,name,owner,email,plan,subscription_ends_at,do_name,active,features,sub_number FROM tenants WHERE slug=?', String(slug));
-    return row || null;
+    return (await this.resolveTenantDiag(slug)).tenant;
+  }
+  // Same lookup, with estimated read counts. The in-object cache keeps repeat
+  // calls at zero rows while the object is warm; the Worker keeps its own
+  // 30-second copy so most requests do not call this object at all.
+  async resolveTenantDiag(slug) {
+    const key = String(slug || '');
+    const now = Date.now();
+    const hit = this.tenantMem.get(key);
+    if (hit && hit.exp > now) return { tenant: hit.tenant, rows: 0, queries: 0, cache_hit: true };
+    const metric = { queries: 0, rows: 0, worst_rows: 0, worst_query: '', at: now };
+    const prev = this._metric;
+    this._metric = metric;
+    let row = null;
+    try {
+      row = this.one('SELECT slug,name,owner,email,plan,subscription_ends_at,do_name,active,features,sub_number FROM tenants WHERE slug=?', key) || null;
+    } finally { this._metric = prev; }
+    if (this.tenantMem.size > 500) this.tenantMem.clear();
+    this.tenantMem.set(key, { tenant: row, exp: now + (row ? 15_000 : 3_000) });
+    if (diagEnabled(this.env)) {
+      console.log(JSON.stringify({ diag: 'rows', scope: 'platform.rpc', route: 'resolveTenant', slug: key, rows: metric.rows, queries: metric.queries, ms: Date.now() - now }));
+    }
+    return { tenant: row, rows: metric.rows, queries: metric.queries, cache_hit: false };
   }
   async fetch(request) {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, '') || '/';
+    const op = `${request.method} ${path.replace(/\/\d+/g, '/:id')}`;
+    const started = Date.now();
+    const metric = { queries: 0, rows: 0, worst_rows: 0, worst_query: '', at: started };
+    this._metric = metric;
+    let status = 200;
     try {
-      return await this.route(request, url, path);
+      const response = await this.route(request, url, path);
+      status = response.status;
+      return response;
     } catch (error) {
-      if (error && typeof error.status === 'number') return bad(error.status, error.code, error.message);
+      if (error && typeof error.status === 'number') { status = error.status; return bad(error.status, error.code, error.message); }
+      status = 500;
       console.error('Platform request failed', request.method, path, error);
       return bad(500, 'server_error', 'Something went wrong. Try again.');
+    } finally {
+      this._metric = null;
+      const m = this.metrics.get(op) || { op, requests: 0, queries: 0, rows: 0, max_rows: 0, worst_rows: 0, worst_query: '', last_at: 0 };
+      m.requests += 1;
+      m.queries += metric.queries;
+      m.rows += metric.rows;
+      m.max_rows = Math.max(m.max_rows, metric.rows);
+      if (metric.worst_rows > (m.worst_rows || 0)) { m.worst_rows = metric.worst_rows; m.worst_query = metric.worst_query; }
+      m.last_at = started;
+      this.metrics.set(op, m);
+      if (this.metrics.size > 80) { const oldest = [...this.metrics.values()].sort((a, b) => a.last_at - b.last_at)[0]; if (oldest) this.metrics.delete(oldest.op); }
+      if (diagEnabled(this.env)) {
+        console.log(JSON.stringify({ diag: 'rows', scope: 'platform.fetch', route: op, rows: metric.rows, queries: metric.queries, worst_rows: metric.worst_rows, ms: Date.now() - started, status }));
+      }
     }
   }
   async readBody(request) {
@@ -3536,6 +3706,25 @@ export class Platform extends DurableObject {
 
     const session = await this.requireAdmin(request);
 
+    // Admin-only read diagnostics: estimated rows per route since the last
+    // cold start. Temporary; remove once the quota problem is confirmed fixed.
+    if (method === 'GET' && path === '/api/admin/diagnostics') {
+      const operations = [...this.metrics.values()]
+        .sort((a, b) => b.rows - a.rows)
+        .slice(0, 25)
+        .map((m) => ({
+          operation: m.op, requests: m.requests, queries: m.queries,
+          estimated_rows: m.rows, average_rows: m.requests ? Math.round(m.rows / m.requests) : 0,
+          max_rows: m.max_rows, largest_query: m.worst_query || '', last_at: m.last_at,
+        }));
+      return json({
+        note: 'Estimated rows returned by Platform SQL helper calls since the last object restart. No store or payment data is included.',
+        estimated_rows_total: operations.reduce((sum, o) => sum + o.estimated_rows, 0),
+        tenant_cache_entries: this.tenantMem.size,
+        operations,
+      });
+    }
+
     if (method === 'POST' && path === '/api/admin/account') {
       const body = await this.readBody(request);
       const current = this.getSetting('account');
@@ -3586,33 +3775,42 @@ export class Platform extends DurableObject {
       const id = this.run('INSERT INTO tenants(slug,name,owner,email,phone,plan,amount,subscription_ends_at,do_name,active,features,sub_number,created_at) VALUES(?,?,?,?,?,?,?,?,?,1,?,?,?)',
         slug, name, owner, email, phone, plan, amount, endsAt, doName, JSON.stringify(features), subscriptionNumber(0), Date.now());
       this.sql.exec('UPDATE tenants SET sub_number=? WHERE id=?', subscriptionNumber(id), id);
+      this.invalidateTenants();
       const tenant = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,sub_number,created_at FROM tenants WHERE id=?', id);
       return json({ tenant: tenantSummary({ ...tenant, features }), password: password || null, invited: !password }, 201);
     }
 
     if (method === 'GET' && path === '/api/admin/requests') {
-      const out = [];
-      for (const tenant of this.all('SELECT * FROM tenants ORDER BY id')) {
-        const stub = this.env.POS.get(this.env.POS.idFromName(tenant.do_name));
-        try {
-          for (const r of await stub.adminRequests()) out.push({ ...r, tenant_id: tenant.id, tenant_name: tenant.name, tenant_slug: tenant.slug });
-        } catch { /* a store that cannot answer is skipped */ }
+      // Fan-out to every store is the most expensive admin call. The console
+      // loads it after every action, so keep the answer for 20 seconds.
+      const now = Date.now();
+      if (!this.adminRequestsCache || this.adminRequestsCache.exp <= now) {
+        const out = [];
+        for (const tenant of this.all('SELECT id,name,slug,do_name FROM tenants ORDER BY id')) {
+          const stub = this.env.POS.get(this.env.POS.idFromName(tenant.do_name));
+          try {
+            for (const r of await stub.adminRequests()) out.push({ ...r, tenant_id: tenant.id, tenant_name: tenant.name, tenant_slug: tenant.slug });
+          } catch { /* a store that cannot answer is skipped */ }
+        }
+        this.adminRequestsCache = { exp: now + 20_000, val: out.sort((a, b) => b.ts - a.ts) };
       }
-      return json({ requests: out.sort((a, b) => b.ts - a.ts) });
+      return json({ requests: this.adminRequestsCache.val });
     }
     const decideMatch = /^\/api\/admin\/tenants\/(\d+)\/requests\/(\d+)\/(approve|reject)$/.exec(path);
     if (method === 'POST' && decideMatch) {
-      const tenant = this.one('SELECT * FROM tenants WHERE id=?', Number(decideMatch[1]));
+      const tenant = this.one('SELECT id,do_name FROM tenants WHERE id=?', Number(decideMatch[1]));
       if (!tenant) throw { status: 404, code: 'not_found', message: 'Store not found.' };
       const stub = this.env.POS.get(this.env.POS.idFromName(tenant.do_name));
-      return json(await stub.adminDecide(Number(decideMatch[2]), decideMatch[3] === 'approve'));
+      const result = await stub.adminDecide(Number(decideMatch[2]), decideMatch[3] === 'approve');
+      this.adminRequestsCache = null;
+      return json(result);
     }
     if (method === 'GET' && path === '/api/admin/backup-all') {
       const stores = [];
-      for (const tenant of this.all('SELECT * FROM tenants ORDER BY id')) {
+      for (const tenant of this.all('SELECT slug,name,email,do_name FROM tenants ORDER BY id')) {
         const stub = this.env.POS.get(this.env.POS.idFromName(tenant.do_name));
         try { stores.push({ slug: tenant.slug, name: tenant.name, email: tenant.email, backup: await stub.adminBackup() }); }
-        catch { stores.push({ slug: tenant.slug, name: tenant.name, error: 'backup failed' }); }
+        catch { stores.push({ slug: tenant.slug, name: tenant.name, email: tenant.email, error: 'backup failed' }); }
       }
       const stamp = new Date().toISOString().slice(0, 10);
       return json({ version: 1, exported_at: new Date().toISOString(), stores },
@@ -3621,7 +3819,7 @@ export class Platform extends DurableObject {
 
     const tenantAction = /^\/api\/admin\/tenants\/(\d+)\/(password|active|backup|features|subscription)$/.exec(path);
     if (tenantAction) {
-      const tenant = this.one('SELECT * FROM tenants WHERE id=?', Number(tenantAction[1]));
+      const tenant = this.one('SELECT id,slug,owner,email,phone,plan,amount,subscription_ends_at,do_name,active,features,sub_number,created_at FROM tenants WHERE id=?', Number(tenantAction[1]));
       if (!tenant) throw { status: 404, code: 'not_found', message: 'Store not found.' };
       const stub = this.env.POS.get(this.env.POS.idFromName(tenant.do_name));
       if (tenantAction[2] === 'password' && method === 'POST') {
@@ -3642,6 +3840,7 @@ export class Platform extends DurableObject {
           : this.vInt(body.amount, 'Subscription amount', { max: 100_000_000 });
         this.sql.exec('UPDATE tenants SET plan=?, subscription_ends_at=?, phone=?, amount=? WHERE id=?',
           plan, endsAt, phone, amount, tenant.id);
+        this.invalidateTenants();
         const updated = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,created_at FROM tenants WHERE id=?', tenant.id);
         return json({ tenant: tenantSummary(updated) });
       }
@@ -3649,6 +3848,7 @@ export class Platform extends DurableObject {
         const body = await this.readBody(request);
         const active = body.active ? 1 : 0;
         this.sql.exec('UPDATE tenants SET active=? WHERE id=?', active, tenant.id);
+        this.invalidateTenants();
         const updated = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,created_at FROM tenants WHERE id=?', tenant.id);
         return json({ tenant: tenantSummary(updated) });
       }
@@ -3657,6 +3857,7 @@ export class Platform extends DurableObject {
         if (!Array.isArray(body.features)) throw { status: 400, code: 'invalid', message: 'Send a feature list.' };
         const features = cleanFeatureList(body.features);
         this.sql.exec('UPDATE tenants SET features=? WHERE id=?', JSON.stringify(features), tenant.id);
+        this.invalidateTenants();
         const updated = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,created_at FROM tenants WHERE id=?', tenant.id);
         return json({ tenant: tenantSummary({ ...updated, features }) });
       }
