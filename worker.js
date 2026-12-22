@@ -320,6 +320,16 @@ export default {
       return response;
     }
 
+    // Catalogue sync reads the cloud product database (D1) directly. Durable
+    // Objects are not woken for routine product catalogue reads.
+    const catalogRoute = /^\/api\/(?:s\/([a-z0-9][a-z0-9-]{1,40})\/)?catalog\/(sync|status)$/.exec(path);
+    if (catalogRoute && request.method === 'GET' && env.CATALOG) {
+      const slug = catalogRoute[1] || DEFAULT_TENANT;
+      const started = Date.now();
+      const response = await catalogRead(env, request, url, slug, catalogRoute[2]);
+      diagLog(env, url, { scope: 'worker.catalog', route: `GET catalog/${catalogRoute[2]}`, slug, ms: Date.now() - started, status: response.status });
+      return response;
+    }
     const tenantApi = /^\/api\/s\/([a-z0-9][a-z0-9-]{1,40})(\/.*)?$/.exec(path);
     if (tenantApi) {
       return tenantRequest(env, request, url, tenantApi[1], `/api${tenantApi[2] || ''}`);
@@ -357,6 +367,52 @@ function apiFeature(method, path) {
   return null;
 }
 
+async function catalogDevice(env, request, slug) {
+  const id = String(request.headers.get('x-device-id') || '');
+  const token = String(request.headers.get('x-device-token') || '');
+  if (!id || token.length < 32) return null;
+  try {
+    const row = await env.CATALOG.prepare('SELECT id, tenant_slug, revoked_at FROM devices WHERE id=? AND token_hash=?')
+      .bind(id, await sha(token)).first();
+    if (!row || row.tenant_slug !== slug || row.revoked_at) return null;
+    return row;
+  } catch { return null; }
+}
+
+async function catalogRead(env, request, url, slug, action) {
+  const device = await catalogDevice(env, request, slug);
+  if (!device) return json({ error: { code: 'device_required', message: 'This device is not registered or its access was removed. Sign in again to connect it.' } }, 401);
+  const db = env.CATALOG;
+  try {
+    const state = await db.prepare('SELECT version, product_count FROM catalog_state WHERE tenant_slug=?').bind(slug).first();
+    const version = Number(state?.version || 0);
+    if (action === 'status') return json({ version, count: Number(state?.product_count || 0), device: device.id });
+    const since = Math.max(0, Math.floor(Number(url.searchParams.get('since')) || 0));
+    const limit = Math.min(1000, Math.max(1, Math.floor(Number(url.searchParams.get('limit')) || 500)));
+    const rows = (await db.prepare('SELECT product_id, data, version, deleted FROM catalog_products WHERE tenant_slug=? AND version>? ORDER BY version ASC, product_id ASC LIMIT ?')
+      .bind(slug, since, limit).all()).results || [];
+    const products = [];
+    const deleted = [];
+    let next = since;
+    for (const row of rows) {
+      next = Math.max(next, Number(row.version) || 0);
+      if (row.deleted) deleted.push(Number(row.product_id));
+      else {
+        try { products.push({ id: Number(row.product_id), ...JSON.parse(row.data) }); } catch { /* skip a damaged row, rebuild fixes it */ }
+      }
+    }
+    const hasMore = rows.length === limit;
+    try {
+      await db.prepare('UPDATE devices SET last_seen_at=?, last_sync_version=? WHERE id=?')
+        .bind(Date.now(), hasMore ? Math.min(next, version) : version, device.id).run();
+    } catch { /* last seen is optional */ }
+    return json({ version, since: next, has_more: hasMore, server_version: version, count: Number(state?.product_count || 0), products, deleted });
+  } catch (e) {
+    console.error('Catalog read failed', e?.message || e);
+    return json({ error: { code: 'catalog_unavailable', message: 'The product catalogue is not available right now.' } }, 503);
+  }
+}
+
 async function tenantRequest(env, request, url, slug, apiPath) {
   const started = Date.now();
   const { tenant, cache_hit: cacheHit, rows: platformRows, queries: platformQueries } = await resolveTenantCached(env, slug);
@@ -375,6 +431,7 @@ async function tenantRequest(env, request, url, slug, apiPath) {
       const headers = new Headers(request.headers);
       headers.set('x-tenant-features', features.join(','));
       headers.set('x-tenant-sub', tenant.sub_number || '');
+      headers.set('x-tenant-slug', slug);
       headers.set('x-tenant-plan', encodeURIComponent(tenant.plan || ''));
       headers.set('x-tenant-expires', tenant.subscription_ends_at ? String(tenant.subscription_ends_at) : '');
       const stub = env.POS.get(env.POS.idFromName(tenant.do_name));
@@ -431,6 +488,10 @@ export class Pos extends DurableObject {
     this._metric = null;
     this.cacheHits = 0;
     this.cacheMisses = 0;
+    this._tenantSlug = null;
+    this._catalogIds = new Set();
+    this._catalogRemoved = new Set();
+    this._catalogAll = false;
     ctx.blockConcurrencyWhile(() => {
       let version = 0;
       try { version = Number(this.getSetting('schema_version')) || 0; } catch { /* brand-new database: settings does not exist yet */ }
@@ -726,6 +787,7 @@ export class Pos extends DurableObject {
     return total;
   }
   setStock(productId, branchId, qty, { kind = 'adjust', ref = '', note = '', employee = '' } = {}) {
+    this._catalogIds?.add(Number(productId));
     const before = this.stockAt(productId, branchId);
     const next = Math.round(qty * 1000) / 1000;
     this.sql.exec(`INSERT INTO stock_levels(product_id,branch_id,qty) VALUES(?,?,?)
@@ -741,6 +803,7 @@ export class Pos extends DurableObject {
     return this.setStock(productId, branchId, this.stockAt(productId, branchId) + Number(delta || 0), meta);
   }
   audit(user, action, entity, entityId, detail, branchId = 1) {
+    if (entity === 'product' && Number(entityId) > 0) this._catalogIds?.add(Number(entityId));
     // Product changes can change category/unit/supplier lists and summaries.
     // Sales and stock moves keep those caches and only drop live numbers.
     const full = /^product/.test(action) || action === 'products.import' || action === 'stock.transfer' || action === 'backup.restore';
@@ -846,7 +909,10 @@ export class Pos extends DurableObject {
   adminRequests() {
     return this.all("SELECT * FROM change_requests WHERE status='pending' ORDER BY id");
   }
-  adminDecide(id, approve) {
+  async adminDecide(id, approve) {
+    this._catalogIds = new Set();
+    this._catalogRemoved = new Set();
+    this._catalogAll = false;
     const req = this.one("SELECT * FROM change_requests WHERE id=? AND status='pending'", Number(id));
     if (!req) throw { status: 404, code: 'not_found', message: 'Request not found or already decided.' };
     if (!approve) {
@@ -856,6 +922,7 @@ export class Pos extends DurableObject {
     this.ctx.storage.transactionSync(() => {
       const target = req.target_id;
       if (req.kind === 'delete_product') {
+        this._catalogIds?.add(Number(target));
         const used = this.one('SELECT COUNT(*) AS n FROM sale_items WHERE product_id=?', target).n;
         if (used) this.sql.exec('UPDATE products SET active=0 WHERE id=?', target);
         else {
@@ -870,6 +937,7 @@ export class Pos extends DurableObject {
       } else if (req.kind === 'delete_expense') {
         this.sql.exec('DELETE FROM expenses WHERE id=?', target);
       } else if (req.kind === 'reset_account') {
+        this._catalogAll = true;
         for (const table of ['sale_items', 'payments', 'sales', 'return_items', 'returns', 'purchase_items', 'purchase_payments',
           'purchases', 'expenses', 'stock_moves', 'stock_levels', 'products', 'customers', 'suppliers', 'cash_moves',
           'cash_sessions', 'held_carts'])
@@ -877,6 +945,7 @@ export class Pos extends DurableObject {
       }
       this.sql.exec("UPDATE change_requests SET status='approved', decided_at=? WHERE id=?", Date.now(), req.id);
     });
+    try { await this.flushCatalog(); } catch { /* catalogue stays as it was; a rebuild fixes it */ }
     return { ok: true, status: 'approved' };
   }
   async adminBackup() {
@@ -978,8 +1047,18 @@ export class Pos extends DurableObject {
     const op = `${request.method} ${path.replace(/\/\d+/g, '/:id')}`;
     const metric = { op, queries: 0, rows: 0, worst_rows: 0, worst_query: '', at: Date.now() };
     this._metric = metric;
+    this._catalogIds = new Set();
+    this._catalogRemoved = new Set();
+    this._catalogAll = false;
     try {
-      return await this.route(request, url, path);
+      const headerSlug = request.headers.get('x-tenant-slug') || '';
+      if (!this._tenantSlug) {
+        try { this._tenantSlug = this.getSetting('tenant_slug') || ''; } catch { this._tenantSlug = ''; }
+      }
+      if (!this._tenantSlug && headerSlug) { this._tenantSlug = headerSlug; this.setSetting('tenant_slug', headerSlug); }
+      const response = await this.route(request, url, path);
+      try { await this.flushCatalog(); } catch (e) { console.error('Catalog mirror failed', e?.message || e); }
+      return response;
     } catch (error) {
       if (error && typeof error.status === 'number') return bad(error.status, error.code, error.message);
       console.error('Request failed', request.method, path, error);
@@ -1021,8 +1100,134 @@ export class Pos extends DurableObject {
     return n;
   }
 
+  // Copy touched products to the cloud catalogue (D1) after the business write
+  // has finished. Each flush bumps one version number so devices download only
+  // what changed. Failures never fail the product operation.
+  async flushCatalog() {
+    const db = this.env?.CATALOG;
+    if (!db) return;
+    if (!this._catalogAll && !this._catalogIds?.size && !this._catalogRemoved?.size) return;
+    if (this._catalogAll) { await this.mirrorAllCatalog(); return; }
+    const slug = this._tenantSlug || 'sns';
+    await db.prepare('INSERT INTO catalog_state(tenant_slug,version,product_count) VALUES(?,1,0) ON CONFLICT(tenant_slug) DO UPDATE SET version=version+1').bind(slug).run();
+    const st = await db.prepare('SELECT version FROM catalog_state WHERE tenant_slug=?').bind(slug).first();
+    const version = Number(st?.version || 1);
+    const now = Date.now();
+    const ids = [...this._catalogIds];
+    for (let i = 0; i < ids.length; i += 100) {
+      const chunk = ids.slice(i, i + 100);
+      const ph = chunk.map(() => '?').join(',');
+      const prods = this.all(`SELECT id,name_ar,name_en,category,barcode,sku,unit,price,cost,wholesale,low_stock,expiry,stop_sale,note,description,discount,tax,active,sort,supplier_id,parent_id,variant_label,stock FROM products WHERE id IN (${ph})`, ...chunk);
+      const levels = this.all(`SELECT product_id,branch_id,qty FROM stock_levels WHERE product_id IN (${ph})`, ...chunk);
+      const byId = new Map(prods.map((p) => [p.id, p]));
+      const levelsBy = new Map();
+      for (const l of levels) {
+        if (!levelsBy.has(l.product_id)) levelsBy.set(l.product_id, {});
+        levelsBy.get(l.product_id)[l.branch_id] = l.qty;
+      }
+      const stmts = [];
+      for (const id of chunk) {
+        const p = byId.get(id);
+        if (!p) {
+          stmts.push(db.prepare('INSERT INTO catalog_products(tenant_slug,product_id,data,version,deleted,updated_at) VALUES(?,?,?,?,1,?) ON CONFLICT(tenant_slug,product_id) DO UPDATE SET data=excluded.data,version=excluded.version,deleted=1,updated_at=excluded.updated_at')
+            .bind(slug, id, '{}', version, now));
+        } else {
+          const data = JSON.stringify({ ...p, stock_levels: levelsBy.get(id) || {} });
+          stmts.push(db.prepare('INSERT INTO catalog_products(tenant_slug,product_id,data,version,deleted,updated_at) VALUES(?,?,?,?,0,?) ON CONFLICT(tenant_slug,product_id) DO UPDATE SET data=excluded.data,version=excluded.version,deleted=0,updated_at=excluded.updated_at')
+            .bind(slug, id, data, version, now));
+        }
+      }
+      if (stmts.length) await db.batch(stmts);
+    }
+    const gone = [] 
+    for (const id of this._catalogRemoved || []) {
+      if (!ids.includes(id)) gone.push(db.prepare('INSERT INTO catalog_products(tenant_slug,product_id,data,version,deleted,updated_at) VALUES(?,?,?,?,1,?) ON CONFLICT(tenant_slug,product_id) DO UPDATE SET data=excluded.data,version=excluded.version,deleted=1,updated_at=excluded.updated_at')
+        .bind(slug, id, '{}', version, now));
+    }
+    if (gone.length) await db.batch(gone);
+    await db.prepare('UPDATE catalog_state SET product_count=(SELECT COUNT(*) FROM catalog_products WHERE tenant_slug=? AND deleted=0) WHERE tenant_slug=?').bind(slug, slug).run();
+  }
+
+  // Full copy of all products into the cloud catalogue. Used once for the
+  // first device on a store and for rebuilds. The original rows are not changed.
+  async mirrorAllCatalog() {
+    const db = this.env?.CATALOG;
+    if (!db) return { ok: false };
+    const slug = this._tenantSlug || 'sns';
+    const now = Date.now();
+    await db.prepare('INSERT INTO catalog_state(tenant_slug,version,product_count,migrated_at) VALUES(?,1,0,?) ON CONFLICT(tenant_slug) DO UPDATE SET version=version+1,migrated_at=excluded.migrated_at').bind(slug, now).run();
+    const st = await db.prepare('SELECT version FROM catalog_state WHERE tenant_slug=?').bind(slug).first();
+    const version = Number(st?.version || 1);
+    const seen = new Set();
+    let lastId = 0;
+    for (;;) {
+      const rows = this.all(`SELECT id,name_ar,name_en,category,barcode,sku,unit,price,cost,wholesale,low_stock,expiry,stop_sale,note,description,discount,tax,active,sort,supplier_id,parent_id,variant_label,stock
+        FROM products WHERE id>? ORDER BY id LIMIT 400`, lastId);
+      if (!rows.length) break;
+      const ids = rows.map((r) => r.id);
+      const levels = this.all(`SELECT product_id,branch_id,qty FROM stock_levels WHERE product_id IN (${ids.map(() => '?').join(',')})`, ...ids);
+      const levelsBy = new Map();
+      for (const l of levels) {
+        if (!levelsBy.has(l.product_id)) levelsBy.set(l.product_id, {});
+        levelsBy.get(l.product_id)[l.branch_id] = l.qty;
+      }
+      const stmts = rows.map((p) => db.prepare('INSERT INTO catalog_products(tenant_slug,product_id,data,version,deleted,updated_at) VALUES(?,?,?,?,0,?) ON CONFLICT(tenant_slug,product_id) DO UPDATE SET data=excluded.data,version=excluded.version,deleted=0,updated_at=excluded.updated_at')
+        .bind(slug, p.id, JSON.stringify({ ...p, stock_levels: levelsBy.get(p.id) || {} }), version, now));
+      await db.batch(stmts);
+      for (const id of ids) seen.add(id);
+      lastId = ids[ids.length - 1];
+    }
+    // Products removed from the store are marked deleted in the catalogue.
+    const existing = (await db.prepare('SELECT product_id, deleted FROM catalog_products WHERE tenant_slug=?').bind(slug).all()).results || [];
+    const missing = existing.filter((r) => !r.deleted && !seen.has(Number(r.product_id))).map((r) => Number(r.product_id));
+    for (let i = 0; i < missing.length; i += 200) {
+      const stmts = missing.slice(i, i + 200).map((id) => db.prepare('UPDATE catalog_products SET deleted=1, version=?, updated_at=? WHERE tenant_slug=? AND product_id=?').bind(version, now, slug, id));
+      await db.batch(stmts);
+    }
+    await db.prepare('UPDATE catalog_state SET product_count=?, migrated_at=? WHERE tenant_slug=?').bind(seen.size, now, slug).run();
+    return { ok: true, version, count: seen.size };
+  }
+
   async route(request, url, path) {
     const method = request.method;
+    // Device registry: each computer or tablet gets its own token. Removing a
+    // device revokes its token; the catalogue and transactions stay untouched.
+    if (path === '/api/devices' || /^\/api\/devices\/[a-f0-9-]{8,64}$/.test(path)) {
+      const db = this.env.CATALOG;
+      if (!db) throw { status: 503, code: 'catalog_unavailable', message: 'The device registry is not available.' };
+      const slug = this._tenantSlug || 'sns';
+      const idMatch = /^\/api\/devices\/([a-f0-9-]{8,64})$/.exec(path);
+      if (path === '/api/devices' && method === 'POST') {
+        await this.requireUser(request);
+        const body = await this.readBody(request);
+        const name = this.vStr(body.name ?? '', 'Device name', { max: 60 }) || 'Device';
+        const state = await db.prepare('SELECT version FROM catalog_state WHERE tenant_slug=?').bind(slug).first();
+        if (!state) await this.mirrorAllCatalog();
+        const randomHex = (n) => [...crypto.getRandomValues(new Uint8Array(n))].map((b) => b.toString(16).padStart(2, '0')).join('');
+        const id = randomHex(8);
+        const token = randomHex(32);
+        const now = Date.now();
+        await db.prepare('INSERT INTO devices(id,tenant_slug,name,token_hash,created_at,last_sync_version) VALUES(?,?,?,?,?,?)')
+          .bind(id, slug, name, await sha(token), now, 0).run();
+        return json({ device: { id, name, created_at: now }, token }, 201);
+      }
+      await this.requireUser(request, 'settings.manage');
+      if (path === '/api/devices' && method === 'GET') {
+        const rows = (await db.prepare('SELECT id,name,created_at,last_seen_at,last_sync_version,revoked_at FROM devices WHERE tenant_slug=? ORDER BY created_at').bind(slug).all()).results || [];
+        return json({ devices: rows, current: request.headers.get('x-device-id') || '' });
+      }
+      if (idMatch && method === 'PUT') {
+        const body = await this.readBody(request);
+        const name = this.vStr(body.name ?? '', 'Device name', { max: 60, req: true });
+        await db.prepare('UPDATE devices SET name=? WHERE id=? AND tenant_slug=?').bind(name, idMatch[1], slug).run();
+        return json({ ok: true });
+      }
+      if (idMatch && method === 'DELETE') {
+        await db.prepare('UPDATE devices SET revoked_at=? WHERE id=? AND tenant_slug=?').bind(Date.now(), idMatch[1], slug).run();
+        return json({ ok: true });
+      }
+      throw { status: 404, code: 'not_found', message: 'Unknown device route.' };
+    }
     if (method === 'POST' && path === '/api/setup') {
       if (this.hasAccount()) throw { status: 409, code: 'already_setup', message: 'An account exists. Sign in.' };
       if (!this.rateLimit(`setup:${this.clientIp(request)}`, 5, 15 * 60000)) throw { status: 429, code: 'slow_down', message: 'Too many tries. Wait a bit.' };
@@ -1226,6 +1431,7 @@ export class Pos extends DurableObject {
                 Date.now(), existing.id, branch.id, product.stock - branchQty, 'import', '', '', importer.name, product.stock);
             }
             Object.assign(existing, product, { sku, description, stock: totalStock, branch_qty: product.stock });
+            this._catalogIds?.add(existing.id);
             updated++;
           } else {
             const newId = this.run(`INSERT INTO products(name_ar,name_en,category,sku,barcode,unit,price,cost,stock,low_stock,expiry,stop_sale,note,description,discount,tax,active,sort)
@@ -1238,6 +1444,7 @@ export class Pos extends DurableObject {
                 Date.now(), newId, branch.id, product.stock, 'import', '', '', importer.name, product.stock);
             }
             remember({ id: newId, ...product, branch_qty: product.stock });
+            this._catalogIds?.add(newId);
             inserted++;
           }
         }

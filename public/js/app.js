@@ -4,6 +4,7 @@ import { openLabelDesigner } from './labels.js';
 import { pickPaper, withPaper, thermalCss } from './paper.js';
 import { initOffline, newRef, enqueue, pendingCount } from './offline.js';
 import { parseProductRows } from './import.js';
+import * as catalog from './catalog.js';
 import { initPrinting } from './printing.js';
 import { initPrintersUI } from './printers-ui.js';
 import { initAlerts } from './alerts.js';
@@ -554,6 +555,7 @@ const dayStart = (str) => new Date(`${str}T00:00:00`).getTime();
 const dayEnd = (str) => new Date(`${str}T23:59:59.999`).getTime();
 const fmtTime = (ts) => new Date(ts).toLocaleString(state.lang === 'ar' ? 'ar-SA' : 'en-GB', { dateStyle: 'short', timeStyle: 'short' });
 
+const L2 = (ar, a, e) => (ar ? a : e);
 const tenantSlug = /^\/s\/([a-z0-9][a-z0-9-]{1,40})(\/|$)/.exec(location.pathname)?.[1] || '';
 const apiRoot = tenantSlug ? `/api/s/${tenantSlug}` : '/api';
 const csrfKey = `pos_csrf${tenantSlug ? `_${tenantSlug}` : ''}`;
@@ -674,6 +676,11 @@ async function fetchProductById(id) {
 async function lookupProduct(code) {
   const q = String(code || '').trim();
   if (!q) return null;
+  if (catalog.isReady()) {
+    const hit = catalog.lookup(q);
+    if (hit) { const p = catalog.present(hit, state.branchId); cacheProducts([p]); return p; }
+    return null;
+  }
   const needle = q.toLowerCase();
   const local = [...state.posProducts, ...state.products, ...(state.allProducts || []), ...Object.values(state.productCache || {})]
     .find((p) => p && p.active && !p.stop_sale && ((p.barcode && String(p.barcode).toLowerCase() === needle) || (p.sku && String(p.sku).toLowerCase() === needle)));
@@ -684,6 +691,7 @@ async function lookupProduct(code) {
 }
 async function loadPosMeta(force = false) {
   if (state.posMeta && !force) return state.posMeta;
+  if (catalog.isReady()) { state.posMeta = catalog.meta(state.branchId); return state.posMeta; }
   try {
     const res = await api('GET', `/api/products/meta?${branchQuery()}`);
     state.posMeta = res;
@@ -720,7 +728,10 @@ async function loadPosCatalogue({ reset = true, append = false } = {}) {
   const token = ++page.req;
   page.loading = true;
   try {
-    const res = await api('GET', `/api/products?${posFilterParams(offset, 80)}`);
+    const query = posFilterParams(offset, 80);
+    const res = catalog.isReady()
+      ? catalog.query(Object.fromEntries(new URLSearchParams(query)), state.branchId)
+      : await api('GET', `/api/products?${query}`);
     if (token !== page.req) return;
     const rows = res.products || [];
     if (reset) state.posProducts = rows;
@@ -741,6 +752,11 @@ async function loadPosCatalogue({ reset = true, append = false } = {}) {
 }
 async function ensureAllProducts(force = false) {
   if (Array.isArray(state.allProducts) && !force) return state.allProducts;
+  if (catalog.isReady()) {
+    state.allProducts = catalog.all(state.branchId);
+    cacheProducts(state.allProducts);
+    return state.allProducts;
+  }
   const res = await api('GET', `/api/products?all=1&${branchQuery()}`);
   state.allProducts = res.products || [];
   cacheProducts(state.allProducts);
@@ -750,6 +766,7 @@ async function afterProductChange() {
   state.allProducts = null;
   state.posMeta = null;
   state.loaded.posStats = false;
+  await syncLocalCatalog({ silent: true });
   await loadData();
   if (state.view === 'inventory') await loadInventory({ reset: true });
 }
@@ -769,7 +786,9 @@ async function loadInventory({ reset = true, append = false } = {}) {
   if (state.invCategory) p.set('category', state.invCategory);
   if (reset) p.set('summary', '1');
   try {
-    const res = await api('GET', `/api/products?${p.toString()}`);
+    const res = catalog.isReady()
+      ? catalog.query(Object.fromEntries(p), state.branchId)
+      : await api('GET', `/api/products?${p.toString()}`);
     if (token !== state.invReq) return;
     const rows = res.products || [];
     if (reset) { state.products = rows; state.invSummary = res.summary || null; }
@@ -792,7 +811,51 @@ async function loadInventory({ reset = true, append = false } = {}) {
   }
 }
 
+// ---------- local catalogue and device sync ----------
+const catalogSlug = () => tenantSlug || 'sns';
+function catalogDeviceName() {
+  const ua = navigator.userAgent || '';
+  const os = /Windows/i.test(ua) ? 'Windows' : /Android/i.test(ua) ? 'Android' : /iPad|iPhone/i.test(ua) ? 'iPad' : /Mac/i.test(ua) ? 'Mac' : 'Device';
+  const br = /Edg\//.test(ua) ? 'Edge' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'Browser';
+  return `${os} · ${br}`;
+}
+async function registerDevice() {
+  const slug = catalogSlug();
+  const saved = catalog.device(slug);
+  if (saved && saved.id && saved.token) return saved;
+  const res = await api('POST', '/api/devices', { name: catalogDeviceName() });
+  const dev = { slug, id: res.device.id, token: res.token, name: res.device.name };
+  catalog.saveDevice(slug, dev);
+  return dev;
+}
+let catalogSyncing = false;
+async function syncLocalCatalog({ silent = true } = {}) {
+  if (!state.authed || !state.user || catalogSyncing) return { changed: 0 };
+  catalogSyncing = true;
+  try {
+    if (!catalog.isReady()) { await registerDevice(); await catalog.init({ slug: catalogSlug() }); }
+    const before = catalog.localCount();
+    const res = await catalog.sync();
+    if (res.changed) {
+      state.posMeta = null;
+      state.allProducts = null;
+      if (!silent || (before === 0 && catalog.localCount() > 0)) {
+        toast(state.lang === 'ar'
+          ? `تم تحديث قائمة المنتجات على هذا الجهاز (${catalog.localCount()})`
+          : `Product list on this device is ready (${catalog.localCount()})`);
+      }
+    }
+    return res;
+  } catch (e) {
+    if (e.code === 'device_revoked') toast(state.lang === 'ar' ? 'تم إلغاء وصول هذا الجهاز. سجّل الدخول من جديد.' : 'This device was removed. Sign in again to connect it.', true);
+    return { changed: 0, error: e };
+  } finally { catalogSyncing = false; }
+}
+
 async function loadData() {
+  // Register this computer once, then download only catalogue changes since the
+  // last sync. A new computer downloads the whole catalogue here.
+  await syncLocalCatalog({ silent: true });
   const query = branchQuery();
   const [s, c, sup, meta, pos] = await Promise.all([api('GET', '/api/settings'),
     api('GET', '/api/customers'), api('GET', '/api/suppliers').catch(() => ({ suppliers: [] })),
@@ -3159,10 +3222,46 @@ async function importProductsCsv(file) {
   try {
     const parsed = parseProductRows(await file.text(), { vatIncluded: state.settings.store?.vat_included !== false });
     if (!parsed.products.length) throw new Error(t('import_hint'));
+    const ar = state.lang === 'ar';
+    if (!catalog.isReady()) await syncLocalCatalog({ silent: true });
+    let preview = null;
+    let mode = 'new';
+    if (catalog.isReady()) {
+      preview = catalog.findMatches(parsed.products, catalog.all(state.branchId));
+      const c = preview.counts;
+      mode = await new Promise((resolve) => {
+        openModal(`<h2>${t('import_csv')}</h2>
+          <p style="font-size:13px">${L2(ar, 'راجع الملف قبل الإضافة. لن نغيّر أي منتج موجود إلا إذا اخترت ذلك.', 'Review the file before adding. Existing products are not changed unless you choose it.')}</p>
+          <div class="card" style="font-size:13px;line-height:1.9">
+            <div>${L2(ar, 'إجمالي الصفوف', 'Total rows')}: <b>${c.total}</b></div>
+            <div>${L2(ar, 'منتجات جديدة', 'New products')}: <b>${c.newRows}</b></div>
+            <div>${L2(ar, 'مطابقة باركود أو SKU (موجودة)', 'Same barcode or SKU (already exists)')}: <b>${c.existing}</b></div>
+            <div>${L2(ar, 'تشابه في الاسم (راجعها)', 'Similar name (review)')}: <b>${c.possible}</b></div>
+            <div>${L2(ar, 'صفوف مكررة داخل الملف (تُتجاهل)', 'Duplicate rows inside the file (skipped)')}: <b>${c.fileDuplicates}</b></div>
+          </div>
+          ${preview.possible.length ? `<details open style="margin-top:8px;font-size:12px"><summary>${L2(ar, 'أسماء متشابهة (تُتجاهل افتراضياً)', 'Similar names (skipped by default)')}</summary><div style="max-height:180px;overflow:auto">${preview.possible.slice(0, 40).map((m) => `<div>${esc(m.row.name_en || m.row.name_ar)} ↔ ${esc(m.match.name_en || m.match.name_ar)}</div>`).join('')}</div></details>` : ''}
+          <div class="row" style="margin-top:12px;flex-wrap:wrap">
+            <button class="btn brass grow" id="imp-new">${L2(ar, 'إضافة الجديدة فقط (مستحسن)', 'Add new only (recommended)')}</button>
+            <button class="btn line grow" id="imp-update">${L2(ar, 'إضافة وتحديث المطابق', 'Add new and update matching')}</button>
+            <button class="btn line grow" id="imp-cancel">${L2(ar, 'إلغاء', 'Cancel')}</button>
+          </div>`);
+        const pick = (v) => { closeModal(); resolve(v); };
+        document.getElementById('imp-new').addEventListener('click', () => pick('new'));
+        document.getElementById('imp-update').addEventListener('click', () => pick('update'));
+        document.getElementById('imp-cancel').addEventListener('click', () => pick('cancel'));
+      });
+    } else if (!confirm(L2(ar, 'إضافة المنتجات من الملف؟', 'Add the products from this file?'))) {
+      return;
+    }
+    if (mode === 'cancel') return;
+    const possibleSet = new Set((preview?.possible || []).map((m) => m.row));
+    let rows = mode === 'new' ? (preview ? preview.newRows : parsed.products)
+      : parsed.products.filter((row) => !possibleSet.has(row));
+    if (!rows.length) { toast(L2(ar, 'لا توجد منتجات جديدة لإضافتها.', 'No new products to add.')); return; }
     const CHUNK = 1500;
     let inserted = 0, updated = 0, unchanged = 0;
-    for (let i = 0; i < parsed.products.length; i += CHUNK) {
-      const res = await api('POST', '/api/products/import', { products: parsed.products.slice(i, i + CHUNK), branch_id: state.branchId });
+    for (let i = 0; i < rows.length; i += CHUNK) {
+      const res = await api('POST', '/api/products/import', { products: rows.slice(i, i + CHUNK), branch_id: state.branchId });
       inserted += res.inserted || 0; updated += res.updated || 0; unchanged += res.unchanged || 0;
     }
     const notes = [];
@@ -3667,8 +3766,13 @@ function viewSettings() {
       <div id="settings-printers-body">${printersUI ? printersUI.sectionHtml() : ''}</div>
     </section>` : ''}
 
+    ${can('settings.manage') ? `<section class="settings-block" id="settings-devices">
+      ${sectionHead('06', state.lang === 'ar' ? 'الأجهزة المسجلة' : 'Registered devices', state.lang === 'ar' ? 'الأجهزة التي تستخدم متجرك ووقت آخر مزامنة' : 'Devices that use your store and when they last synced')}
+      <div class="card" id="settings-devices-body"><p class="muted">${state.lang === 'ar' ? 'جارٍ التحميل...' : 'Loading...'}</p></div>
+    </section>` : ''}
+
     <section class="settings-block" id="settings-system">
-      ${sectionHead('06', t('settings_group_system'), t('settings_group_system_hint'))}
+      ${sectionHead('07', t('settings_group_system'), t('settings_group_system_hint'))}
       <div class="settings-two-col">
         <div class="card">
           <h2>${t('data_tools')}</h2>
@@ -3710,8 +3814,36 @@ function previewReceipt() {
   host.innerHTML = receiptHtml(sample, items, state.settings);
   void r;
 }
+async function renderDevicesSettings() {
+  const host = document.getElementById('settings-devices-body');
+  if (!host) return;
+  const ar = state.lang === 'ar';
+  const L = (a, e) => (ar ? a : e);
+  try {
+    const res = await api('GET', '/api/devices');
+    const mine = catalog.device(catalogSlug())?.id || '';
+    const rows = res.devices || [];
+    host.innerHTML = rows.length ? `<table class="list"><thead><tr><th>${L('الجهاز', 'Device')}</th><th>${L('آخر مزامنة', 'Last sync')}</th><th>${L('الحالة', 'Status')}</th><th></th></tr></thead><tbody>${rows.map((d) => `<tr>
+      <td>${esc(d.name)}${d.id === mine ? ` <span class="pill">${L('هذا الجهاز', 'This device')}</span>` : ''}</td>
+      <td>${d.last_seen_at ? fmtTime(d.last_seen_at) : '-'}</td>
+      <td>${d.revoked_at ? `<span class="pill no">${L('ملغى', 'Removed')}</span>` : `<span class="pill">${L('مسموح', 'Allowed')}</span>`}</td>
+      <td style="text-align:end">${d.revoked_at ? '' : `<button class="btn line sm" data-dev-rename="${d.id}">${L('تسمية', 'Rename')}</button> <button class="btn line sm danger-text" data-dev-remove="${d.id}">${L('إزالة', 'Remove')}</button>`}</td></tr>`).join('')}</tbody></table>
+      <p class="muted" style="font-size:12px">${L('إزالة جهاز تمنع المزامنة فقط. لا تحذف المنتجات أو الفواتير.', 'Removing a device blocks its sync only. It never deletes products or sales.')}</p>`
+      : `<p class="muted">${L('لا توجد أجهزة بعد.', 'No devices yet.')}</p>`;
+    host.querySelectorAll('[data-dev-rename]').forEach((b) => b.addEventListener('click', async () => {
+      const name = prompt(L('اسم الجهاز', 'Device name'));
+      if (!name || !name.trim()) return;
+      try { await api('PUT', `/api/devices/${b.dataset.devRename}`, { name: name.trim() }); await renderDevicesSettings(); } catch (e) { toast(e.message, true); }
+    }));
+    host.querySelectorAll('[data-dev-remove]').forEach((b) => b.addEventListener('click', async () => {
+      if (!confirm(L('إزالة هذا الجهاز؟ لن يستطيع مزامنة التغييرات.', 'Remove this device? It will not sync changes.'))) return;
+      try { await api('DELETE', `/api/devices/${b.dataset.devRemove}`); await renderDevicesSettings(); } catch (e) { toast(e.message, true); }
+    }));
+  } catch (e) { host.innerHTML = `<p class="muted">${esc(e.message || '')}</p>`; }
+}
 function wireSettings() {
   smart().wireAutomation();
+  void renderDevicesSettings();
   document.getElementById('se-save')?.addEventListener('click', async () => {
     try {
       const logo = document.getElementById('se-logo-value').value;
@@ -5339,6 +5471,17 @@ boot().then(() => {
   setInterval(() => {
     if (state.authed && state.dataReady && document.visibilityState === 'visible') alertsUI.load();
   }, 300000);
+  // Pull catalogue changes from other registers. One small request when nothing
+  // changed; local catalogue and screens refresh only when something did.
+  const refreshCatalog = () => {
+    if (!state.authed || !state.dataReady || document.visibilityState !== 'visible' || catalogSyncing) return;
+    syncLocalCatalog({ silent: true }).then((res) => {
+      if (res && res.changed) loadData().then(() => render()).catch(() => {});
+    });
+  };
+  setInterval(refreshCatalog, 45000);
+  window.addEventListener('online', refreshCatalog);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshCatalog(); });
   offline.flush();
 });
 
