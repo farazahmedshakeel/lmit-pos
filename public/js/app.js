@@ -2989,7 +2989,7 @@ function viewInventory() {
     <div class="row" style="margin-bottom:12px">
       <button class="btn line" id="export-products">${t('export_csv')}</button>
       <button class="btn line" id="import-products">${t('import_csv')}</button>
-      <input type="file" id="import-file" accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values,text/plain" hidden>
+      <input type="file" id="import-file" accept=".csv,.tsv,.txt,.json,text/csv,text/tab-separated-values,text/plain,application/json" hidden>
       <button class="btn line" id="price-list">${t('price_list')}</button>
       <button class="btn line" id="label-designer">${state.lang === 'ar' ? 'ملصقات الباركود' : 'Barcode labels'}</button>
       <button class="btn line" id="print-inventory">${t('print_inventory')}</button>
@@ -3831,6 +3831,7 @@ async function renderBackupsSettings() {
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
         <button class="btn" id="bk-create">${L('إنشاء نسخة الآن', 'Create backup now')}</button>
         <button class="btn line" id="bk-download">${L('تنزيل المنتجات (JSON)', 'Download products (JSON)')}</button>
+        <button class="btn line" id="bk-restore-file">${L('استعادة من ملف JSON', 'Restore from JSON file')}</button>
       </div>
       ${rows.length ? `<table class="list"><thead><tr><th>${L('التاريخ', 'Date')}</th><th>${L('المنتجات', 'Products')}</th><th>${L('الإصدار', 'Version')}</th><th></th></tr></thead><tbody>${rows.map((b) => `<tr>
         <td>${fmtTime(b.created_at)}</td>
@@ -3842,6 +3843,7 @@ async function renderBackupsSettings() {
     document.getElementById('bk-create')?.addEventListener('click', async () => {
       try { await api('POST', '/api/backups'); toast(L('تم إنشاء النسخة.', 'Backup created.')); await renderBackupsSettings(); } catch (e) { toast(e.message, true); }
     });
+    document.getElementById('bk-restore-file')?.addEventListener('click', () => document.getElementById('import-file')?.click());
     document.getElementById('bk-download')?.addEventListener('click', async () => {
       try {
         const rows = catalog.isReady() ? catalog.all(state.branchId || 1) : (await api('GET', '/api/products?limit=100000')).products || [];

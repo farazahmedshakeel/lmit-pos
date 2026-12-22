@@ -85,6 +85,34 @@ const cut = (s, max) => String(s ?? '').trim().slice(0, max);
 // unit the POS uses. When the file marks prices as tax-exclusive and the store
 // shows tax-inclusive prices, VAT is added so the final shelf price is unchanged.
 export function parseProductRows(text, { vatIncluded = true } = {}) {
+  const trimmed = String(text ?? '').trim();
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    let data = null;
+    try { data = JSON.parse(trimmed); } catch { /* fall through to CSV/TSV */ }
+    if (data) {
+      const arr = Array.isArray(data) ? data : (Array.isArray(data.products) ? data.products : []);
+      const products = arr.map((p) => ({
+        name_ar: String(p.name_ar || p.name || '').trim(),
+        name_en: String(p.name_en || '').trim(),
+        category: String(p.category || '').trim(),
+        sku: String(p.sku || '').trim(),
+        barcode: String(p.barcode || '').trim(),
+        unit: String(p.unit || '').trim(),
+        price: Math.max(0, Math.round(Number(p.price) || 0)),
+        cost: Math.max(0, Math.round(Number(p.cost) || 0)),
+        stock: Math.max(0, Math.round(Number(p.stock) || 0)),
+        low_stock: Math.max(0, Math.round(Number(p.low_stock) || 5)),
+        expiry: String(p.expiry || '').trim(),
+        stop_sale: !!p.stop_sale,
+        note: String(p.note || p.description || '').trim(),
+        description: String(p.description || '').trim(),
+        discount: Math.max(0, Math.min(100, Math.round(Number(p.discount) || 0))),
+        tax: Math.max(0, Math.min(100, Math.round(Number(p.tax) || 15))),
+        active: p.active !== false,
+      })).filter((p) => p.name_ar || p.name_en);
+      return { products, skipped: 0, duplicates: 0, clearedBarcodes: 0, headers: [] };
+    }
+  }
   const rows = parseCsv(text);
   if (rows.length < 2) return { products: [], skipped: 0, headers: rows[0] || [] };
   const header = rows[0].map(normalizeHeader);
