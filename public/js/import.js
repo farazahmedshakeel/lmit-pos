@@ -4,20 +4,29 @@
 
 export function detectDelimiter(text) {
   const line = String(text).split(/\r?\n/).find((row) => row.trim()) || '';
-  const counts = { '\t': 0, ',': 0, ';': 0 };
+  const counts = { '\t': 0, ',': 0, ';': 0, '|': 0 };
   let quoted = false;
   for (const ch of line) {
     if (ch === '"') quoted = !quoted;
     else if (!quoted && ch in counts) counts[ch]++;
   }
-  return ['\t', ';', ','].reduce((best, d) => (counts[d] > counts[best] ? d : best), ',');
+  return ['|', '\t', ';', ','].reduce((best, d) => (counts[d] > counts[best] ? d : best), ',');
 }
 
 export function parseCsv(text, delimiter) {
-  const d = delimiter || detectDelimiter(text);
+  let d = delimiter || detectDelimiter(text);
+  let src = String(text);
+  if (d === '|') {
+    src = src.split(/\r?\n/).map((line) => {
+      let s = line.trim();
+      if (s.startsWith('|')) s = s.slice(1);
+      if (s.endsWith('|')) s = s.slice(0, -1);
+      return s.split('|').map((c) => c.trim()).join('\t');
+    }).join('\n');
+    d = '\t';
+  }
   const rows = [];
   let row = [], cell = '', quoted = false;
-  const src = String(text);
   for (let i = 0; i < src.length; i++) {
     const ch = src[i];
     if (quoted) {
@@ -101,6 +110,7 @@ export function parseProductRows(text, { vatIncluded = true } = {}) {
   const seenBarcodes = new Map();
   const seenNames = new Map();
   for (const row of rows.slice(1)) {
+    if (row.every((c) => /^[-:\s]*$/.test(String(c)))) continue; // skip markdown separator rows
     const value = (index) => (index >= 0 ? String(row[index] ?? '').trim() : '');
     const name = cut(value(i.name), 120);
     const nameEn = cut(value(i.nameEn), 120);
