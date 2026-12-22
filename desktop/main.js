@@ -13,7 +13,9 @@ function readEdition() {
   if (process.env.SNS_EDITION === 'admin') return 'admin';
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'));
-    return pkg.edition === 'admin' ? 'admin' : 'user';
+    if (pkg.edition === 'admin') return 'admin';
+    if (pkg.edition === 'test') return 'test';
+    return 'user';
   } catch {
     return 'user';
   }
@@ -21,7 +23,8 @@ function readEdition() {
 
 const edition = readEdition();
 const isAdmin = edition === 'admin';
-const appTitle = isAdmin ? 'SnS PoS Admin' : 'SnS PoS';
+const isTest = edition === 'test';
+const appTitle = isAdmin ? 'SnS PoS Admin' : isTest ? 'SnS PoS Test' : 'SnS PoS';
 
 let mainWindow = null;
 let localServer = null;
@@ -31,7 +34,8 @@ function resolveDataDir() {
   if (process.env.SNS_DATA_DIR) return process.env.SNS_DATA_DIR;
   const candidates = [];
   if (process.platform === 'win32') {
-    candidates.push(path.join(process.env.ProgramData || 'C:\\ProgramData', 'SnS PoS'));
+    const folder = isTest ? 'SnS PoS Test' : 'SnS PoS';
+    candidates.push(path.join(process.env.ProgramData || 'C:\\ProgramData', folder));
   }
   candidates.push(path.join(app.getPath('userData'), 'data'));
   for (const candidate of candidates) {
@@ -78,7 +82,7 @@ function buildMenu() {
               type: 'info',
               title: `About ${appTitle}`,
               message: `${appTitle} ${app.getVersion()}`,
-              detail: 'Offline supermarket point of sale.\nAll sales, stock, reports and backups are stored on this computer.',
+              detail: `Offline supermarket point of sale.\nAll sales, stock, reports and backups are stored on this computer.${isTest ? '\nTest edition: no sign-in is needed.' : ''}`,
               buttons: ['OK'],
             });
           },
@@ -138,7 +142,7 @@ if (!gotLock) {
   });
 
   app.whenReady().then(async () => {
-    app.setAppUserModelId(isAdmin ? 'com.snspos.admin' : 'com.snspos.user');
+    app.setAppUserModelId(isAdmin ? 'com.snspos.admin' : isTest ? 'com.snspos.test' : 'com.snspos.user');
     buildMenu();
     try {
       const dataDir = resolveDataDir();
@@ -146,6 +150,7 @@ if (!gotLock) {
         dataDir,
         publicDir: path.join(__dirname, 'public'),
         adminOnly: isAdmin,
+        noLogin: isTest || process.env.SNS_NO_LOGIN === '1',
       });
       createWindow(`http://127.0.0.1:${localServer.port}/`);
     } catch (error) {

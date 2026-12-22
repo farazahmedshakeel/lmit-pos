@@ -4,6 +4,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { openSqlite } from './sqlite.js';
 import * as worker from './worker-local.js';
@@ -57,7 +58,7 @@ function serveStatic(publicDir, pathname) {
   });
 }
 
-export async function startLocalServer({ dataDir, publicDir, adminOnly = false, port = 0 }) {
+export async function startLocalServer({ dataDir, publicDir, adminOnly = false, noLogin = false, port = 0 }) {
   const dirs = {
     root: dataDir,
     database: path.join(dataDir, 'database'),
@@ -111,6 +112,28 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
   }
 
   store = await buildStore();
+
+  // Test edition only: keep one local owner session so the POS opens without
+  // a sign-in screen. The store data and business rules stay exactly the same.
+  const autoLogin = noLogin ? {
+    token: crypto.randomBytes(32).toString('hex'),
+    csrf: crypto.randomBytes(24).toString('hex'),
+  } : null;
+  if (autoLogin) autoLogin.tokenHash = crypto.createHash('sha256').update(autoLogin.token).digest('hex');
+
+  async function ensureAutoLogin() {
+    if (!autoLogin) return;
+    if (!store.pos.hasAccount()) {
+      const randomPass = crypto.randomBytes(32).toString('hex');
+      store.pos.setSetting('account', { pass: await store.pos.hashPassword(randomPass), email: '' });
+    }
+    store.sqlite.exec(
+      "INSERT INTO sessions(token_hash, csrf, expires_at, employee_id, role) VALUES(?,?,?,NULL,'owner') " +
+      'ON CONFLICT(token_hash) DO UPDATE SET csrf=excluded.csrf, expires_at=excluded.expires_at',
+      autoLogin.tokenHash, autoLogin.csrf, Date.now() + 3650 * 24 * 3600_000,
+    );
+  }
+  if (autoLogin) await ensureAutoLogin();
 
   async function reopenStore() {
     try { store.sqlite.close(); } catch { /* ignore */ }
@@ -279,12 +302,17 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
         res.end();
         return;
       }
+      if (autoLogin) await ensureAutoLogin();
       const origin = `http://127.0.0.1:${server.address().port}`;
       const headers = new Headers();
       for (const [key, value] of Object.entries(req.headers)) {
         if (value === undefined) continue;
         if (Array.isArray(value)) value.forEach((v) => headers.append(key, v));
         else headers.set(key, value);
+      }
+      if (autoLogin) {
+        headers.set('cookie', `pos_sid=${autoLogin.token}`);
+        headers.set('x-csrf-token', autoLogin.csrf);
       }
       let body;
       if (!['GET', 'HEAD'].includes(req.method || 'GET')) {

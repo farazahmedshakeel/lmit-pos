@@ -10,7 +10,8 @@
     "start": "node sync-assets.mjs && electron .",
     "sync": "node sync-assets.mjs",
     "build:user": "node build.mjs user",
-    "build:admin": "node build.mjs admin"
+    "build:admin": "node build.mjs admin",
+    "build:test": "node build.mjs test"
   },
   "dependencies": {
     "better-sqlite3": "^11.8.1"
