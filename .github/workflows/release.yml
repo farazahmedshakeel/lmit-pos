@@ -1,0 +1,67 @@
+name: Build Windows installers and publish GitHub Release
+
+on:
+  push:
+    tags: ['v*']
+    paths:
+      - 'windows/**'
+      - '.github/workflows/release.yml'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version label (for example 1.0.0)
+        required: false
+        default: 1.0.0
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.event_name != 'push' || github.ref_type == 'tag' || github.ref_name != 'master'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install NSIS
+        shell: pwsh
+        run: choco install nsis --no-progress -y
+
+      - name: Resolve version
+        id: ver
+        shell: pwsh
+        run: |
+          $raw = if ('${{ github.event_name }}' == 'workflow_dispatch') { '${{ inputs.version }}' } elseif ('${{ github.ref_type }}' -eq 'tag') { '${{ github.ref_name }}' } else { "1.0.${{ github.run_number }}" }
+          $text = $raw.TrimStart('v')
+          $parts = ($text -split '[^0-9]+' | Where-Object { $_ -ne '' })
+          while ($parts.Count -lt 4) { $parts += '0' }
+          $four = ($parts[0..3] -join '.')
+          $tag = "v$text"
+          "version=$text" >> $env:GITHUB_OUTPUT
+          "ver4=$four" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+
+      - name: Build user installer (.exe)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path windows/dist | Out-Null
+          & "${env:ProgramFiles(x86)}\NSIS\makensis.exe" -DEDITION=user -DOUTFILE=../dist/SnS-PoS-Setup-User.exe -DAPPVER=${{ steps.ver.outputs.ver4 }} -DAPPVERSION=${{ steps.ver.outputs.version }} windows/installer/SnS-PoS.nsi
+
+      - name: Build admin installer (.exe)
+        shell: pwsh
+        run: |
+          & "${env:ProgramFiles(x86)}\NSIS\makensis.exe" -DEDITION=admin -DOUTFILE=../dist/SnS-PoS-Setup-Admin.exe -DAPPVER=${{ steps.ver.outputs.ver4 }} -DAPPVERSION=${{ steps.ver.outputs.version }} windows/installer/SnS-PoS.nsi
+
+      - name: Publish GitHub Release with .exe files only
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = '${{ steps.ver.outputs.tag }}'
+          $notes = "SnS PoS Windows installers. Download SnS-PoS-Setup-User.exe for supermarkets and SnS-PoS-Setup-Admin.exe for administrator setup. No account or sign in is needed."
+          $existing = gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag windows/dist/SnS-PoS-Setup-User.exe windows/dist/SnS-PoS-Setup-Admin.exe --clobber
+          } else {
+            gh release create $tag windows/dist/SnS-PoS-Setup-User.exe windows/dist/SnS-PoS-Setup-Admin.exe --title "SnS PoS $tag" --notes $notes
+          }

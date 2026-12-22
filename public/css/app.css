@@ -1057,9 +1057,36 @@ kbd { font-family: inherit; }
 .sm-dash { margin-bottom: 12px; }
 
 /* Offline status pill */
-#net-pill{position:fixed;inset-inline-start:12px;bottom:12px;z-index:9999;border:0;border-radius:999px;padding:8px 14px;font:600 13px/1.2 inherit;color:#fff;box-shadow:0 2px 10px rgba(0,0,0,.25);cursor:pointer}
+#net-pill{position:fixed;inset-inline-start:12px;bottom:12px;z-index:9999;border:0;border-radius:999px;padding:10px 16px;font:600 13px/1.35 inherit;color:#fff;box-shadow:0 2px 10px rgba(0,0,0,.25);cursor:pointer;max-width:min(360px,calc(100vw - 24px));text-align:start}
 #net-pill.warn{background:#b7791f}#net-pill.ok{background:#2f855a}#net-pill.bad{background:#c53030}
 @media (max-width:760px){#net-pill{bottom:76px}}
+
+/* Guided setup wizard */
+.setup-wizard { max-width: 560px; }
+.setup-progress { display: flex; gap: 6px; margin-bottom: 14px; }
+.setup-progress span { flex: 1; height: 5px; border-radius: 999px; background: #e4e0d5; }
+.setup-progress span.on { background: var(--forest-800, #1f5e5b); }
+.setup-step { font-size: 12.5px; font-weight: 700; color: var(--muted); margin-bottom: 4px; }
+.setup-wizard h1 { font-size: 24px; margin: 2px 0 6px; }
+.setup-wizard .ob-field { display: grid; gap: 5px; font-size: 13.5px; font-weight: 600; margin-bottom: 12px; }
+.setup-wizard .ob-field input, .setup-wizard .ob-field select { font: inherit; font-weight: 400; padding: 11px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff; width: 100%; }
+.setup-wizard .ob-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+@media (max-width: 520px) { .setup-wizard .ob-grid { grid-template-columns: 1fr; } }
+.setup-actions { margin: 12px 0 18px; }
+.setup-actions .btn, .setup-nav .btn { min-height: 46px; padding: 12px 22px; font-size: 15px; }
+.setup-recover { border: 1px dashed var(--line); border-radius: 12px; padding: 14px 16px; background: #fff; }
+.setup-recover p { margin: 4px 0 10px; }
+.setup-nav { display: flex; gap: 8px; }
+.setup-printers { display: grid; gap: 8px; margin-bottom: 12px; }
+.setup-printer-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: #fff; }
+.setup-printer-add { margin: 0 0 12px; }
+.adv-fold { margin: 6px 0 10px; }
+.adv-fold summary { cursor: pointer; font-weight: 600; font-size: 13px; color: var(--muted); }
+.backup-last { font-weight: 600; margin: 6px 0 10px; }
+.adv-rows { display: grid; gap: 8px; margin-top: 8px; }
+.adv-rows > div { display: flex; justify-content: space-between; gap: 14px; flex-wrap: wrap; border-bottom: 1px dashed var(--line); padding-bottom: 7px; }
+.adv-rows span { color: var(--muted); font-size: 13px; }
+.adv-diag { margin-top: 10px; padding: 12px; border-radius: 10px; border: 1px solid var(--line); background: #0e2b2d; color: #e9f3ef; font-size: 12px; line-height: 1.55; overflow: auto; text-align: left; }
 
 /* Paper size picker */
 .paper-back{position:fixed;inset:0;z-index:10000;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;padding:16px}
