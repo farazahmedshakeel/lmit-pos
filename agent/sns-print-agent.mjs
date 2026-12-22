@@ -39,7 +39,7 @@ function loadConfig() {
   catch (e) { if (fs.existsSync(CONFIG_PATH)) console.error(`Cannot read config: ${e.message}`); }
   const cfg = { ...defaults, ...file };
   if (!cfg.token || cfg.token.length < 16) {
-    console.error('Agent token is missing or too short. Run install-windows.ps1 or put a random 32+ character token in config.json.');
+    console.error('Agent token is missing or too short. Put a random 32+ character token in config.json.');
     process.exit(1);
   }
   if (cfg.host !== '127.0.0.1' && cfg.host !== 'localhost' && cfg.host !== '::1') {

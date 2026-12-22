@@ -8,7 +8,7 @@ const TRANSPORTS = [
   ['epson_epos', 'Epson network printer (iPad)', 'طابعة Epson بالشبكة (iPad)'],
   ['star_webprnt', 'Star network printer (iPad)', 'طابعة Star بالشبكة (iPad)'],
 ];
-const HELPER_URL = '/downloads/SnS-Print-Agent-Setup.ps1';
+const HELPER_URL = '/downloads/SnS-Print-Helper-Setup.exe';
 const MANUFACTURERS = ['Epson', 'Star', 'Xprinter', 'Bixolon', 'Rongta', 'Sunmi', 'Gprinter', 'Generic ESC/POS'];
 const ENCODINGS = [['cp1256', 'Windows-1256 (Arabic)'], ['cp1252', 'Windows-1252 (Latin)'], ['utf8', 'UTF-8']];
 
@@ -117,9 +117,10 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
       <p style="font-size:13px">${L('طابعات الشبكة (واي فاي أو كابل الشبكة) تحتاج مساعداً صغيراً على كمبيوتر Windows. نزّله مرة واحدة، وشغّله، وسيتصل SnS Pos به تلقائياً.', 'Wi-Fi and Ethernet receipt printers need a small helper on a Windows computer. Download it once, run it, and SnS Pos connects to it by itself.')}</p>
       <ol style="font-size:13px;line-height:1.9;padding-inline-start:20px;margin:8px 0">
         <li>${L('اضغط «تنزيل المساعد».', 'Press “Download helper”.')}</li>
-        <li>${L('افتح الملف الذي نزل ثم اضغط Run / تشغيل. لا تحتاج أي برامج أخرى.', 'Open the downloaded file and press Run. You do not need any other software.')}</li>
+        <li>${L('افتح الملف الذي نزل. سيظهر دليل قصير؛ اضغط «التالي» ثم «تثبيت». لا تحتاج أي برامج أخرى.', 'Open the downloaded file. A short guide appears; press Next, then Install. You do not need any other software.')}</li>
         <li>${L('ارجع هنا واضغط «اتصال».', 'Come back here and press “Connect”.')}</li>
       </ol>
+      <p class="muted" style="font-size:12px">${L('لإزالة المساعد لاحقاً: افتح إعدادات Windows > التطبيقات > SnS Pos Printer Helper.', 'To remove the helper later, open Windows Settings > Apps > SnS Pos Printer Helper.')}</p>
       <div class="printer-agent" id="ag-status">${agentState.ok ? `<span class="pill">${L('مساعد الطباعة متصل وجاهز', 'Print helper is connected and ready')}</span>` : `<span class="pill no">${L('مساعد الطباعة غير متصل', 'Print helper not running')}</span>`}</div>
       <div class="row" style="margin-top:10px;flex-wrap:wrap">
         <a class="btn brass grow" href="${HELPER_URL}" download>${L('تنزيل المساعد', 'Download helper')}</a>

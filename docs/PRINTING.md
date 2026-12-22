@@ -70,16 +70,24 @@ creates the job on the worker before sending it, then reports the result:
 Printer status (`online` / `offline`, last OK time, last error) is stored on
 the printer and shown in the list.
 
-## 4. Windows print agent
+## 4. Windows print helper
 
 Folder: `agent/`
 
-- `sns-print-agent.mjs` — Node.js 18+, zero dependencies, HTTP server bound to
-  `127.0.0.1:17890` only.
-- `install-windows.ps1` — copies files to `%LOCALAPPDATA%\SnSPrintAgent`,
-  generates a random token in `config.json`, registers a logon Scheduled Task,
-  starts the agent, and prints the token once.
+- `helper/main.go` — the helper in Go (standard library only), HTTP server
+  bound to `127.0.0.1:17890` only. On first start it writes `config.json` with a
+  random token next to the exe. Works offline; needs no Node.js or other runtime.
+- `helper/installer.nsi` — one-file NSIS setup (`SnS-Print-Helper-Setup.exe`).
+  It copies `SnS-Print-Helper.exe` to `%LOCALAPPDATA%\SnSPrintHelper`, adds a
+  logon start entry for the current user, registers **Windows Settings > Apps**
+  (uninstall entry), starts the helper, and shows a short setup guide page.
+  It needs no admin rights and keeps the existing `config.json` on updates.
+- `sns-print-agent.mjs` — the older Node.js version of the same protocol, kept
+  for development and tests (`tests/agent.test.js`).
 - `config.example.json`, `README.md`.
+
+The deployed download is `public/downloads/SnS-Print-Helper-Setup.exe`
+(helper and installer in one file, about 3 MB).
 
 Endpoints:
 
@@ -230,6 +238,9 @@ Verified in code and unit tests:
 - Import parsing for large Foodics-style files.
 - Worker routes and schema assemble (`wrangler deploy --dry-run`).
 - Agent module syntax and build path.
+- Go helper server build (Linux) checked against a mock TCP printer for auth,
+  origin guard, probe, print, duplicate protection and retry after failure.
+- NSIS installer compiles with no warnings.
 
 **Not yet validated on real hardware** (requires a printer / Windows PC / iPad):
 
