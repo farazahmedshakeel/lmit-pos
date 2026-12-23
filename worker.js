@@ -1052,7 +1052,8 @@ export class Pos extends DurableObject {
       const productCount = this.one('SELECT COUNT(*) AS n FROM products').n || 0;
       const fresh = !!user && !this.getSetting('onboarding_done')
         && !productCount
-        && !this.one('SELECT COUNT(*) AS n FROM sales').n;
+        && !this.one('SELECT COUNT(*) AS n FROM sales').n
+        && !this.one('SELECT COUNT(*) AS n FROM cloud_summaries').n;
       let businessCategory = '';
       try { businessCategory = decodeURIComponent(request.headers.get('x-tenant-category') || ''); } catch { businessCategory = ''; }
       if (!businessCategory) businessCategory = (this.getSetting('tenant_meta') || {}).category || '';
@@ -2429,6 +2430,8 @@ export class Pos extends DurableObject {
         };
         this.sql.exec('INSERT INTO cloud_summaries(day,updated_at,payload) VALUES(?,?,?) ON CONFLICT(day) DO UPDATE SET updated_at=excluded.updated_at,payload=excluded.payload',
           day, Date.now(), JSON.stringify(payload));
+        // A store that receives a Windows app summary is already set up; do not ask onboarding again.
+        if (!this.getSetting('onboarding_done')) this.setSetting('onboarding_done', true);
         this.audit(user, 'sync.summary', 'summary', 0, { day }, this.branchFor(user).id);
         return json({ ok: true, day, summary: payload });
       }

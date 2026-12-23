@@ -215,3 +215,75 @@ test('No-login test edition opens the real POS without a sign-in screen and keep
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+
+test('Windows cloud connect pushes the store setup to the online store and sends the daily summary', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-pos-cloud-'));
+  let srv;
+  const calls = [];
+  const fakeNet = async (url, init = {}) => {
+    const body = typeof init.body === 'string' ? init.body : '';
+    calls.push({ url: String(url), method: init.method || 'GET', headers: init.headers || {}, body });
+    if (String(url).endsWith('/login')) {
+      return new Response(JSON.stringify({ ok: true, csrf: 'online-csrf' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json', 'set-cookie': 'pos_sid=online-token; Path=/; HttpOnly' },
+      });
+    }
+    if (String(url).endsWith('/onboarding')) return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+    if (String(url).endsWith('/sync/summary')) return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+    if (String(url).endsWith('/settings')) return new Response(JSON.stringify({ settings: {} }), { status: 200, headers: { 'content-type': 'application/json' } });
+    return new Response('{}', { status: 404, headers: { 'content-type': 'application/json' } });
+  };
+  try {
+    srv = await startLocalServer({ dataDir, publicDir: path.join(root, 'public'), netFetch: fakeNet });
+    const base = `http://127.0.0.1:${srv.port}`;
+    let cookie = '';
+    let csrf = '';
+    async function call(method, url, body) {
+      const res = await fetch(base + url, {
+        method,
+        headers: { 'content-type': 'application/json', ...(cookie ? { cookie } : {}), ...(csrf ? { 'x-csrf-token': csrf } : {}) },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      const set = res.headers.getSetCookie?.() || [];
+      if (set[0]) cookie = set[0].split(';')[0];
+      let data = {};
+      try { data = await res.json(); } catch { /* empty */ }
+      return { status: res.status, data };
+    }
+    let r = await call('POST', '/api/setup', { email: 'cloud@store.local', password: 'secret123' });
+    assert.equal(r.status, 200);
+    r = await call('POST', '/api/login', { identifier: 'cloud@store.local', secret: 'secret123' });
+    csrf = r.data.csrf;
+    r = await call('PUT', '/api/settings', { seller: { name: 'Cloud Store', vat: '300000000000003' }, store: { currency: 'SAR' } });
+    assert.equal(r.status, 200);
+    r = await call('POST', '/api/products', { name_ar: 'ماء', name_en: 'Water', price: 100, stock: 5 });
+    const productId = r.data.product.id;
+    r = await call('POST', '/api/sales', { items: [{ id: productId, qty: 1 }], payments: [{ method: 'cash', amount: 100 }], client_ref: 'cloud-sale-1' });
+    assert.equal(r.status, 200);
+
+    r = await call('POST', '/local-cloud/connect', { url: 'https://sns-pos.obiz.workers.dev/s/cloud-store', email: 'cloud@store.local', secret: 'secret123' });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.connected, true);
+
+    const settingsCall = calls.find((c) => c.method === 'PUT' && c.url.endsWith('/api/s/cloud-store/settings'));
+    assert.ok(settingsCall, 'store settings sent to online store');
+    assert.equal(JSON.parse(settingsCall.body).seller.name, 'Cloud Store');
+    assert.equal(settingsCall.headers.cookie, 'pos_sid=online-token');
+    assert.equal(settingsCall.headers['x-csrf-token'], 'online-csrf');
+    const onboardingCall = calls.find((c) => c.method === 'POST' && c.url.endsWith('/api/s/cloud-store/onboarding'));
+    assert.ok(onboardingCall, 'online onboarding marked done');
+
+    r = await call('POST', '/local-cloud/sync', {});
+    assert.equal(r.status, 200);
+    const summaryCall = calls.find((c) => c.method === 'POST' && c.url.endsWith('/api/s/cloud-store/sync/summary'));
+    assert.ok(summaryCall, 'daily summary sent to online store');
+    const summary = JSON.parse(summaryCall.body);
+    assert.equal(summary.sales_count, 1);
+    assert.equal(summary.total, 100);
+  } finally {
+    if (srv) await srv.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});

@@ -2875,7 +2875,8 @@ async function submitSale(extra = {}, opts = {}) {
     if (opts.silentReceipt) toast(t('sale_completed'));
     else {
       const preview = printing && printing.getPrintMode && printing.getPrintMode() === 'preview';
-      showReceipt(res.sale, res.items, !preview && state.settings.receipt?.auto_print !== false);
+      showReceipt(res.sale, res.items, !preview);
+      if (window.snsDesktop) setTimeout(() => { syncCloudSilently(); }, 1200);
     }
     // The completed bill is no longer an open draft.
     try { recovery?.clear(); } catch { /* ignore */ }
@@ -3312,7 +3313,10 @@ function showReceipt(sale, items, autoPrint = false, settings = state.settings) 
       if (net.ok) {
         toast(net.duplicate ? net.message : (state.lang === 'ar' ? 'تمت الطباعة' : 'Printed'));
         $modal.innerHTML = ''; state.focusScan = state.view === 'pos';
+        return;
       }
+      // A network printer that did not answer must not block the Windows printer.
+      if (printing && printing.isDesktop && printing.isDesktop() && window.snsDesktop?.printHtml) await browserPrint();
     } finally { busy = false; }
   };
   document.getElementById('print-btn').addEventListener('click', () => printAndClose());
@@ -5650,7 +5654,7 @@ const RD_GROUPS = [
     ['show_branch', 'show_branch'], ['show_item_sku', 'show_item_sku']]],
   ['receipt_tax', [['show_vat_no', 'show_vat_no'], ['show_crn', 'show_crn'], ['show_address', 'show_address'],
     ['show_phone', 'show_phone'], ['show_email', 'show_email'], ['show_vat_lines', 'vat'], ['show_hijri', 'show_hijri']]],
-  ['receipt_output', [['show_payment', 'show_payment'], ['show_barcode', 'show_barcode'], ['auto_print', 'print']]],
+  ['receipt_output', [['show_payment', 'show_payment'], ['show_barcode', 'show_barcode']]],
 ];
 function printerSetupSteps(d) {
   const a4 = d.width === 'a4';
@@ -5919,22 +5923,32 @@ function wireTaxReturn() {
 }
 
 function wireReceiptPreviewToggle() {
-  const radios = document.querySelectorAll('input[name="receipt-preview-mode"]');
+  const all = () => Array.from(document.querySelectorAll('input[name="receipt-preview-mode"], input[name="print-mode"]'));
+  const radios = all();
   if (!radios.length) return;
-  const syncFromDevices = () => {
+  const sync = () => {
     const mode = printing && printing.getPrintMode ? printing.getPrintMode() : 'auto';
-    radios.forEach((r) => { r.checked = r.value === mode; });
+    all().forEach((r) => { r.checked = r.value === mode; });
   };
   radios.forEach((r) => r.addEventListener('change', () => {
     if (!r.checked) return;
     if (printing && printing.setPrintMode) printing.setPrintMode(r.value);
-    document.querySelectorAll('input[name="print-mode"]').forEach((d) => { d.checked = d.value === r.value; });
+    sync();
     toast(r.value === 'preview'
       ? setupText('ستظهر المعاينة قبل الطباعة', 'The receipt preview will show first')
       : setupText('ستُطبع الإيصالات في الخلفية', 'Receipts will print in the background'));
   }));
-  document.querySelectorAll('input[name="print-mode"]').forEach((d) => d.addEventListener('change', syncFromDevices));
-  syncFromDevices();
+  sync();
+}
+async function syncCloudSilently() {
+  if (!window.snsDesktop) return;
+  try {
+    const status = await fetch('/local-cloud/status', { cache: 'no-store' });
+    if (!status.ok) return;
+    const info = await status.json();
+    if (!info.connected) return;
+    await fetch('/local-cloud/sync', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+  } catch { /* try again after the next sale */ }
 }
 async function wireCloudSync() {
   const card = document.getElementById('cloud-sync-card');
@@ -5968,6 +5982,7 @@ async function wireCloudSync() {
     passEl.value = '';
     paintStatus(data);
     toast(setupText('تم ربط المتجر الإلكتروني', 'Online store connected'));
+    syncCloudSilently();
   });
   document.getElementById('cloud-sync-now')?.addEventListener('click', async () => {
     showErr('');
