@@ -10,8 +10,8 @@ import { openSqlite } from './sqlite.js';
 import * as worker from './worker-local.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const BACKUP_KEEP = 40;
-const AUTO_BACKUP_HOURS = 12;
+const BACKUP_KEEP = 30;
+const AUTO_BACKUP_HOURS = 24;
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -175,9 +175,9 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
   }
   const backupTimer = setInterval(() => {
     try {
-      if (store.sqlite.integrityCheck()) createBackup('auto');
+      if (store.sqlite.integrityCheck()) createBackup('daily');
     } catch { /* keep running */ }
-  }, 6 * 3600_000);
+  }, AUTO_BACKUP_HOURS * 3600_000);
   if (typeof backupTimer.unref === 'function') backupTimer.unref();
 
   function jsonResponse(data, status = 200) {
@@ -357,6 +357,11 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     createBackup,
     close: () => new Promise((resolve) => {
       clearInterval(backupTimer);
+      // Keep one fresh backup when the machine is shut down during the day.
+      try {
+        const last = listBackups()[0];
+        if (!last || Date.now() - last.createdAt > 3600_000) createBackup('shutdown');
+      } catch { /* never block shutdown */ }
       try { store.sqlite.close(); } catch { /* ignore */ }
       server.close(() => resolve());
       setTimeout(resolve, 800);

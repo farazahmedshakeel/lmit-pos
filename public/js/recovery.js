@@ -29,21 +29,29 @@ export function initRecovery({ state, render, openModal, closeModal, toast, sar,
     };
   }
 
+  function persist() {
+    if (!state.authed || !state.dataReady) return;
+    try {
+      const hasSale = state.cart.length || state.cartNote || state.cartCustomer || state.cartDiscount || state.cartPaid;
+      if (!hasSale) { localStorage.removeItem(KEY); last = ''; return; }
+      const data = snapshot();
+      const text = JSON.stringify(data);
+      if (text === last) return;
+      last = text;
+      localStorage.setItem(KEY, text);
+    } catch { /* storage full or blocked: recovery is optional */ }
+  }
+
   function save() {
     if (!state.authed || !state.dataReady) return;
     if (timer) return;
-    timer = setTimeout(() => {
-      timer = null;
-      try {
-        const hasSale = state.cart.length || state.cartNote || state.cartCustomer || state.cartDiscount || state.cartPaid;
-        if (!hasSale) { localStorage.removeItem(KEY); last = ''; return; }
-        const data = snapshot();
-        const text = JSON.stringify(data);
-        if (text === last) return;
-        last = text;
-        localStorage.setItem(KEY, text);
-      } catch { /* storage full or blocked: recovery is optional */ }
-    }, 250);
+    timer = setTimeout(() => { timer = null; persist(); }, 250);
+  }
+
+  // Closing the app must never lose the open bill. Write the draft immediately.
+  if (typeof window !== 'undefined') {
+    window.addEventListener('beforeunload', () => { if (timer) { clearTimeout(timer); timer = null; } persist(); });
+    window.addEventListener('pagehide', persist);
   }
 
   function clear() {
@@ -70,40 +78,19 @@ export function initRecovery({ state, render, openModal, closeModal, toast, sar,
       };
     }).filter(Boolean);
     if (!live.length) { clear(); return; }
-    const total = live.reduce((sum, l) => {
-      const gross = (Number(l.price) || 0) * (Number(l.qty) || 0);
-      return sum + Math.round((gross * (100 - (Number(l.discount) || 0))) / 100);
-    }, 0) - (Number(draft.cartDiscount) || 0);
-    const when = new Date(draft.at).toLocaleString(ar() ? 'ar-SA' : 'en-GB');
-    openModal(`<h2>${L('استعادة بيع غير مكتمل', 'Recover unfinished sale')}</h2>
-      <p class="muted">${L('وجدنا طلباً لم يكتمل على هذا الجهاز.', 'An unfinished sale was found on this device.')}</p>
-      <div class="card" style="margin:8px 0">
-        <b>${esc(when)}</b>
-        <div class="muted">${esc(live.map((l) => `${ar() ? l.name_ar : l.name_en} ×${l.qty}`).join(' · '))}</div>
-        <div style="margin-top:6px">${L('الإجمالي التقديري', 'Estimated total')}: <b>${sar(Math.max(0, total))}</b></div>
-      </div>
-      <div class="row" style="margin-top:12px">
-        <button class="btn grow" id="rec-resume">${L('متابعة الطلب', 'Resume sale')}</button>
-        <button class="btn line danger-text" id="rec-discard">${L('تجاهل', 'Discard')}</button>
-      </div>`);
-    const finish = () => { $close(); if (state.view !== 'pos') { state.view = 'pos'; render(); } };
-    const $close = () => { closeModal(); };
-    document.getElementById('rec-resume').addEventListener('click', () => {
-      state.cart = live;
-      state.cartDiscount = Number(draft.cartDiscount) || 0;
-      state.cartCustomer = state.customers.some((c) => c.id === Number(draft.cartCustomer)) ? Number(draft.cartCustomer) : null;
-      state.cartNote = draft.cartNote || '';
-      state.cartPayment = draft.cartPayment || 'cash';
-      state.cartPaid = draft.cartPaid || '';
-      state.posSel = []; state.posActive = -1;
-      finish();
-      toast(L('تم استعادة الطلب', 'Sale recovered'));
-      save();
-    });
-    document.getElementById('rec-discard').addEventListener('click', () => {
-      clear(); closeModal();
-      toast(L('تم تجاهل الطلب غير المكتمل', 'Unfinished sale discarded'));
-    });
+    // Put the open bill back exactly as it was, without asking. A sale left in the
+    // cart before shutdown is waiting for the cashier when the app opens again.
+    state.cart = live;
+    state.cartDiscount = Number(draft.cartDiscount) || 0;
+    state.cartCustomer = state.customers.some((c) => c.id === Number(draft.cartCustomer)) ? Number(draft.cartCustomer) : null;
+    state.cartNote = draft.cartNote || '';
+    state.cartPayment = draft.cartPayment || 'cash';
+    state.cartPaid = draft.cartPaid || '';
+    state.posSel = []; state.posActive = -1;
+    state.view = 'pos';
+    render();
+    save();
+    toast(L('تمت استعادة الطلب من آخر جلسة', 'Sale restored from your last session'));
   }
 
   return { save, clear, offer };

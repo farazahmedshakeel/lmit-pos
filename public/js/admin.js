@@ -4,6 +4,13 @@ const $app = document.getElementById('admin-app');
 const $modal = document.getElementById('admin-modal');
 
 const state = { authed: false, needsSetup: false, csrf: localStorage.getItem('admin_csrf') || '', username: '', tenants: [], featureDefs: [] };
+const BUSINESS_TYPES = [
+  ['cafe', 'Café'], ['restaurant', 'Restaurant'], ['grocery', 'Grocery store'],
+  ['supermarket', 'Supermarket'], ['pharmacy', 'Pharmacy'], ['wholesale', 'Wholesale'],
+  ['other', 'Other small business'],
+];
+const DESKTOP_TYPES = ['grocery', 'supermarket', 'pharmacy', 'wholesale'];
+const needsDesktop = (category) => DESKTOP_TYPES.includes(String(category || '').toLowerCase());
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmtDate = (ts) => ts ? new Date(ts).toLocaleDateString('en-GB') : 'No expiry';
 const fmtDateTime = (ts) => ts ? new Date(ts).toLocaleString('en-GB', {
@@ -61,7 +68,7 @@ function render() {
     const url = `${location.origin}/s/${tenant.slug}/`;
     const plan = tenant.plan || 'Standard';
     return `<tr>
-      <td><b>${esc(tenant.name)}</b><div class="store-link">${esc(tenant.owner || 'No owner set')}</div><div class="store-link">${esc(tenant.email || 'No owner email')}</div>${tenant.phone ? `<div class="store-link" dir="ltr">${esc(tenant.phone)}</div>` : ''}<div class="store-link">${tenant.features.length} of ${state.featureDefs.length} modules</div></td>
+      <td><b>${esc(tenant.name)}</b>${tenant.category ? ` <span class="badge">${esc((BUSINESS_TYPES.find(([k]) => k === tenant.category) || [tenant.category, tenant.category])[1])}</span>` : ''}${needsDesktop(tenant.category) ? ' <span class="badge off">Windows app</span>' : ''}<div class="store-link">${esc(tenant.owner || 'No owner set')}</div><div class="store-link">${esc(tenant.email || 'No owner email')}</div>${tenant.phone ? `<div class="store-link" dir="ltr">${esc(tenant.phone)}</div>` : ''}<div class="store-link">${tenant.features.length} of ${state.featureDefs.length} modules</div></td>
       <td><a class="store-link" href="${esc(url)}" target="_blank" rel="noopener">s/${esc(tenant.slug)}</a><div class="store-link">${esc(location.host)}</div></td>
       <td><b>${esc(plan)}</b><div class="store-link">${esc(tenant.sub_number || 'No number')}</div><div class="store-link">${tenant.amount ? sar(tenant.amount) : 'No amount set'}</div><div class="store-link">${tenant.subscription_ends_at ? `Until ${esc(fmtDateTime(tenant.subscription_ends_at))}` : 'No expiry date'}</div>${Number.isFinite(tenant.days_left) ? `<div class="store-link">${tenant.days_left > 0 ? `${tenant.days_left} day${tenant.days_left === 1 ? '' : 's'} left` : 'Elapsed'}</div>` : ''}</td>
       <td>${tenantBadge(tenant)}</td>
@@ -145,6 +152,7 @@ function render() {
             <label class="field"><span>Owner</span><input name="owner" maxlength="120" placeholder="Owner name"></label>
             <label class="field"><span>Owner email</span><input name="email" type="email" required maxlength="120" placeholder="owner@example.com"></label>
             <label class="field"><span>Owner phone</span><input name="phone" type="tel" maxlength="30" dir="ltr" placeholder="+966 5X XXX XXXX"></label>
+            <label class="field"><span>Business type</span><select name="category">${BUSINESS_TYPES.map(([k, label]) => `<option value="${k}">${label}</option>`).join('')}</select></label>
             <label class="field"><span>Plan</span><input name="plan" required maxlength="60" value="Standard" placeholder="Monthly"></label>
             <label class="field"><span>Subscription amount (SAR)</span><input name="amount" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0.00"></label>
             <label class="field"><span>Subscription ends</span><input name="subscription_ends_at" type="date" required value="${defaultEnd()}"></label>
@@ -156,6 +164,7 @@ function render() {
             <button class="btn" style="width:100%">Create subscription</button>
           </form>
           <p class="admin-note">The customer signs in at the store link with this email and password. Access stops when the subscription end date passes.</p>
+          <p class="admin-note">Grocery, supermarket, pharmacy and wholesale stores get the Windows app prompt after sign-in. Cafés, restaurants and other small businesses can use the browser or the Windows app.</p>
         </div>
       </div>
     </div>`;
@@ -249,6 +258,7 @@ async function createStore(event) {
     phone: values.get('phone'),
     amount: Math.round(Number(values.get('amount') || 0) * 100),
     plan: values.get('plan'),
+    category: values.get('category'),
     subscription_ends_at: values.get('subscription_ends_at'),
     features: [...form.querySelectorAll('input[name="features"]:checked')].map((input) => input.value),
   };
@@ -259,6 +269,10 @@ async function createStore(event) {
     form.reset();
     await loadTenants();
     render();
+    if (needsDesktop(body.category)) {
+      const status = document.getElementById('installer-status');
+      if (status) status.textContent = `${res.tenant.name} uses the Windows app. The owner will see the download prompt after sign-in.`;
+    }
     if (res.invited) showInvite(`${res.tenant.name} · ${res.tenant.email}`, `${location.origin}/s/${res.tenant.slug}/`, res.tenant.email);
     else showSecret('Subscription created', `${res.tenant.name} · ${res.tenant.email}`, res.password, `${location.origin}/s/${res.tenant.slug}/`);
   } catch (e) { err.textContent = e.message; err.hidden = false; }

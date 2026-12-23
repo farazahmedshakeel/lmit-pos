@@ -25,6 +25,36 @@ export function setAgentConfig(cfg) {
   localStorage.setItem(AGENT_KEY, JSON.stringify({ url: String(cfg.url || '').replace(/\/+$/, ''), token: String(cfg.token || '') }));
 }
 
+// ---------- Windows desktop printer bridge ----------
+const WIN_PRINTER_KEY = 'pos_windows_printer';
+const PRINT_MODE_KEY = 'pos_print_mode';
+
+export function isDesktopPOS() {
+  return typeof window !== 'undefined' && !!(window.snsDesktop && window.snsDesktop.isDesktop);
+}
+export function getWindowsPrinter() {
+  try { return localStorage.getItem(WIN_PRINTER_KEY) || ''; } catch { return ''; }
+}
+export function setWindowsPrinter(name) {
+  try { localStorage.setItem(WIN_PRINTER_KEY, String(name || '')); } catch { /* ignore */ }
+}
+export function getPrintMode() {
+  try { return localStorage.getItem(PRINT_MODE_KEY) === 'preview' ? 'preview' : 'auto'; } catch { return 'auto'; }
+}
+export function setPrintMode(mode) {
+  try { localStorage.setItem(PRINT_MODE_KEY, mode === 'preview' ? 'preview' : 'auto'); } catch { /* ignore */ }
+}
+export async function listWindowsPrinters() {
+  if (!isDesktopPOS()) return { ok: false, printers: [], error: 'System printers are available in the Windows app.' };
+  try { return await window.snsDesktop.listPrinters(); }
+  catch (e) { return { ok: false, printers: [], error: e?.message || 'Could not read the Windows printer list.' }; }
+}
+export async function printWithWindowsPrinter(html, { deviceName = '', widthMm = 80 } = {}) {
+  if (!isDesktopPOS()) return { ok: false, error: 'System printing is available in the Windows app.' };
+  try { return await window.snsDesktop.printHtml({ html, deviceName: deviceName || getWindowsPrinter(), widthMm }); }
+  catch (e) { return { ok: false, error: e?.message || 'The printer did not accept the job.' }; }
+}
+
 async function fetchWithTimeout(url, options = {}, ms = 9000) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), ms);
@@ -463,6 +493,8 @@ export function initPrinting(ctx) {
     agentHealth, agentProbe, buildSaleDoc, buildReportDoc, buildTestDoc, buildKitchenDoc,
     dispatch, runJob, printSaleReceipt, printDocument, retryJob, testReceipt,
     eposXml, starXml, getAgentConfig, setAgentConfig,
+    isDesktop: isDesktopPOS, listSystemPrinters: listWindowsPrinters, printWithWindowsPrinter,
+    getWindowsPrinter, setWindowsPrinter, getPrintMode, setPrintMode,
   };
 }
 
