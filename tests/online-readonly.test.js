@@ -107,6 +107,28 @@ test('supermarket store online view is read-only and shows the daily synced tota
     assert.equal(r.status, 200);
     assert.equal(r.data.rows.find((x) => x.method === 'cash').total, 2000);
     assert.equal(r.data.rows.find((x) => x.method === 'card').total, 1000);
+
+    // Employee logins cannot read sales or reports on the online page.
+    store.sqlite.exec('INSERT INTO employees(name,role,pin_hash,permissions,branch_id,active,created_at) VALUES(?,?,?,?,?,1,?)',
+      'Manager One', 'manager', await store.pos.hashPassword('1234'), '', 1, Date.now());
+    const empLogin = await store.pos.fetch(new Request('https://store.test/api/login', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ identifier: 'Manager One', secret: '1234' }),
+    }));
+    assert.equal(empLogin.status, 200, await empLogin.text());
+    const empCookie = empLogin.headers.getSetCookie()[0].split(';')[0];
+    const empGet = async (url) => {
+      const res = await store.pos.fetch(new Request(`https://store.test${url}`, { headers: { cookie: empCookie } }));
+      return { status: res.status, data: await res.json().catch(() => ({})) };
+    };
+    for (const url of ['/api/dashboard', '/api/sales', '/api/reports?kind=sales_daily', '/api/report', '/api/sync/summary']) {
+      const res = await empGet(url);
+      assert.equal(res.status, 403, url);
+      assert.equal(res.data.error.code, 'owner_only', url);
+    }
+    r = await empGet('/api/state');
+    assert.equal(r.status, 200);
+    assert.equal(r.data.onlineReadOnly, true);
   } finally {
     if (store) store.sqlite.close();
     fs.rmSync(dir, { recursive: true, force: true });
