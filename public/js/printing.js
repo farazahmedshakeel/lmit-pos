@@ -49,9 +49,9 @@ export async function listWindowsPrinters() {
   try { return await window.snsDesktop.listPrinters(); }
   catch (e) { return { ok: false, printers: [], error: e?.message || 'Could not read the Windows printer list.' }; }
 }
-export async function printWithWindowsPrinter(html, { deviceName = '', widthMm = 80 } = {}) {
+export async function printWithWindowsPrinter(html, { deviceName = '', widthMm = 80, heightMm = 0, pageSize = null } = {}) {
   if (!isDesktopPOS()) return { ok: false, error: 'System printing is available in the Windows app.' };
-  try { return await window.snsDesktop.printHtml({ html, deviceName: deviceName || getWindowsPrinter(), widthMm }); }
+  try { return await window.snsDesktop.printHtml({ html, deviceName: deviceName || getWindowsPrinter(), widthMm, heightMm, pageSize }); }
   catch (e) { return { ok: false, error: e?.message || 'The printer did not accept the job.' }; }
 }
 

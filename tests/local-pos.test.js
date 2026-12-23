@@ -88,6 +88,22 @@ test('Windows local POS completes setup, sale, stock, report, backup and restore
     assert.equal(r.status, 200);
     assert.equal(r.data.sales.length, 1);
     assert.equal(r.data.products.length, 1);
+    const savedBackup = r.data;
+
+    // Restoring a JSON backup over existing data works in the offline app.
+    r = await call('POST', '/api/products', { name_ar: 'خبز', name_en: 'Bread', price: 300, stock: 5 });
+    assert.equal(r.status, 201);
+    r = await call('GET', '/api/products');
+    assert.equal(r.data.products.length, 2);
+    r = await call('POST', '/api/backup', { backup: savedBackup });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.restored.products, 1);
+    assert.equal(r.data.restored.sales, 1);
+    r = await call('GET', '/api/products');
+    assert.equal(r.data.products.length, 1);
+    assert.equal(r.data.products[0].name_en, 'Water');
+    r = await call('GET', '/api/sales');
+    assert.equal(r.data.sales.length, 1);
 
     const page = await fetch(base + '/');
     assert.equal(page.status, 200);

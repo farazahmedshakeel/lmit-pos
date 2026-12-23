@@ -85,7 +85,7 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       },
       blockConcurrencyWhile(fn) { return fn(); },
     };
-    const localEnv = {};
+    const localEnv = { LOCAL_POS: '1' };
     const pos = new worker.Pos(ctx, localEnv);
     const posStub = { fetch: (request) => pos.fetch(request) };
     const tenant = {
