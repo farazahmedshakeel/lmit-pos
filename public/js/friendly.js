@@ -49,6 +49,10 @@ const MESSAGES = {
     en: 'This store runs on the SnS PoS Windows app. The online page is for viewing sales only.',
     ar: 'هذا المتجر يعمل على تطبيق SnS PoS لـ Windows. الصفحة الإلكترونية لعرض المبيعات فقط.',
   },
+  owner_only: {
+    en: 'Only the store owner can see sales on the online page.',
+    ar: 'عرض المبيعات في الصفحة الإلكترونية متاح لصاحب المتجر فقط.',
+  },
   notfound: {
     en: "We couldn't find that item. It may have been removed. Refresh the page and try again.",
     ar: 'تعذر العثور على هذا العنصر. ربما تم حذفه. حدّث الصفحة وحاول مرة أخرى.',
@@ -97,6 +101,7 @@ const CODE_TO_KEY = {
   not_found: 'notfound',
   feature_disabled: 'permission',
   online_readonly: 'readonly',
+  owner_only: 'owner_only',
   permission: 'permission',
   forbidden: 'permission',
   slow_down: 'rate',

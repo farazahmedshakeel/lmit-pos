@@ -59,7 +59,7 @@ function serveStatic(publicDir, pathname) {
   });
 }
 
-export async function startLocalServer({ dataDir, publicDir, adminOnly = false, noLogin = false, onlineLock = false, port = 0, netFetch = null, cloudCatchUpDelayMs = 15000 }) {
+export async function startLocalServer({ dataDir, publicDir, adminOnly = false, noLogin = false, onlineLock = false, port = 0, netFetch = null, cloudCatchUpDelayMs = 15000, cloudRetryMs = 10 * 60_000 }) {
   // The Electron main process passes Chromium's network fetch so internet checks
   // and cloud sync use the same proxy, DNS and certificates as Chrome.
   const internetFetch = typeof netFetch === 'function' ? netFetch : (typeof fetch === 'function' ? fetch : null);
@@ -471,15 +471,34 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
   }
   // ---------- end-of-day cloud sync ----------
   // The Windows app sends one small daily summary to the online store at the end
-  // of the day. Sales are never uploaded one by one, and nothing is sent after
-  // each sale. Missed days are sent when the app starts again.
+  // of the day. Sales are never uploaded one by one. A day that could not be
+  // sent (for example the internet was down) is sent by the nightly schedule,
+  // by a retry every ten minutes, and when the app starts again.
   const AUTO_SYNC_HOUR = 23;
   const AUTO_SYNC_MINUTE = 55;
+  const SYNC_LOOKBACK_DAYS = 30;
   let cloudSyncTimer = null;
+  let cloudRetryTimer = null;
   function localDay(ts = Date.now()) {
     const d = new Date(ts);
     const p2 = (n) => String(n).padStart(2, '0');
     return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
+  }
+  function sentDays(c) {
+    return c && c.sentDays && typeof c.sentDays === 'object' ? c.sentDays : null;
+  }
+  function dayAlreadySent(c, day) {
+    const days = sentDays(c);
+    if (days) return !!days[day];
+    return !!(c.lastDay && day <= c.lastDay);
+  }
+  function markDaySent(c, day) {
+    if (day >= localDay()) return;
+    const map = { ...(sentDays(c) || {}) };
+    map[day] = Date.now();
+    const cutoff = localDay(Date.now() - 60 * 86400_000);
+    for (const key of Object.keys(map)) if (key < cutoff) delete map[key];
+    c.sentDays = map;
   }
   function summarizeDay(day) {
     const [y, m, d] = String(day).split('-').map(Number);
@@ -512,41 +531,73 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     if (!resp.ok) return { ok: false, status: resp.status, data };
     c.lastSyncAt = Date.now();
     if (!c.lastDay || day > c.lastDay) c.lastDay = day;
+    markDaySent(c, day);
     writeCloud(c);
     return { ok: true, summary, lastSyncAt: c.lastSyncAt, lastDay: c.lastDay };
   }
-  async function autoSyncDay(day) {
+  function saleDaysWithCounts(sinceMs) {
+    return store.sqlite.exec(`SELECT strftime('%Y-%m-%d', ts/1000, 'unixepoch', 'localtime') AS day, COUNT(*) AS n
+      FROM sales WHERE status='completed' AND ts>=? GROUP BY day ORDER BY day`, sinceMs).toArray()
+      .map((row) => ({ day: String(row.day || ''), n: Number(row.n) || 0 }))
+      .filter((row) => /^\d{4}-\d{2}-\d{2}$/.test(row.day) && row.n > 0);
+  }
+  // Sends every earlier day that has no summary on the online store yet, then
+  // today's totals when includeToday is true. Returns false if any send failed.
+  async function syncCloudDays({ includeToday = true } = {}) {
     const c = readCloud();
-    if (!c.base || !c.cookie || typeof internetFetch !== 'function') return;
+    if (!c.base || !c.cookie || typeof internetFetch !== 'function') return false;
     try {
       if (!c.setupSynced && await pushSetupToCloud(c)) { c.setupSynced = true; writeCloud(c); }
-      await sendDayToCloud(readCloud(), day);
-    } catch { /* try again on the next schedule */ }
+      const today = localDay();
+      const oldest = localDay(Date.now() - SYNC_LOOKBACK_DAYS * 86400_000);
+      const rows = saleDaysWithCounts(Date.now() - (SYNC_LOOKBACK_DAYS + 1) * 86400_000);
+      for (const row of rows) {
+        if (row.day >= today || row.day < oldest) continue;
+        const current = readCloud();
+        if (dayAlreadySent(current, row.day)) continue;
+        const sent = await sendDayToCloud(current, row.day);
+        if (!sent.ok) return false;
+      }
+      if (includeToday) {
+        const sent = await sendDayToCloud(readCloud(), today);
+        if (!sent.ok) return false;
+      }
+      return true;
+    } catch { return false; }
+  }
+  function clearCloudRetry() {
+    if (cloudRetryTimer) { clearTimeout(cloudRetryTimer); cloudRetryTimer = null; }
+  }
+  function scheduleCloudRetry() {
+    clearCloudRetry();
+    cloudRetryTimer = setTimeout(async () => {
+      cloudRetryTimer = null;
+      const c = readCloud();
+      if (!c.base || !c.cookie || typeof internetFetch !== 'function') return;
+      const ok = await syncCloudDays({ includeToday: true });
+      if (!ok) scheduleCloudRetry();
+    }, cloudRetryMs);
+    if (typeof cloudRetryTimer.unref === 'function') cloudRetryTimer.unref();
   }
   async function catchUpSync() {
     const c = readCloud();
     if (!c.base || !c.cookie || typeof internetFetch !== 'function') return;
-    try {
-      if (!c.setupSynced && await pushSetupToCloud(c)) { c.setupSynced = true; writeCloud(c); }
-      const today = localDay();
-      const since = localDay(Date.now() - 7 * 86400_000);
-      const rows = store.sqlite.exec(`SELECT strftime('%Y-%m-%d', ts/1000, 'unixepoch', 'localtime') AS day, COUNT(*) AS n
-        FROM sales WHERE status='completed' AND ts>=? GROUP BY day ORDER BY day`, Date.now() - 8 * 86400_000).toArray();
-      for (const row of rows) {
-        const day = String(row.day || '');
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day >= today || day < since || !Number(row.n)) continue;
-        const current = readCloud();
-        if (current.lastDay && day <= current.lastDay) continue;
-        await sendDayToCloud(current, day);
-      }
-    } catch { /* try again later */ }
+    const ok = await syncCloudDays({ includeToday: false });
+    if (!ok) scheduleCloudRetry();
+  }
+  async function runNightlySync() {
+    const c = readCloud();
+    if (!c.base || !c.cookie || typeof internetFetch !== 'function') return;
+    const ok = await syncCloudDays({ includeToday: true });
+    if (!ok) scheduleCloudRetry();
+    else clearCloudRetry();
   }
   function scheduleDailySync() {
     const now = new Date();
     const next = new Date(now.getFullYear(), now.getMonth(), now.getDate(), AUTO_SYNC_HOUR, AUTO_SYNC_MINUTE, 0, 0);
     if (next.getTime() <= now.getTime()) next.setDate(next.getDate() + 1);
     cloudSyncTimer = setTimeout(async () => {
-      await autoSyncDay(localDay());
+      await runNightlySync();
       scheduleDailySync();
     }, next.getTime() - now.getTime());
     if (typeof cloudSyncTimer.unref === 'function') cloudSyncTimer.unref();
@@ -701,6 +752,7 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     close: () => new Promise((resolve) => {
       clearInterval(backupTimer);
       if (cloudSyncTimer) clearTimeout(cloudSyncTimer);
+      clearCloudRetry();
       clearTimeout(catchUpTimer);
       // Keep one fresh backup when the machine is shut down during the day.
       try {

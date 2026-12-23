@@ -324,6 +324,9 @@ function onlineReadOnlyAllowed(method, path) {
   if (method === 'PUT') return path === '/api/settings';
   return false;
 }
+// On the online page only the store owner account may read sales and reports.
+const READONLY_OWNER = [/^\/api\/dashboard$/, /^\/api\/report$/, /^\/api\/reports$/,
+  /^\/api\/sales$/, /^\/api\/sales\/\d+$/, /^\/api\/sync\/summary$/];
 
 async function tenantRequest(env, request, url, slug, apiPath) {
   const platform = env.PLATFORM.get(env.PLATFORM.idFromName('platform'));
@@ -962,6 +965,11 @@ export class Pos extends DurableObject {
     const readOnlyOnline = this.isReadOnlyOnline(request);
     if (readOnlyOnline && !onlineReadOnlyAllowed(method, path))
       throw { status: 403, code: 'online_readonly', message: 'This store runs on the SnS PoS Windows app. The online page is for viewing sales only.' };
+    if (readOnlyOnline && READONLY_OWNER.some((re) => re.test(path))) {
+      const user = await this.requireUser(request, 'reports.view');
+      if (user.employeeId)
+        throw { status: 403, code: 'owner_only', message: 'Only the store owner can see sales on the online page.' };
+    }
     if (method === 'POST' && path === '/api/setup') {
       if (this.hasAccount()) throw { status: 409, code: 'already_setup', message: 'An account exists. Sign in.' };
       if (!this.rateLimit(`setup:${this.clientIp(request)}`, 5, 15 * 60000)) throw { status: 429, code: 'slow_down', message: 'Too many tries. Wait a bit.' };

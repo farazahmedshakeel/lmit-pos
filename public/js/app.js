@@ -1443,8 +1443,9 @@ function render() {
     employees: 'settings', branches: 'settings', settings: 'settings',
   };
   const onlineTabs = ['dashboard', 'sales', 'reports'];
+  const onlineEmployee = state.onlineReadOnly && !!state.user?.employeeId;
   const allowed = (id) => state.onlineReadOnly
-    ? onlineTabs.includes(id)
+    ? (!onlineEmployee && onlineTabs.includes(id))
     : (!state.features || state.features.includes(featureOf[id]));
   const groups = [
     ['nav_sales_group', ['dashboard', 'pos', 'sales', 'customers']],
@@ -1526,6 +1527,8 @@ function render() {
   });
 }
 function renderView() {
+  if (state.onlineReadOnly && state.user?.employeeId)
+    return `<div class="card"><h2>${state.lang === 'ar' ? 'المبيعات لصاحب المتجر فقط' : 'Sales are for the store owner only'}</h2><p class="muted">${state.lang === 'ar' ? 'سجّل الدخول بحساب صاحب المتجر لعرض المبيعات.' : 'Sign in with the store owner account to see sales.'}</p></div>`;
   if (state.view === 'none')
     return `<div class="card"><h2>${state.lang === 'ar' ? 'لا توجد أقسام مفعّلة' : 'No sections enabled'}</h2><p class="muted">${state.lang === 'ar' ? 'تواصل مع مالك المنصة لتفعيل الأقسام.' : 'Contact the platform owner to enable sections for this store.'}</p></div>`;
   if (state.onlineReadOnly) {
@@ -6181,6 +6184,7 @@ render = function () {
   // Wire handlers only when the app shell is actually on screen.
   if (!state.authed || state.needsOnboarding || !state.dataReady) return;
   if (state.onlineReadOnly) {
+    if (state.user?.employeeId) return;
     if (state.view === 'sales') wireCloudSales();
     else if (state.view === 'reports') wireReportsPro();
     else if (state.view === 'dashboard') wireCloudDashboard();
