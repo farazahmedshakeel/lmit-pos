@@ -439,6 +439,36 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     const root = `${u.origin}${cleanPath === '/' ? '' : cleanPath}`;
     return { storeUrl: root, apiBase: `${root}/api` };
   }
+  // Send the store setup from this computer to the online store so the online
+  // dashboard knows the store is already set up and does not ask onboarding again.
+  async function pushSetupToCloud(c) {
+    if (!c.base || !c.cookie || typeof internetFetch !== 'function') return false;
+    const links = cloudEndpoints(c.base);
+    const get = (key) => { try { return store.pos.getSetting(key); } catch { return null; } };
+    const seller = get('seller') || {};
+    const storeSettings = get('store') || {};
+    const receipt = get('receipt') || {};
+    const body = { prefix: get('prefix') || 'SNS' };
+    if (seller.name) {
+      const out = {};
+      for (const key of ['name', 'vat', 'crn', 'branch_name', 'website', 'address', 'street', 'building', 'district', 'city', 'postal'])
+        if (typeof seller[key] === 'string' && seller[key] !== '') out[key] = seller[key];
+      if (typeof seller.logo === 'string' && /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(seller.logo) && seller.logo.length <= 160_000)
+        out.logo = seller.logo;
+      body.seller = out;
+    }
+    if (Object.keys(storeSettings).length) body.store = storeSettings;
+    if (Object.keys(receipt).length) body.receipt = receipt;
+    const headers = { 'content-type': 'application/json', cookie: c.cookie, 'x-csrf-token': c.csrf || '' };
+    try {
+      const saved = await internetFetch(`${links.apiBase}/settings`, { method: 'PUT', headers, body: JSON.stringify(body) });
+      try { await saved.arrayBuffer(); } catch { /* ignore */ }
+      if (!saved.ok) return false;
+      const done = await internetFetch(`${links.apiBase}/onboarding`, { method: 'POST', headers, body: '{}' });
+      try { await done.arrayBuffer(); } catch { /* ignore */ }
+      return done.ok;
+    } catch { return false; }
+  }
   async function handleCloud(req, res, url) {
     const send = (status, data) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(data)); };
     if (url.pathname === '/local-cloud/status' && req.method === 'GET') {
@@ -466,8 +496,9 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
         const rawCookie = typeof login.headers.getSetCookie === 'function' ? login.headers.getSetCookie()[0] : login.headers.get('set-cookie');
         const cookie = String(rawCookie || '').split(';')[0];
         if (!cookie) { send(400, { error: { code: 'invalid', message: 'The online store did not return a session.' } }); return true; }
-        const c = { ...readCloud(), base, storeUrl, email: String(body.email || '').trim(), cookie, csrf: data.csrf || '' };
+        const c = { ...readCloud(), base, storeUrl, email: String(body.email || '').trim(), cookie, csrf: data.csrf || '', setupSynced: false };
         writeCloud(c);
+        if (await pushSetupToCloud(c)) { c.setupSynced = true; writeCloud(c); }
         send(200, { ok: true, connected: true, url: storeUrl, email: c.email, lastSyncAt: c.lastSyncAt || 0, lastDay: c.lastDay || '' });
       } catch (error) {
         send(503, { error: { code: 'offline', message: 'Could not reach the online store. Check the internet connection and the store link.' } });
@@ -478,6 +509,7 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       const c = readCloud();
       if (!c.base || !c.cookie) { send(400, { error: { code: 'invalid', message: 'Connect the online store first.' } }); return true; }
       if (!internetFetch) { send(503, { error: { code: 'offline', message: 'This computer cannot reach the internet.' } }); return true; }
+      if (!c.setupSynced && await pushSetupToCloud(c)) { c.setupSynced = true; writeCloud(c); }
       try {
         const now = new Date();
         const p2 = (n) => String(n).padStart(2, '0');
