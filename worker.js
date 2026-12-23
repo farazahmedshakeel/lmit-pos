@@ -314,6 +314,17 @@ function apiFeature(method, path) {
   return null;
 }
 
+// Stores that run on the Windows app only get a read-only online view.
+// The online page reads the daily totals sent at the end of each day.
+const READONLY_GET = [/^\/api\/state$/, /^\/api\/dashboard$/, /^\/api\/report$/, /^\/api\/reports$/,
+  /^\/api\/sales$/, /^\/api\/sales\/\d+$/, /^\/api\/sync\/summary$/, /^\/api\/settings$/, /^\/api\/permissions$/];
+function onlineReadOnlyAllowed(method, path) {
+  if (method === 'GET') return READONLY_GET.some((re) => re.test(path));
+  if (method === 'POST') return ['/api/login', '/api/logout', '/api/setup', '/api/reset', '/api/onboarding', '/api/sync/summary'].includes(path);
+  if (method === 'PUT') return path === '/api/settings';
+  return false;
+}
+
 async function tenantRequest(env, request, url, slug, apiPath) {
   const platform = env.PLATFORM.get(env.PLATFORM.idFromName('platform'));
   const tenant = await platform.resolveTenant(slug);
@@ -948,6 +959,9 @@ export class Pos extends DurableObject {
 
   async route(request, url, path) {
     const method = request.method;
+    const readOnlyOnline = this.isReadOnlyOnline(request);
+    if (readOnlyOnline && !onlineReadOnlyAllowed(method, path))
+      throw { status: 403, code: 'online_readonly', message: 'This store runs on the SnS PoS Windows app. The online page is for viewing sales only.' };
     if (method === 'POST' && path === '/api/setup') {
       if (this.hasAccount()) throw { status: 409, code: 'already_setup', message: 'An account exists. Sign in.' };
       if (!this.rateLimit(`setup:${this.clientIp(request)}`, 5, 15 * 60000)) throw { status: 429, code: 'slow_down', message: 'Too many tries. Wait a bit.' };
@@ -1050,7 +1064,7 @@ export class Pos extends DurableObject {
       };
       // A store that has never recorded a product or a sale is still being set up.
       const productCount = this.one('SELECT COUNT(*) AS n FROM products').n || 0;
-      const fresh = !!user && !this.getSetting('onboarding_done')
+      const fresh = !readOnlyOnline && !!user && !this.getSetting('onboarding_done')
         && !productCount
         && !this.one('SELECT COUNT(*) AS n FROM sales').n
         && !this.one('SELECT COUNT(*) AS n FROM cloud_summaries').n;
@@ -1064,6 +1078,7 @@ export class Pos extends DurableObject {
         authed: !!user,
         businessCategory,
         needsDesktop: needsDesktopApp(businessCategory, productCount),
+        onlineReadOnly: readOnlyOnline,
         features: raw === null ? null : raw.split(',').filter(Boolean),
         subscription,
         user: user ? {
@@ -2645,7 +2660,99 @@ export class Pos extends DurableObject {
     })();
   }
 
+  // Stores that run on the Windows app in the cloud Worker: the online page
+  // reads only the small daily summary rows sent from the local app.
+  isReadOnlyOnline(request) {
+    if (this.env.LOCAL_POS === '1') return false;
+    let category = '';
+    try { category = decodeURIComponent(request.headers.get('x-tenant-category') || ''); } catch { category = ''; }
+    if (!category) category = (this.getSetting('tenant_meta') || {}).category || '';
+    return isDesktopCategory(category);
+  }
+  cloudSalesOnly() {
+    if (this.env.LOCAL_POS === '1') return false;
+    return isDesktopCategory((this.getSetting('tenant_meta') || {}).category || '');
+  }
+  cloudSummaries() {
+    return this.all('SELECT day,updated_at,payload FROM cloud_summaries ORDER BY day').map((r) => {
+      let data = {};
+      try { data = JSON.parse(r.payload); } catch { data = {}; }
+      return { day: r.day, updatedAt: r.updated_at, ...data };
+    });
+  }
+  cloudDashboard(url) {
+    const TZ = 3 * 3600_000, DAY = 86_400_000;
+    const to = Number(url.searchParams.get('to')) || Date.now() + 1;
+    const from = Number(url.searchParams.get('from')) || (to - DAY);
+    const dayOf = (ts) => new Date(Number(ts) + TZ).toISOString().slice(0, 10);
+    const fromDay = dayOf(from), toDay = dayOf(to);
+    const list = this.cloudSummaries();
+    const byDay = new Map(list.map((r) => [r.day, r]));
+    const totals = { count: 0, gross: 0, discount: 0, total: 0, net: 0, vat: 0, cash: 0, card: 0, other: 0,
+      returns: 0, returnCount: 0, expenses: 0, profit: 0, refundsCash: 0, refundsCard: 0, refundsAccount: 0 };
+    for (const r of list) {
+      if (r.day < fromDay || r.day > toDay) continue;
+      totals.count += Number(r.sales_count) || 0;
+      totals.gross += Number(r.gross) || 0;
+      totals.discount += Number(r.discount) || 0;
+      totals.total += Number(r.total) || 0;
+      totals.net += Number(r.net) || 0;
+      totals.vat += Number(r.vat) || 0;
+      totals.cash += Number(r.cash) || 0;
+      totals.card += Number(r.card) || 0;
+      totals.other += Number(r.other) || 0;
+      totals.returns += Number(r.refunds) || 0;
+    }
+    totals.netSales = totals.total - totals.returns;
+    totals.grossNet = totals.gross;
+    const todayStart = Math.floor((Date.now() + TZ) / DAY) * DAY;
+    const days = [];
+    for (let i = 6; i >= 0; i--) {
+      const key = new Date(todayStart - i * DAY).toISOString().slice(0, 10);
+      const row = byDay.get(key);
+      days.push({ date: key, count: Number(row?.sales_count) || 0, total: (Number(row?.total) || 0) - (Number(row?.refunds) || 0) });
+    }
+    const branch = this.defaultBranch() || { id: 1, name: '' };
+    return {
+      from, to, branch: { id: branch.id, name: branch.name || '' }, totals, cloud: true,
+      byPayment: [['cash', totals.cash], ['card', totals.card], ['other', totals.other]]
+        .filter(([, total]) => total > 0).map(([method, total]) => ({ method, count: 0, total })),
+      top: [], recent: [], lowStock: [], expiring: [], customerBalance: 0, supplierBalance: 0,
+      days, session: null, branches: this.all('SELECT id,name FROM branches WHERE active=1 ORDER BY id'),
+    };
+  }
+  cloudReport(kind, from, to) {
+    const TZ = 3 * 3600_000;
+    const dayOf = (ts) => new Date(Number(ts) + TZ).toISOString().slice(0, 10);
+    const fromDay = dayOf(from), toDay = dayOf(to);
+    const rows = this.cloudSummaries().filter((r) => r.day >= fromDay && r.day <= toDay);
+    const base = { kind, from, to, branch: '', currency: 'SAR' };
+    if (kind === 'sales_daily') {
+      const out = rows.map((r) => ({
+        day: r.day, count: Number(r.sales_count) || 0, sales: Number(r.total) || 0, refunds: Number(r.refunds) || 0,
+        total: (Number(r.total) || 0) - (Number(r.refunds) || 0), net: Number(r.net) || 0,
+        vat: Number(r.vat) || 0, discount: Number(r.discount) || 0,
+      }));
+      return { ...base, rows: out, total: out.reduce((sum, r) => sum + r.total, 0) };
+    }
+    if (kind === 'vat') {
+      const out = rows.map((r) => ({
+        day: r.day, sales: Number(r.total) || 0, refunds: Number(r.refunds) || 0,
+        net: Number(r.net) || 0, vat: Number(r.vat) || 0, total: (Number(r.total) || 0) - (Number(r.refunds) || 0),
+      }));
+      return { ...base, rows: out, total: out.reduce((sum, r) => sum + r.total, 0) };
+    }
+    if (kind === 'payments') {
+      const sum = (key) => rows.reduce((acc, r) => acc + (Number(r[key]) || 0), 0);
+      const out = [['cash', sum('cash')], ['card', sum('card')], ['other', sum('other')]]
+        .filter(([, total]) => total > 0).map(([method, total]) => ({ method, count: 0, sales: total, refunds: 0, total }));
+      return { ...base, rows: out, total: out.reduce((sum, r) => sum + r.total, 0) };
+    }
+    return { ...base, rows: [], total: 0 };
+  }
+
   dashboard(user, url) {
+    if (this.cloudSalesOnly()) return this.cloudDashboard(url);
     const branch = this.branchFor(user, url.searchParams.get('branch'));
     const to = Number(url.searchParams.get('to')) || Date.now() + 1;
     const from = Number(url.searchParams.get('from')) || (to - 24 * 3600_000);
@@ -2749,6 +2856,7 @@ export class Pos extends DurableObject {
     const branch = this.branchFor(user, url.searchParams.get('branch'));
     const to = Number(url.searchParams.get('to')) || Date.now() + 1;
     const from = Number(url.searchParams.get('from')) || (to - 30 * 24 * 3600_000);
+    if (this.cloudSalesOnly()) return this.cloudReport(kind, from, to);
     const scope = 's.ts BETWEEN ? AND ? AND s.status=\'completed\' AND s.kind=\'sale\' AND s.branch_id=?';
     const base = { kind, from, to, branch: branch.name };
     const rows = (() => {
@@ -3175,8 +3283,11 @@ function subscriptionExpired(tenant) {
 
 // Large formats use the Windows desktop app. Small formats can stay on the web.
 const DESKTOP_CATEGORIES = ['grocery', 'supermarket', 'pharmacy', 'wholesale'];
+function isDesktopCategory(category) {
+  return DESKTOP_CATEGORIES.includes(String(category || '').toLowerCase());
+}
 function needsDesktopApp(category, productCount) {
-  return DESKTOP_CATEGORIES.includes(String(category || '').toLowerCase()) || Number(productCount) >= 8000;
+  return isDesktopCategory(category) || Number(productCount) >= 8000;
 }
 
 function subscriptionNumber(id) {
