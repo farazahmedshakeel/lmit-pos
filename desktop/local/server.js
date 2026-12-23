@@ -296,6 +296,23 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       }
       return true;
     }
+    if (url.pathname === '/local-admin/api/requests' && req.method === 'GET') {
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(JSON.stringify({ requests: store.pos.adminRequests() }));
+      return true;
+    }
+    const decideMatch = /^\/local-admin\/api\/requests\/(\d+)\/(approve|reject)$/.exec(url.pathname);
+    if (decideMatch && req.method === 'POST') {
+      try {
+        const result = await store.pos.adminDecide(Number(decideMatch[1]), decideMatch[2] === 'approve');
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: true, ...result }));
+      } catch (error) {
+        res.writeHead(error?.status || 500, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, message: error?.status ? error.message : 'We could not complete that request. Try again.' }));
+      }
+      return true;
+    }
     return false;
   }
 
@@ -309,8 +326,9 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
   }
 
   // ---------- 3-day online lock ----------
-  // The desktop app records each successful internet check. If the machine stays
-  // offline for 72 hours, the POS asks for the owner sign-in while online.
+  // The desktop app records each successful online sign-in. Three days after the
+  // last sign-in the POS logs out and stops working. The user signs in again on
+  // the lock screen while online, then it works offline for another three days.
   const LOCK_MS = 3 * 24 * 3600_000;
   const onlineFile = path.join(dirs.licence, 'online.json');
   let lastOnlineAt = Date.now();
@@ -352,10 +370,11 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     if (!force && Date.now() - lastOnlineCheck < 5 * 60_000) return { online: onlineNow, checked: false };
     lastOnlineCheck = Date.now();
     onlineNow = await pingInternet();
-    if (onlineNow) { lastOnlineAt = Date.now(); saveOnline(); }
     return { online: onlineNow, checked: true };
   }
-  function licenceLocked() { return !!onlineLock && Date.now() - lastOnlineAt > LOCK_MS; }
+  function markSignedIn() { lastOnlineAt = Date.now(); saveOnline(); }
+  // A store with no account yet is still in first-time setup and never locks.
+  function licenceLocked() { return !!onlineLock && store.pos.hasAccount() && Date.now() - lastOnlineAt > LOCK_MS; }
   function licenceInfo() {
     return {
       locked: licenceLocked(),
@@ -396,8 +415,7 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
         res.end(JSON.stringify({ error: { code: 'bad_credentials', message: 'Email or password is not correct.' } }));
         return true;
       }
-      lastOnlineAt = Date.now();
-      saveOnline();
+      markSignedIn();
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ ok: true, ...licenceInfo() }));
       return true;
@@ -548,6 +566,8 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       if (body !== undefined) { init.body = body; init.duplex = 'half'; }
       const request = new Request(origin + (req.url || '/'), init);
       const response = await worker.default.fetch(request, store.env);
+      // A finished first-time setup counts as the first online sign-in.
+      if (onlineLock && url.pathname === '/api/setup' && response.status === 200) markSignedIn();
       const outHeaders = {};
       for (const [key, value] of response.headers.entries()) {
         if (key.toLowerCase() === 'set-cookie') continue;

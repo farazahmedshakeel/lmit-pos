@@ -57,6 +57,10 @@ const MESSAGES = {
     en: 'This change needs approval to keep your current sales safe. Send a request from Settings and your provider will review it.',
     ar: 'يحتاج هذا التغيير إلى موافقة للحفاظ على مبيعاتك الحالية. أرسل طلباً من الإعدادات وسيراجعه مزود الخدمة.',
   },
+  licence: {
+    en: 'Connect to the internet and sign in again to continue.',
+    ar: 'اتصل بالإنترنت وسجّل الدخول مرة أخرى للمتابعة.',
+  },
   generic: {
     en: "We couldn't complete this request. Please try again.",
     ar: 'تعذر إكمال هذا الطلب. يرجى المحاولة مرة أخرى.',
@@ -98,6 +102,7 @@ const CODE_TO_KEY = {
   busy: 'rate',
   rate_limited: 'rate',
   approval_required: 'approval',
+  licence_locked: 'licence',
   printer_failed: 'printer',
   offline_sync: 'sync',
 };

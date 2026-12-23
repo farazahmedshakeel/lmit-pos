@@ -619,6 +619,8 @@ async function api(method, path, body) {
     err.code = data.error?.code || '';
     err.status = res.status;
     err.technical = isTechnicalText(data.error?.message || '');
+    // The desktop app logs out after three days. Show the sign-in screen at once.
+    if (err.code === 'licence_locked') renderLicenceLock();
     throw err;
   }
   return data;
@@ -1019,7 +1021,7 @@ function confirmRestore(data, verified, afterRestore) {
           await api('POST', '/api/requests', { kind: 'restore', label: L('استعادة نسخة احتياطية', 'Restore backup'), backup: data });
           closeModal();
           openModal(`<h2>${L('تم إرسال طلب الاستعادة', 'Restore request sent')}</h2>
-            <p class="muted">${L('سيراجع مسؤول المنصة طلبك. بعد الموافقة، أعد تحميل الصفحة أو سجّل الدخول مرة أخرى لرؤية البيانات المستعادة.', 'The platform admin will review your request. After approval, reload the page or sign in again to see the restored data.')}</p>
+            <p class="muted">${L('سيراجع المسؤول طلبك. بعد الموافقة، أعد تحميل التطبيق لرؤية البيانات المستعادة.', 'The administrator will review your request. After approval, reload the app to see the restored data.')}</p>
             <div class="row" style="margin-top:14px"><button class="btn grow" id="rr-close">${L('حسناً', 'OK')}</button></div>`);
           document.getElementById('rr-close')?.addEventListener('click', closeModal);
           toast(L('طلب الاستعادة بانتظار موافقة المسؤول.', 'Restore request is waiting for admin approval.'));
@@ -1677,7 +1679,7 @@ function renderLicenceLock() {
     <div class="login-wrap"><div class="login-box">
       <img class="login-logo" src="/brand/social/sns-pos-primary-horizontal-trim.png" alt="SnS POS" width="938" height="585">
       <h1>${ar ? 'الاتصال بالإنترنت مطلوب' : 'Internet connection needed'}</h1>
-      <p class="muted">${ar ? 'انقطع اتصال هذا الجهاز بالإنترنت أكثر من ثلاثة أيام. اتصل بالإنترنت ثم سجّل الدخول للمتابعة.' : 'This computer has been offline for more than three days. Connect to the internet, then sign in to continue.'}</p>
+      <p class="muted">${ar ? 'مرّ أكثر من ثلاثة أيام على آخر تسجيل دخول. اتصل بالإنترنت ثم سجّل الدخول مرة أخرى للمتابعة.' : 'It has been more than three days since the last sign-in. Connect to the internet, then sign in again to continue.'}</p>
       <div class="err" id="ll-err" hidden></div>
       <form id="ll-form">
         <input type="email" id="ll-email" autocomplete="email" dir="ltr" placeholder="${ar ? 'البريد الإلكتروني' : 'Email'}" required>
@@ -4389,7 +4391,7 @@ function viewSettings() {
       </div>
       ${!isDesktopApp() ? `<div class="card" style="margin-top:12px">
         <h2>${setupText('نسخ كتالوج المنتجات السحابية', 'Cloud product catalogue backups')}</h2>
-        <p class="muted" style="font-size:12.5px">${setupText('نسخ تلقائية يومية لكتالوج المنتجات في قاعدة البيانات. الاستعادة تغيّر كتالوج المنتجات فقط.', 'Automatic daily copies of the product catalogue in the database. Restore changes the product catalogue only.')}</p>
+        <p class="muted" style="font-size:12.5px">${setupText('نسخ تلقائية يومية لكتالوج المنتجات في قاعدة البيانات. استعادة أي نسخة تحتاج موافقة المسؤول وتغيّر كتالوج المنتجات فقط.', 'Automatic daily copies of the product catalogue in the database. Restoring a copy needs admin approval and changes the product catalogue only.')}</p>
         <div id="settings-backups-body"><p class="muted">${t('loading') || '...'}</p></div>
       </div>` : ''}
       <div class="card brand-banner" style="margin-top:12px">
@@ -4456,8 +4458,12 @@ async function renderBackupsSettings() {
       } catch (e) { toast(e.message, true); }
     }));
     host.querySelectorAll('[data-bk-restore]').forEach((b) => b.addEventListener('click', async () => {
-      if (!confirm(L('استعادة هذه النسخة؟', 'Restore this backup?'))) return;
-      try { const r = await api('POST', `/api/backups/${b.dataset.bkRestore}/restore`); toast(L(`تمت الاستعادة (${r.count} منتج).`, `Restored (${r.count} products).`)); await syncLocalCatalog({ silent: true, force: true }); await loadData(); render(); await renderBackupsSettings(); } catch (e) { toast(e.message, true); }
+      if (!confirm(L('إرسال طلب استعادة هذه النسخة إلى المسؤول؟', 'Send a request to the administrator to restore this backup?'))) return;
+      try {
+        await api('POST', `/api/backups/${b.dataset.bkRestore}/restore`);
+        toast(L('طلب الاستعادة بانتظار موافقة المسؤول.', 'Restore request is waiting for admin approval.'));
+        await renderBackupsSettings();
+      } catch (e) { toast(e.message, true); }
     }));
     host.querySelectorAll('[data-bk-delete]').forEach((b) => b.addEventListener('click', async () => {
       if (!confirm(L('حذف هذه النسخة؟', 'Delete this backup?'))) return;

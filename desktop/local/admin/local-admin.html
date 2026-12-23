@@ -58,6 +58,14 @@
   <p class="muted">This console reads the store database stored on this computer. It works fully offline and needs no account or internet connection.</p>
   <div class="msg" id="msg"></div>
   <div class="stats" id="stats"></div>
+  <div class="card" style="margin-bottom:16px">
+    <h2>Requests waiting for approval</h2>
+    <p class="muted" style="margin:0 0 8px;font-size:12.5px">Restores, resets and deletions asked for in the POS. The store data changes only after you approve a request here.</p>
+    <div style="overflow:auto"><table>
+      <thead><tr><th>Request</th><th>Asked by</th><th>Date</th><th>Decision</th></tr></thead>
+      <tbody id="req-rows"><tr><td colspan="4" style="color:var(--muted)">Loading...</td></tr></tbody>
+    </table></div>
+  </div>
   <div class="grid">
     <div class="card">
       <h2>Verified backups</h2>
@@ -83,7 +91,7 @@
 (function () {
   'use strict';
   var msg = document.getElementById('msg');
-  var state = { backups: [] };
+  var state = { backups: [], requests: [] };
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]); }); }
   function fmtSize(n) { n = Number(n || 0); if (n < 1024) return n + ' B'; if (n < 1048576) return (n / 1024).toFixed(1) + ' KB'; return (n / 1048576).toFixed(2) + ' MB'; }
   function fmtDate(ms) { if (!ms) return '-'; var d = new Date(ms); return d.toLocaleDateString() + ' ' + d.toLocaleTimeString(); }
@@ -115,15 +123,49 @@
       '</tr>';
     }).join('') || '<tr><td colspan="4" style="color:var(--muted)">No backups yet. Select "Back Up Now".</td></tr>';
   }
+  function kindLabel(kind) {
+    return kind === 'restore' ? 'Restore backup' : kind === 'reset_account' ? 'Reset all store data' : String(kind || '').replace(/_/g, ' ');
+  }
+  function renderRequests(list) {
+    state.requests = list || [];
+    document.getElementById('req-rows').innerHTML = state.requests.map(function (r) {
+      return '<tr><td><b>' + esc(kindLabel(r.kind)) + '</b>' + (r.label ? '<div class="note" style="margin:0">' + esc(r.label) + '</div>' : '') + '</td>' +
+        '<td>' + esc(r.requested_by || '-') + '</td><td>' + esc(fmtDate(r.ts)) + '</td>' +
+        '<td><div style="display:flex;gap:6px"><button class="btn sm" data-request-approve="' + esc(r.id) + '">Approve</button><button class="btn line sm" data-request-reject="' + esc(r.id) + '">Reject</button></div></td></tr>';
+    }).join('') || '<tr><td colspan="4" style="color:var(--muted)">No requests are waiting.</td></tr>';
+  }
+  async function loadRequests() {
+    try { renderRequests((await api('GET', '/local-admin/api/requests')).requests || []); }
+    catch (e) { show(e.message, false); }
+  }
   async function load() {
     try { render(await api('GET', '/local-admin/api/status')); }
     catch (e) { show(e.message, false); }
+    await loadRequests();
   }
   document.getElementById('refresh').addEventListener('click', function () { msg.className = 'msg'; load(); });
   document.getElementById('backup-now').addEventListener('click', async function () {
     var btn = this; btn.disabled = true;
     try { var data = await api('POST', '/local-admin/api/backup'); show('Backup saved: ' + data.backup.name, true); await load(); }
     catch (e) { show(e.message, false); }
+    finally { btn.disabled = false; }
+  });
+  document.getElementById('req-rows').addEventListener('click', async function (ev) {
+    var btn = ev.target.closest('[data-request-approve],[data-request-reject]');
+    if (!btn) return;
+    var id = btn.getAttribute('data-request-approve') || btn.getAttribute('data-request-reject');
+    var approve = btn.hasAttribute('data-request-approve');
+    var r = state.requests.filter(function (x) { return String(x.id) === String(id); })[0] || {};
+    var question = approve
+      ? (r.kind === 'restore' ? 'Approve this restore? Current products, stock and settings will be replaced by the backup.' : 'Approve this request? The store data will change as the request says.')
+      : 'Reject this request? Nothing will change.';
+    if (!confirm(question)) return;
+    btn.disabled = true;
+    try {
+      await api('POST', '/local-admin/api/requests/' + encodeURIComponent(id) + '/' + (approve ? 'approve' : 'reject'));
+      show(approve ? 'Request approved.' : 'Request rejected.', true);
+      await load();
+    } catch (e) { show(e.message, false); }
     finally { btn.disabled = false; }
   });
   document.getElementById('rows').addEventListener('click', async function (ev) {

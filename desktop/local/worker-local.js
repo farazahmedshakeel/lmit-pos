@@ -1327,6 +1327,7 @@ export class Pos extends DurableObject {
       const counts = this.restoreBackup({ name: req.requested_by || 'platform-admin' }, data);
       this.sql.exec('DELETE FROM pending_restores WHERE request_id=?', req.id);
       this.sql.exec("UPDATE change_requests SET status='approved', decided_at=? WHERE id=?", Date.now(), req.id);
+      try { await this.flushCatalog(); } catch { /* the mirror retries on the next change */ }
       return { ok: true, status: 'approved', restored: counts };
     }
     this.ctx.storage.transactionSync(() => {
@@ -1930,31 +1931,18 @@ export class Pos extends DurableObject {
         return json({ backup: row });
       }
       if (idMatch && isRestore && method === 'POST') {
+        // Restoring a backup always needs the administrator. The app files a
+        // restore request, and the products change only after approval.
         const snap = await db.prepare('SELECT data,product_version,sha256 FROM catalog_backups WHERE tenant_slug=? AND id=?').bind(slug, idMatch[1]).first();
         if (!snap) throw { status: 404, code: 'not_found', message: 'Backup not found.' };
         let products = [];
         try { products = JSON.parse(snap.data); } catch { throw { status: 400, code: 'backup_corrupt', message: 'Backup data is damaged.' }; }
         if (!Array.isArray(products)) throw { status: 400, code: 'backup_corrupt', message: 'Backup data is damaged.' };
         const sorted = products.slice().sort((a, b) => Number(a.id) - Number(b.id));
-        const canonical = JSON.stringify(sorted);
-        if (await sha(canonical) !== snap.sha256) throw { status: 400, code: 'backup_corrupt', message: 'Backup integrity check failed.' };
-        const current = await db.prepare('SELECT version FROM catalog_state WHERE tenant_slug=?').bind(slug).first();
-        const nv = Math.max(Number(current?.version || 0), Number(snap.product_version || 0)) + 1;
-        const now = Date.now();
-        await db.prepare('DELETE FROM catalog_products WHERE tenant_slug=?').bind(slug).run();
-        const stmts = products.map((p) => {
-          const { id: pid, ...data } = p;
-          return db.prepare('INSERT INTO catalog_products(tenant_slug,product_id,data,version,deleted,updated_at) VALUES(?,?,?,?,0,?)')
-            .bind(slug, Number(pid), JSON.stringify(data), nv, now);
-        });
-        for (let i = 0; i < stmts.length; i += 50) await db.batch(stmts.slice(i, i + 50));
-        await db.prepare('INSERT INTO catalog_state(tenant_slug,version,product_count,migrated_at) VALUES(?,?,?,?) ON CONFLICT(tenant_slug) DO UPDATE SET version=excluded.version, product_count=excluded.product_count, migrated_at=excluded.migrated_at')
-          .bind(slug, nv, products.length, now).run();
-        // Restore the same product list inside the store database too, so
-        // checkout, stock and the restored catalogue always match.
+        if (await sha(JSON.stringify(sorted)) !== snap.sha256) throw { status: 400, code: 'backup_corrupt', message: 'Backup integrity check failed.' };
         const productRows = [];
         const levels = [];
-        for (const p of products) {
+        for (const p of sorted) {
           const { stock_levels: sl, stock_total, branch, ...rest } = p;
           productRows.push(rest);
           for (const [bid, qty] of Object.entries(sl || {})) {
@@ -1962,10 +1950,18 @@ export class Pos extends DurableObject {
             if (Number.isFinite(n)) levels.push({ product_id: p.id, branch_id: Number(bid) || 1, qty: Math.round(n * 1000) / 1000 });
           }
         }
-        this.restoreBackup(backupUser, { products: productRows, stock_levels: levels });
-        this._catalogAll = true;
-        try { await this.flushCatalog(); } catch { /* the mirror retries later */ }
-        return json({ ok: true, version: nv, count: products.length });
+        const restorePayload = JSON.stringify({ products: productRows, stock_levels: levels });
+        if (restorePayload.length > 1_500_000)
+          throw { status: 413, code: 'busy', message: 'This backup is too large to send online. Use the Windows app to restore large backups.' };
+        const dup = this.one("SELECT id FROM change_requests WHERE status='pending' AND kind='restore' AND COALESCE(target_id,0)=0");
+        if (dup) return json({ ok: true, pending: true, id: dup.id, duplicate: true });
+        const label = `Restore catalogue backup (${products.length} products)`.slice(0, 200);
+        const id = this.run('INSERT INTO change_requests(ts,kind,target_id,label,requested_by) VALUES(?,?,?,?,?)',
+          Date.now(), 'restore', null, label, backupUser.name || 'owner');
+        this.sql.exec('INSERT INTO pending_restores(request_id,payload,created_at) VALUES(?,?,?) ON CONFLICT(request_id) DO UPDATE SET payload=excluded.payload,created_at=excluded.created_at',
+          id, restorePayload, Date.now());
+        this.audit(backupUser, 'request.submit', 'request', id, { kind: 'restore', label });
+        return json({ ok: true, pending: true, id }, 202);
       }
       if (idMatch && method === 'DELETE' && !isRestore) {
         await db.prepare('DELETE FROM catalog_backups WHERE tenant_slug=? AND id=?').bind(slug, idMatch[1]).run();
@@ -2681,7 +2677,8 @@ export class Pos extends DurableObject {
         if (!products.length && !sales.length && !settings)
           throw { status: 400, code: 'empty', message: 'This backup file is empty. Choose a backup that contains your store data.' };
         restorePayload = JSON.stringify(data);
-        if (restorePayload.length > 1_500_000)
+        const maxRestorePayload = this.env.LOCAL_POS === '1' ? 25_000_000 : 1_500_000;
+        if (restorePayload.length > maxRestorePayload)
           throw { status: 413, code: 'busy', message: 'This backup is too large to send online. Use the Windows app to restore large backups.' };
         if (!label) label = `Restore backup (${products.length} products, ${sales.length} sales)`.slice(0, 200);
       }
@@ -2726,16 +2723,10 @@ export class Pos extends DurableObject {
     }
 
     if (path === '/api/backup' && method === 'POST') {
-      const user = await this.requireUser(request, 'settings.manage');
-      // Recovering onto a replacement computer is allowed while the store is empty.
-      // Restoring over existing sales still needs provider approval so nothing is lost by mistake.
-      const hasProducts = this.one('SELECT COUNT(*) AS n FROM products').n > 0;
-      const hasSales = this.one('SELECT COUNT(*) AS n FROM sales').n > 0;
-      if (hasProducts || hasSales) throw APPROVAL_REQUIRED;
-      const body = await this.readBody(request);
-      const data = body?.backup && typeof body.backup === 'object' ? body.backup : body;
-      const counts = this.restoreBackup(user, data);
-      return json({ restored: counts });
+      await this.requireUser(request, 'settings.manage');
+      // A restore always needs the administrator, even when the store is empty.
+      // The app then submits a restore request, and data changes only after approval.
+      throw APPROVAL_REQUIRED;
     }
 
     if (path === '/api/zatca') {
