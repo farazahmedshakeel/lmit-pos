@@ -3,11 +3,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
-
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-execFileSync(process.execPath, [path.join(root, 'desktop', 'sync-assets.mjs')], { cwd: root, stdio: 'ignore' });
 const { openSqlite } = await import('../desktop/local/sqlite.js');
 const { Pos, Platform } = await import('../desktop/local/worker-local.js');
 
