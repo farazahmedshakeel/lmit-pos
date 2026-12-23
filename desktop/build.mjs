@@ -64,6 +64,7 @@ try {
         uninstallDisplayName: productName,
         deleteAppDataOnUninstall: false,
         license: 'build/LICENSE.txt',
+        include: 'build/installer.nsh',
         installerIcon: 'build/icon.ico',
         uninstallerIcon: 'build/icon.ico',
         installerHeaderIcon: 'build/icon.ico',

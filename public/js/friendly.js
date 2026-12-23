@@ -95,6 +95,8 @@ const CODE_TO_KEY = {
   permission: 'permission',
   forbidden: 'permission',
   slow_down: 'rate',
+  busy: 'rate',
+  rate_limited: 'rate',
   approval_required: 'approval',
   printer_failed: 'printer',
   offline_sync: 'sync',
