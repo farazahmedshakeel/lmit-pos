@@ -768,17 +768,27 @@ export class Pos extends DurableObject {
     return { ok: true, status: 'approved' };
   }
   async adminDeleteAccount() {
-    // Delete all data owned by this store: products, sales, settings, backups are
-    // all stored in this Durable Object. The platform then removes the store row.
-    if (this.ctx.storage && typeof this.ctx.storage.deleteAll === 'function') {
-      await this.ctx.storage.deleteAll();
-      return { ok: true };
-    }
-    const tables = this.all("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").map((r) => r.name);
+    // deleteAll clears the Durable Object KV store. SQLite tables must be dropped
+    // separately, or products, sales, settings and backups stay on disk.
+    let tables = [];
+    try {
+      tables = this.all("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'").map((r) => r.name);
+    } catch { tables = []; }
     for (const name of tables) {
-      try { this.sql.exec(`DELETE FROM "${String(name).replace(/"/g, '""')}"`); } catch { /* skip internal table */ }
+      try { this.sql.exec(`DROP TABLE IF EXISTS "${String(name).replace(/"/g, '""')}"`); } catch { /* skip locked internal table */ }
     }
-    return { ok: true };
+    let views = [];
+    try {
+      views = this.all("SELECT name FROM sqlite_master WHERE type='view' AND name NOT LIKE '_cf_%'").map((r) => r.name);
+    } catch { views = []; }
+    for (const name of views) {
+      try { this.sql.exec(`DROP VIEW IF EXISTS "${String(name).replace(/"/g, '""')}"`); } catch { /* skip locked internal view */ }
+    }
+    try {
+      if (this.ctx.storage && typeof this.ctx.storage.deleteAll === 'function') await this.ctx.storage.deleteAll();
+    } catch { /* tables are already dropped */ }
+    this._apiBuckets = null;
+    return { ok: true, dropped: tables.length };
   }
   async adminClearProducts() {
     const before = this.one('SELECT COUNT(*) AS n FROM products').n || 0;
@@ -3429,7 +3439,6 @@ export class Platform extends DurableObject {
     if (deleteTenantMatch && method === 'DELETE') {
       const tenant = this.one('SELECT * FROM tenants WHERE id=?', Number(deleteTenantMatch[1]));
       if (!tenant) throw { status: 404, code: 'not_found', message: 'Store not found.' };
-      if (tenant.slug === 'sns') throw { status: 400, code: 'invalid', message: 'The default store cannot be deleted.' };
       const stub = this.env.POS.get(this.env.POS.idFromName(tenant.do_name));
       await stub.adminDeleteAccount();
       this.sql.exec('DELETE FROM tenants WHERE id=?', tenant.id);

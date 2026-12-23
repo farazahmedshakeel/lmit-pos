@@ -80,7 +80,7 @@ function render() {
         <button class="btn ${tenant.active ? 'danger' : ''} sm" data-toggle="${tenant.id}">${tenant.active ? 'Suspend' : 'Activate'}</button>
         <a class="btn line sm" href="/api/admin/tenants/${tenant.id}/backup">Backup</a>
         <button class="btn line sm danger-text" data-clear-products="${tenant.id}">Clear products</button>
-        ${tenant.slug === 'sns' ? '' : `<button class="btn danger sm" data-delete-account="${tenant.id}">Delete account</button>`}
+        <button class="btn danger sm" data-delete-account="${tenant.id}">Delete account</button>
       </div></td>
     </tr>`;
   }).join('');
