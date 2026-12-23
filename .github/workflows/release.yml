@@ -32,6 +32,9 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Sync desktop assets
+        run: node desktop/sync-assets.mjs
+
       - name: Run local POS and application tests
         shell: pwsh
         run: |
