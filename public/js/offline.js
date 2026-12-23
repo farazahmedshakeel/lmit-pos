@@ -22,15 +22,18 @@ export function initOffline({ state, api, toast, render, loadData, openModal, cl
     pill.id = 'net-pill'; pill.type = 'button'; pill.hidden = true;
     document.body.appendChild(pill);
   }
+  // The Windows app sells and queues to its own local server, so the browser
+  // internet flag must not stop its sales from syncing.
+  const browserOffline = () => !window.snsDesktop && !navigator.onLine;
   const paint = () => {
-    const n = pendingCount(); const f = failedList().length; const off = !navigator.onLine;
+    const n = pendingCount(); const f = failedList().length; const off = browserOffline();
     pill.hidden = !(off || n || f);
     pill.className = f ? 'bad' : off ? 'warn' : 'ok';
     pill.title = L('حالة الاتصال والمزامنة', 'Connection and sync status');
     pill.textContent = connectionStatus({ online: !off, pending: n, failed: f }, state.lang);
   };
   async function flush() {
-    if (flushing || !state.authed || !navigator.onLine) { paint(); return; }
+    if (flushing || !state.authed || browserOffline()) { paint(); return; }
     flushing = true;
     let sent = 0;
     try {

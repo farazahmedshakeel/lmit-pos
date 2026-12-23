@@ -31,7 +31,19 @@ const state = {
   range: { from: todayStr(), to: todayStr() },
   settingsTab: localStorage.getItem('pos_settings_tab') || 'store', taxReport: null, taxRange: null,
   businessCategory: '', needsDesktop: false, desktopPromptShown: false,
+  internetOnline: typeof navigator === 'undefined' ? true : navigator.onLine,
 };
+
+// In the Windows app the local server checks the internet with Chrome's network
+// stack (system proxy and certificates), so the app shows the same status as Chrome.
+async function checkInternetStatus() {
+  if (!window.snsDesktop) return navigator.onLine;
+  try {
+    const res = await fetch('/local-licence/status', { cache: 'no-store' });
+    if (res.ok) { const data = await res.json(); return !!data.online; }
+  } catch { /* fall back to the browser flag */ }
+  return navigator.onLine;
+}
 const $app = document.getElementById('app');
 const $modal = document.getElementById('modal-root');
 let _smart = null;
@@ -662,6 +674,11 @@ async function boot() {
     if (state.productsTruncated) setTimeout(() => toast(setupText('قائمة المنتجات كبيرة. استخدم تطبيق SnS PoS لـ Windows للكتالوج الكامل.', 'The product list is large. Use the SnS PoS Windows app for the full catalogue.')), 1200);
   }
   render();
+  if (window.snsDesktop) checkInternetStatus().then((online) => {
+    if (online === state.internetOnline) return;
+    state.internetOnline = online;
+    if (state.view === 'advanced' && state.authed && state.dataReady) render();
+  }).catch(() => {});
   if (state.authed && state.dataReady && state.needsDesktop) setTimeout(() => maybeShowDesktopPrompt(), 900);
   if (draftRestored) setTimeout(() => toast(t('pos_draft_restored')), 300);
 }
@@ -1341,7 +1358,7 @@ function viewAdvanced() {
       <div class="card"><p class="muted">${setupText('هذه الصفحة متاحة لصاحب المتجر فقط.', 'This page is available to the store owner only.')}</p></div>`;
   }
   const L = setupText;
-  const online = navigator.onLine;
+  const online = state.internetOnline;
   const pending = pendingCount();
   const agent = printersUI?.agentState?.() || { checked: false, ok: false };
   const sub = state.subscription || {};
@@ -1385,6 +1402,11 @@ function viewAdvanced() {
 }
 function wireAdvanced() {
   if (!can('settings.manage')) return;
+  if (window.snsDesktop) checkInternetStatus().then((online) => {
+    if (online === state.internetOnline) return;
+    state.internetOnline = online;
+    if (state.view === 'advanced') render();
+  }).catch(() => {});
   document.getElementById('adv-settings')?.addEventListener('click', () => { state.view = 'settings'; render(); });
   document.getElementById('adv-diag-toggle')?.addEventListener('click', () => {
     state.showDiagnostics = !state.showDiagnostics;

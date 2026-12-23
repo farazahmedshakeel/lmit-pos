@@ -1,7 +1,7 @@
 // SnS PoS Windows desktop application.
 // The app starts its own local server and SQLite database inside this machine.
 // No browser, hosted website, Cloudflare Worker, or internet connection is used.
-import { app, BrowserWindow, Menu, dialog, shell, ipcMain } from 'electron';
+import { app, BrowserWindow, Menu, dialog, shell, ipcMain, net } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -246,6 +246,7 @@ if (!gotLock) {
         adminOnly: isAdmin,
         noLogin: isTest || process.env.SNS_NO_LOGIN === '1',
         onlineLock: !isTest && !isAdmin && process.env.SNS_NO_LOGIN !== '1',
+        netFetch: (url, init) => net.fetch(url, init),
       });
       createWindow(`http://127.0.0.1:${localServer.port}/`);
     } catch (error) {
