@@ -33,7 +33,7 @@ jobs:
           node-version: '22'
 
       - name: Run local POS and application tests
-        run: node --test tests/*.test.js
+        run: node --import ./tests/helpers/register.mjs --test tests/*.test.js
 
       - name: Resolve version
         id: ver
