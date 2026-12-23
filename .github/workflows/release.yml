@@ -33,7 +33,18 @@ jobs:
           node-version: '22'
 
       - name: Run local POS and application tests
-        run: node --import ./tests/helpers/register.mjs --test tests/*.test.js
+        shell: pwsh
+        run: |
+          $out = node --import ./tests/helpers/register.mjs --test tests/*.test.js 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Host $out
+          if ($code -ne 0) {
+            $tail = ($out -split "`r?`n" | Select-Object -Last 40) -join "`n"
+            if ($tail.Length -gt 7000) { $tail = $tail.Substring($tail.Length - 7000) }
+            $escaped = $tail.Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Host "::error title=TestsFailed::$escaped"
+            exit 1
+          }
 
       - name: Resolve version
         id: ver
