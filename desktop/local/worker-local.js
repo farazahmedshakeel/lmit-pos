@@ -328,6 +328,7 @@ async function tenantRequest(env, request, url, slug, apiPath) {
   headers.set('x-tenant-sub', tenant.sub_number || '');
   headers.set('x-tenant-plan', encodeURIComponent(tenant.plan || ''));
   headers.set('x-tenant-expires', tenant.subscription_ends_at ? String(tenant.subscription_ends_at) : '');
+  headers.set('x-tenant-category', encodeURIComponent(tenant.category || ''));
   const stub = env.POS.get(env.POS.idFromName(tenant.do_name));
   return stub.fetch(new Request(target.toString(), { method: request.method, headers, body: request.body, duplex: 'half' }));
 }
@@ -583,7 +584,7 @@ export class Pos extends DurableObject {
 
   // Platform-owned administration calls. These are Durable Object RPC methods,
   // reachable only from inside this Worker, never from a public route.
-  async adminInit({ password, name, email }) {
+  async adminInit({ password, name, email, category }) {
     const ownerEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
     if (password === undefined || password === null || password === '') {
       // No password yet: remember the owner email and let them create their own
@@ -599,6 +600,10 @@ export class Pos extends DurableObject {
     if (name) {
       const seller = { ...DEFAULT_SETTINGS.seller, ...this.getSetting('seller') };
       this.setSetting('seller', { ...seller, name: String(name).slice(0, 120) });
+    }
+    if (category !== undefined) {
+      const meta = this.getSetting('tenant_meta') || {};
+      this.setSetting('tenant_meta', { ...meta, category: String(category || '').slice(0, 40) });
     }
     this.sql.exec('DELETE FROM sessions');
     return { ok: true };
@@ -878,14 +883,20 @@ export class Pos extends DurableObject {
         expired: !!endsAt && endsAt < Date.now(),
       };
       // A store that has never recorded a product or a sale is still being set up.
+      const productCount = this.one('SELECT COUNT(*) AS n FROM products').n || 0;
       const fresh = !!user && !this.getSetting('onboarding_done')
-        && !this.one('SELECT COUNT(*) AS n FROM products').n
+        && !productCount
         && !this.one('SELECT COUNT(*) AS n FROM sales').n;
+      let businessCategory = '';
+      try { businessCategory = decodeURIComponent(request.headers.get('x-tenant-category') || ''); } catch { businessCategory = ''; }
+      if (!businessCategory) businessCategory = (this.getSetting('tenant_meta') || {}).category || '';
       return json({
         needsSetup: !this.hasAccount(),
         invitedEmail: this.hasAccount() ? '' : (this.getSetting('invited_email') || ''),
         needsOnboarding: fresh,
         authed: !!user,
+        businessCategory,
+        needsDesktop: needsDesktopApp(businessCategory, productCount),
         features: raw === null ? null : raw.split(',').filter(Boolean),
         subscription,
         user: user ? {
@@ -2996,6 +3007,7 @@ CREATE TABLE IF NOT EXISTS tenants(
   do_name TEXT NOT NULL UNIQUE,
   active INTEGER NOT NULL DEFAULT 1,
   features TEXT,
+  category TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS admin_sessions(token_hash TEXT PRIMARY KEY, csrf TEXT NOT NULL, expires_at INTEGER NOT NULL);
@@ -3019,6 +3031,12 @@ function subscriptionEnd(value) {
 
 function subscriptionExpired(tenant) {
   return !!(tenant && tenant.subscription_ends_at && tenant.subscription_ends_at < Date.now());
+}
+
+// Large formats use the Windows desktop app. Small formats can stay on the web.
+const DESKTOP_CATEGORIES = ['grocery', 'supermarket', 'pharmacy', 'wholesale'];
+function needsDesktopApp(category, productCount) {
+  return DESKTOP_CATEGORIES.includes(String(category || '').toLowerCase()) || Number(productCount) >= 8000;
 }
 
 function subscriptionNumber(id) {
@@ -3055,6 +3073,7 @@ export class Platform extends DurableObject {
       if (!cols.includes('sub_number')) this.sql.exec("ALTER TABLE tenants ADD COLUMN sub_number TEXT NOT NULL DEFAULT ''");
       if (!cols.includes('phone')) this.sql.exec("ALTER TABLE tenants ADD COLUMN phone TEXT NOT NULL DEFAULT ''");
       if (!cols.includes('amount')) this.sql.exec('ALTER TABLE tenants ADD COLUMN amount INTEGER NOT NULL DEFAULT 0');
+      if (!cols.includes('category')) this.sql.exec("ALTER TABLE tenants ADD COLUMN category TEXT NOT NULL DEFAULT ''");
       this.sql.exec("UPDATE tenants SET sub_number = 'SUB-' || printf('%06d', id) WHERE sub_number IS NULL OR sub_number = ''");
       this.sql.exec(
         `INSERT OR IGNORE INTO tenants(slug,name,owner,do_name,active,created_at)
@@ -3122,7 +3141,7 @@ export class Platform extends DurableObject {
     return user;
   }
   async resolveTenant(slug) {
-    const row = this.one('SELECT slug,name,owner,email,plan,subscription_ends_at,do_name,active,features,sub_number FROM tenants WHERE slug=?', String(slug));
+    const row = this.one('SELECT slug,name,owner,email,plan,subscription_ends_at,do_name,active,features,sub_number,category FROM tenants WHERE slug=?', String(slug));
     return row || null;
   }
   async fetch(request) {
@@ -3217,7 +3236,7 @@ export class Platform extends DurableObject {
     }
 
     if (method === 'GET' && path === '/api/admin/tenants') {
-      const tenants = this.all('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,sub_number,created_at FROM tenants ORDER BY id')
+      const tenants = this.all('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,sub_number,created_at,category FROM tenants ORDER BY id')
         .map(tenantSummary);
       return json({ tenants, featureDefs: FEATURE_DEFS });
     }
@@ -3232,6 +3251,7 @@ export class Platform extends DurableObject {
       if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))
         throw { status: 400, code: 'invalid_email', message: 'Enter a valid owner email.' };
       const plan = this.vStr(body.plan ?? 'Standard', 'Plan', { max: 60, req: true });
+      const category = this.vStr(body.category ?? '', 'Business type', { max: 40 });
       const phone = this.vStr(body.phone ?? '', 'Phone', { max: 30 });
       const amount = body.amount === undefined || body.amount === '' ? 0
         : this.vInt(body.amount, 'Subscription amount', { max: 100_000_000 });
@@ -3242,11 +3262,11 @@ export class Platform extends DurableObject {
       if (password && password.length < 8) throw { status: 400, code: 'weak_password', message: 'Use at least 8 characters.' };
       const doName = `tenant-${crypto.randomUUID()}`;
       const stub = this.env.POS.get(this.env.POS.idFromName(doName));
-      await stub.adminInit(password ? { password, name, email } : { name, email });
-      const id = this.run('INSERT INTO tenants(slug,name,owner,email,phone,plan,amount,subscription_ends_at,do_name,active,features,sub_number,created_at) VALUES(?,?,?,?,?,?,?,?,?,1,?,?,?)',
-        slug, name, owner, email, phone, plan, amount, endsAt, doName, JSON.stringify(features), subscriptionNumber(0), Date.now());
+      await stub.adminInit({ ...(password ? { password } : {}), name, email, category });
+      const id = this.run('INSERT INTO tenants(slug,name,owner,email,phone,plan,amount,subscription_ends_at,do_name,active,features,sub_number,created_at,category) VALUES(?,?,?,?,?,?,?,?,?,1,?,?,?,?)',
+        slug, name, owner, email, phone, plan, amount, endsAt, doName, JSON.stringify(features), subscriptionNumber(0), Date.now(), category);
       this.sql.exec('UPDATE tenants SET sub_number=? WHERE id=?', subscriptionNumber(id), id);
-      const tenant = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,sub_number,created_at FROM tenants WHERE id=?', id);
+      const tenant = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,sub_number,created_at,category FROM tenants WHERE id=?', id);
       return json({ tenant: tenantSummary({ ...tenant, features }), password: password || null, invited: !password }, 201);
     }
 

@@ -26,6 +26,8 @@ const state = {
   printers: [], printJobs: [], alertsData: null,
   reportKind: 'sales_daily', reportRows: null, reportRange: { from: todayStr(), to: todayStr() },
   range: { from: todayStr(), to: todayStr() },
+  settingsTab: localStorage.getItem('pos_settings_tab') || 'store', taxReport: null, taxRange: null,
+  businessCategory: '', needsDesktop: false, desktopPromptShown: false,
 };
 const $app = document.getElementById('app');
 const $modal = document.getElementById('modal-root');
@@ -539,6 +541,8 @@ async function boot() {
     state.needsSetup = s.needsSetup;
     state.invitedEmail = s.invitedEmail || '';
     state.needsOnboarding = !!s.needsOnboarding;
+    state.businessCategory = s.businessCategory || '';
+    state.needsDesktop = !!s.needsDesktop;
     state.authed = s.authed;
     state.features = Array.isArray(s.features) ? s.features : null;
     state.subscription = s.subscription || null;
@@ -550,6 +554,24 @@ async function boot() {
   if (state.authed && state.needsOnboarding) { await renderOnboarding(); return; }
   if (state.authed) { await loadData(); state.dataReady = true; }
   render();
+  if (state.authed && state.dataReady && state.needsDesktop) setTimeout(() => maybeShowDesktopPrompt(), 900);
+}
+
+// Big formats (grocery, supermarket, pharmacy, wholesale, or 8000+ products)
+// continue on the Windows app. Small formats can stay in the browser.
+function maybeShowDesktopPrompt() {
+  if (!state.needsDesktop || window.snsDesktop || state.desktopPromptShown) return;
+  try { if (sessionStorage.getItem('pos_desktop_prompt') === '1') return; } catch { /* ignore */ }
+  state.desktopPromptShown = true;
+  try { sessionStorage.setItem('pos_desktop_prompt', '1'); } catch { /* ignore */ }
+  const L = setupText;
+  openModal(`<h2>${L('تطبيق Windows لسوبرماركتك', 'Windows app for your store')}</h2>
+    <p class="muted">${L('المتاجر الكبيرة تُدار على تطبيق SnS PoS لـ Windows. نزّل التطبيق، ثم استعد نسختك الاحتياطية عليه بعد موافقة الإدارة.', 'Large stores run on the SnS PoS Windows app. Download the app, then restore your backup on it after admin approval.')}</p>
+    <div class="row" style="margin-top:12px">
+      <a class="btn brass" href="/download" target="_blank" rel="noopener">${L('تنزيل تطبيق Windows', 'Download Windows app')}</a>
+      <button class="btn line" id="dp-close">${L('لاحقاً', 'Later')}</button>
+    </div>`);
+  document.getElementById('dp-close')?.addEventListener('click', closeModal);
 }
 async function loadData() {
   const query = state.branchId ? `?branch=${state.branchId}` : '';
@@ -1175,6 +1197,7 @@ async function renderOnboarding() {
         state.dataReady = true;
         render();
         toast(L('أنت جاهز للبيع.', "You're ready to sell."));
+        maybeShowDesktopPrompt();
       } catch (e) { showErr('su-err', errText(e)); button.disabled = false; }
     });
   }
@@ -1531,6 +1554,8 @@ function viewPos() {
         <div class="pos-title-row">
           <div><span class="eyebrow">${t('pos')}</span><h1>${t('pos_new_invoice')}</h1></div>
           <div class="pos-title-actions">
+            <button class="btn line sm" id="pos-handover">${state.lang === 'ar' ? 'تسليم الصندوق' : 'Handover'}</button>
+            <button class="btn line sm" id="pos-eod">${state.lang === 'ar' ? 'إغلاق اليوم' : 'End of day'}</button>
             <button class="btn line sm pos-side-toggle" id="pos-side-toggle" aria-pressed="${state.sidebarHidden ? 'true' : 'false'}" title="Ctrl+B">${t(state.sidebarHidden ? 'pos_show_menu' : 'pos_hide_menu')}</button>
             <span class="pos-type">${t('pos_simplified_invoice')}</span>
           </div>
@@ -1903,6 +1928,11 @@ function wirePos() {
   document.getElementById('pos-prev')?.addEventListener('click', previousInvoicesModal);
   document.getElementById('pos-cash')?.addEventListener('click', openCashPanel);
   document.getElementById('pos-register')?.addEventListener('click', openCashPanel);
+  document.getElementById('pos-eod')?.addEventListener('click', openCashPanel);
+  document.getElementById('pos-handover')?.addEventListener('click', async () => {
+    if (!state.cash) { try { await loadCash(); } catch (e) { return toast(e.message, true); } }
+    await handoverForm(async () => { state.loaded.cash = false; try { await loadCash(); } catch { /* keep */ } refreshPos(); });
+  });
   document.getElementById('pos-help')?.addEventListener('click', shortcutsModal);
   document.getElementById('pos-multi')?.addEventListener('click', multiEditForm);
   document.getElementById('pos-remove-sel')?.addEventListener('click', () => {
@@ -2371,7 +2401,12 @@ async function submitSale(extra = {}, opts = {}) {
     await loadData();
     render();
     if (opts.silentReceipt) toast(t('sale_completed'));
-    else showReceipt(res.sale, res.items, state.settings.receipt?.auto_print !== false);
+    else {
+      const preview = printing && printing.getPrintMode && printing.getPrintMode() === 'preview';
+      showReceipt(res.sale, res.items, !preview && state.settings.receipt?.auto_print !== false);
+    }
+    // The completed bill is no longer an open draft.
+    try { recovery?.clear(); } catch { /* ignore */ }
   } catch (e) {
     toast(e.message, true);
     if (button) button.disabled = false;
@@ -2734,6 +2769,22 @@ async function printReceiptDocument(settings, root) {
   await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   window.print();
 }
+let receiptCssCache = null;
+async function standaloneReceiptHtml(settings, root) {
+  if (!root) return '';
+  if (!receiptCssCache) {
+    const res = await fetch('/css/app.css');
+    const css = await res.text();
+    receiptCssCache = css
+      .replace(/url\('\/fonts\//g, `url('${location.origin}/fonts/`)
+      .replace(/url\("\/fonts\//g, `url("${location.origin}/fonts/`);
+  }
+  const raw = settings.receipt?.width;
+  const width = raw === 'a4' ? 210 : raw === '58' ? 58 : 80;
+  const pageCss = width === 210 ? '@page{size:A4;margin:10mm}' : `@page{size:${width}mm auto;margin:0}`;
+  const bodyCss = width === 210 ? 'html,body{margin:0;padding:0;background:#fff}' : `html,body{width:${width}mm;margin:0;padding:0;background:#fff} .receipt{margin:0;border:0!important;box-shadow:none!important}`;
+  return `<!doctype html><html><head><meta charset="utf-8"><style>${receiptCssCache}\n${pageCss}\n${bodyCss}</style></head><body>${root.outerHTML}</body></html>`;
+}
 
 function showReceipt(sale, items, autoPrint = false, settings = state.settings) {
   $modal.innerHTML = `
@@ -2756,6 +2807,19 @@ function showReceipt(sale, items, autoPrint = false, settings = state.settings) 
   }
   let busy = false;
   const browserPrint = async () => {
+    if (printing && printing.isDesktop && printing.isDesktop() && window.snsDesktop?.printHtml) {
+      const root = $modal.querySelector('.receipt');
+      const html = await standaloneReceiptHtml(settings, root);
+      const widthMm = settings.receipt?.width === 'a4' ? 210 : settings.receipt?.width === '58' ? 58 : 80;
+      const res = await printing.printWithWindowsPrinter(html, { deviceName: printing.getWindowsPrinter(), widthMm });
+      if (res && res.ok) {
+        toast(state.lang === 'ar' ? 'تمت الطباعة' : 'Printed');
+        $modal.innerHTML = ''; state.focusScan = state.view === 'pos';
+      } else {
+        toast((res && res.error) || (state.lang === 'ar' ? 'تعذرت الطباعة. راجع الطابعة في الإعدادات.' : 'The print did not start. Check the printer in Settings.'), true);
+      }
+      return;
+    }
     const done = () => { $modal.innerHTML = ''; state.focusScan = state.view === 'pos'; };
     window.addEventListener('afterprint', done, { once: true });
     await printReceiptDocument(settings, $modal.querySelector('.receipt'));
@@ -3120,7 +3184,9 @@ async function importProductsCsv(file) {
     const skipped = parsed.skipped ? `\n${state.lang === 'ar' ? 'صفوف بلا اسم تم تخطيها' : 'Rows without a name skipped'}: ${parsed.skipped}` : '';
     alert(`${t('import_csv')} ✓  +${inserted}  ↻${updated}${skipped}`);
     await loadData();
+    if (state.products.length >= 8000) state.needsDesktop = true;
     render();
+    maybeShowDesktopPrompt();
   } catch (e) {
     alert(e.message || String(e));
   }
@@ -3506,6 +3572,11 @@ function viewSettings() {
   const seller = s.seller || {};
   const st = s.store || {};
   const r = s.receipt || {};
+  const activeTab = state.settingsTab || 'store';
+  const panel = (tab) => `settings-panel${tab === activeTab ? ' is-active' : ''}`;
+  const tabBtn = (key, label) => `<button type="button" data-stab="${key}" class="${key === activeTab ? 'is-active' : ''}" aria-pressed="${key === activeTab ? 'true' : 'false'}">${label}</button>`;
+  const taxFrom = state.taxRange?.from || `${todayStr().slice(0, 8)}01`;
+  const taxTo = state.taxRange?.to || todayStr();
   const sectionHead = (num, title, hint) => `<div class="settings-block-head">
     <span class="settings-num">${num}</span>
     <div><h2>${title}</h2><p>${hint}</p></div>
@@ -3519,17 +3590,17 @@ function viewSettings() {
         <p>${t('settings_intro')}</p>
       </div>
       <nav class="settings-nav" aria-label="${t('settings')}">
-        <a href="#settings-business">${t('settings_group_business')}</a>
-        <a href="#settings-store">${t('settings_group_store')}</a>
-        ${can('settings.manage') ? `<a href="#settings-receipt">${t('settings_group_receipt')}</a>` : ''}
-        ${can('settings.manage') ? `<a href="#settings-automation">${state.lang === 'ar' ? 'الأتمتة' : 'Automation'}</a>` : ''}
-        ${can('settings.manage') ? `<a href="#settings-printers">${state.lang === 'ar' ? 'الأجهزة والطابعات' : 'Devices & printers'}</a>` : ''}
-        <a href="#settings-system">${t('settings_group_system')}</a>
+        ${tabBtn('store', t('settings_group_business'))}
+        ${can('settings.manage') ? tabBtn('receipt', t('settings_group_receipt')) : ''}
+        ${can('settings.manage') ? tabBtn('devices', state.lang === 'ar' ? 'الأجهزة والطابعات' : 'Devices & printers') : ''}
+        ${can('settings.manage') ? tabBtn('tax', state.lang === 'ar' ? 'الإقرار الضريبي' : 'Tax return') : ''}
+        ${can('settings.manage') ? tabBtn('automation', state.lang === 'ar' ? 'الأتمتة' : 'Automation') : ''}
+        ${tabBtn('system', t('settings_group_system'))}
       </nav>
     </header>
     ${subscriptionCard()}
 
-    <section class="settings-block" id="settings-business">
+    <section class="${panel('store')} settings-block" data-spanel="store" id="settings-business">
       ${sectionHead('01', t('settings_group_business'), t('settings_group_business_hint'))}
       <div class="card">
         <div class="err" id="set-err" hidden></div>
@@ -3562,7 +3633,7 @@ function viewSettings() {
       </div>
     </section>
 
-    <section class="settings-block" id="settings-store">
+    <section class="${panel('store')} settings-block" data-spanel="store" id="settings-store">
       ${sectionHead('02', t('settings_group_store'), t('settings_group_store_hint'))}
       <div class="card">
         <h2>${t('branch_settings')}</h2>
@@ -3601,24 +3672,45 @@ function viewSettings() {
       </div>
     </section>
 
-    ${can('settings.manage') ? `<section class="settings-block" id="settings-receipt">
+    ${can('settings.manage') ? `<section class="${panel('receipt')} settings-block" data-spanel="receipt" id="settings-receipt">
       ${sectionHead('03', t('settings_group_receipt'), t('settings_group_receipt_hint'))}
       ${designerCard()}
     </section>` : ''}
 
-    ${can('settings.manage') ? `<section class="settings-block" id="settings-automation">
-      ${sectionHead('04', state.lang === 'ar' ? 'الأتمتة' : 'Automation', state.lang === 'ar' ? 'تحكم في التنبيهات والتقارير التلقائية' : 'Control automatic alerts and reports')}
+    ${can('settings.manage') ? `<section class="${panel('devices')} settings-block" data-spanel="devices" id="settings-printers">
+      ${sectionHead('04', state.lang === 'ar' ? 'الأجهزة · الطابعات' : 'Devices · Printers', state.lang === 'ar' ? 'طابعات Windows والشبكة و iPad' : 'Windows printers, network printers and iPad')}
+      <div id="settings-printers-body">${printersUI ? printersUI.sectionHtml() : ''}</div>
+    </section>` : ''}
+
+    ${can('settings.manage') ? `<section class="${panel('tax')} settings-block" data-spanel="tax" id="settings-tax">
+      ${sectionHead('05', state.lang === 'ar' ? 'الإقرار الضريبي' : 'Tax return', state.lang === 'ar' ? 'ضريبة القيمة المضافة على المبيعات والمرتجعات' : 'VAT on sales and refunds for the period')}
+      <div class="card tax-return" id="tax-return-card">
+        <div class="settings-form-grid settings-form-grid-3">
+          <label class="field"><span>${state.lang === 'ar' ? 'من تاريخ' : 'From date'}</span><input type="date" id="tax-from" value="${esc(taxFrom)}"></label>
+          <label class="field"><span>${state.lang === 'ar' ? 'إلى تاريخ' : 'To date'}</span><input type="date" id="tax-to" value="${esc(taxTo)}"></label>
+          <label class="field"><span>${state.lang === 'ar' ? 'الفترة' : 'Period'}</span><select id="tax-quick">
+            <option value="month">${state.lang === 'ar' ? 'هذا الشهر' : 'This month'}</option>
+            <option value="quarter">${state.lang === 'ar' ? 'هذا الربع' : 'This quarter'}</option>
+            <option value="year">${state.lang === 'ar' ? 'هذه السنة' : 'This year'}</option>
+          </select></label>
+        </div>
+        <div class="row" style="margin:4px 0 10px">
+          <button class="btn" id="tax-run">${state.lang === 'ar' ? 'احسب الإقرار' : 'Calculate tax return'}</button>
+          <button class="btn line" id="tax-print" disabled>${t('print')}</button>
+          <button class="btn line" id="tax-csv" disabled>${state.lang === 'ar' ? 'تنزيل CSV' : 'Download CSV'}</button>
+        </div>
+        <div id="tax-out" class="tax-out"><p class="muted">${state.lang === 'ar' ? 'اختر الفترة ثم احسب. يجمع النظام ضريبة المبيعات ويخصم ضريبة المرتجعات تلقائياً.' : 'Choose the period and calculate. The system adds VAT on sales and subtracts VAT on refunds automatically.'}</p></div>
+      </div>
+    </section>` : ''}
+
+    ${can('settings.manage') ? `<section class="${panel('automation')} settings-block" data-spanel="automation" id="settings-automation">
+      ${sectionHead('06', state.lang === 'ar' ? 'الأتمتة' : 'Automation', state.lang === 'ar' ? 'تحكم في التنبيهات والتقارير التلقائية' : 'Control automatic alerts and reports')}
       ${smart().automationCard()}
       ${alertsUI ? alertsUI.settingsCard() : ''}
     </section>` : ''}
 
-    ${can('settings.manage') ? `<section class="settings-block" id="settings-printers">
-      ${sectionHead('05', state.lang === 'ar' ? 'الأجهزة · الطابعات' : 'Devices · Printers', state.lang === 'ar' ? 'طابعات شبكة ESC/POS ووكيل الطباعة و iPads' : 'Network ESC/POS printers, the print agent and iPad printing')}
-      <div id="settings-printers-body">${printersUI ? printersUI.sectionHtml() : ''}</div>
-    </section>` : ''}
-
-    <section class="settings-block" id="settings-system">
-      ${sectionHead('06', t('settings_group_system'), t('settings_group_system_hint'))}
+    <section class="${panel('system')} settings-block" data-spanel="system" id="settings-system">
+      ${sectionHead('07', t('settings_group_system'), t('settings_group_system_hint'))}
       <div class="settings-two-col">
         <div class="card">
           <h2>${setupText('النسخ الاحتياطي', 'Backup')}</h2>
@@ -3645,6 +3737,11 @@ function viewSettings() {
       <div class="card brand-banner" style="margin-top:12px">
         <img src="/brand/social/sns-pos-banner-1920x600.png" alt="SnS POS. Every sale, clearly managed." width="1920" height="600" loading="lazy">
       </div>
+      ${state.needsDesktop && !window.snsDesktop ? `<div class="card" style="margin-top:12px">
+        <h2>${state.lang === 'ar' ? 'تطبيق Windows' : 'Windows app'}</h2>
+        <p class="muted" style="font-size:12.5px">${state.lang === 'ar' ? 'هذا المتجر كبير. استخدم تطبيق SnS PoS لـ Windows للبيع بدون إنترنت، ثم استعد النسخة الاحتياطية بعد موافقة الإدارة.' : 'This store is large. Use the SnS PoS Windows app for offline sales, then restore your backup after admin approval.'}</p>
+        <a class="btn brass" href="/download" target="_blank" rel="noopener">${state.lang === 'ar' ? 'تنزيل تطبيق Windows' : 'Download Windows app'}</a>
+      </div>` : ''}
       <div class="card" style="margin-top:12px">${contactCard()}</div>
     </section>
   </div>`;
@@ -4681,6 +4778,13 @@ function printClosing(session) {
       <tr class="tot"><td>${t('cash_diff')}</td><td>${money(session.difference || 0)}</td></tr>
     </table>
     <script>window.onload=()=>window.print();</script></body></html>`;
+  if (window.snsDesktop?.printHtml && printing && printing.isDesktop && printing.isDesktop()) {
+    const clean = withPaper(html.replace(/<script>[\s\S]*?<\/script>/gi, ''), '80', true);
+    printing.printWithWindowsPrinter(clean, { deviceName: printing.getWindowsPrinter(), widthMm: 80 }).then((res) => {
+      toast(res.ok ? (state.lang === 'ar' ? 'تم إرسال تقرير الصندوق للطباعة' : 'Closing report sent to the printer') : (res.error || (state.lang === 'ar' ? 'تعذرت الطباعة' : 'The print did not start')), !res.ok);
+    });
+    return;
+  }
   openPaperPrint(html, false);
 }
 
@@ -5182,10 +5286,138 @@ function wireDesigner() {
   });
 }
 
+// ---------- settings tabs and tax return ----------
+function wireSettingsTabs() {
+  const apply = () => {
+    document.querySelectorAll('[data-stab]').forEach((b) => {
+      const on = b.dataset.stab === state.settingsTab;
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    document.querySelectorAll('[data-spanel]').forEach((p) => p.classList.toggle('is-active', p.dataset.spanel === state.settingsTab));
+  };
+  document.querySelectorAll('[data-stab]').forEach((b) => b.addEventListener('click', () => {
+    state.settingsTab = b.dataset.stab;
+    try { localStorage.setItem('pos_settings_tab', state.settingsTab); } catch { /* ignore */ }
+    apply();
+    if (state.settingsTab === 'devices' && printersUI) printersUI.initSection();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }));
+  apply();
+}
+function taxPeriodRange(kind) {
+  const now = new Date();
+  const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const from = new Date(now.getFullYear(), 0, 1);
+  if (kind === 'month') from.setMonth(now.getMonth(), 1);
+  else if (kind === 'quarter') from.setMonth(Math.floor(now.getMonth() / 3) * 3, 1);
+  return { from: iso(from), to: iso(now) };
+}
+function taxTotals(rows) {
+  return rows.reduce((acc, r) => ({
+    sales: acc.sales + Number(r.sales || 0), refunds: acc.refunds + Number(r.refunds || 0),
+    net: acc.net + Number(r.net || 0), vat: acc.vat + Number(r.vat || 0), total: acc.total + Number(r.total || 0),
+  }), { sales: 0, refunds: 0, net: 0, vat: 0, total: 0 });
+}
+function taxReportHtml(report) {
+  const seller = state.settings.seller || {};
+  const rows = report.rows || [];
+  const tot = taxTotals(rows);
+  const arT = state.lang === 'ar';
+  return `<!doctype html><html dir="${arT ? 'rtl' : 'ltr'}"><head><meta charset="utf-8"><title>${arT ? 'الإقرار الضريبي' : 'Tax return'}</title>
+    <style>@page{size:A4;margin:12mm}body{font-family:'IBM Plex Sans Arabic',system-ui,sans-serif;color:#111;font-size:12px}
+    h1{font-size:18px;margin:0 0 2px}.muted{color:#555;font-size:11px}table{width:100%;border-collapse:collapse;margin-top:12px}
+    th,td{border-bottom:1px solid #ccc;padding:6px;text-align:start}th{background:#f2efe6}tfoot td{font-weight:700;border-top:2px solid #111}
+    .sum{margin-top:14px;display:grid;grid-template-columns:1fr 1fr;gap:4px 24px}.sum b{font-size:14px}</style></head><body>
+    <h1>${esc(seller.name || seller.name_ar || 'SnS POS')}</h1>
+    <div class="muted">${arT ? 'رقم الضريبة' : 'VAT no'}: ${esc(seller.vat || '-')} · ${esc(report.from)} → ${esc(report.to)}</div>
+    <div class="sum">
+      <div>${arT ? 'المبيعات قبل الضريبة' : 'Taxable sales'}: <b>${money(tot.net)}</b></div>
+      <div>${arT ? 'الضريبة المستحقة' : 'VAT due'}: <b>${money(tot.vat)}</b></div>
+      <div>${arT ? 'المرتجعات' : 'Refunds'}: <b>${money(tot.refunds)}</b></div>
+      <div>${arT ? 'الإجمالي مع الضريبة' : 'Gross total'}: <b>${money(tot.total)}</b></div>
+    </div>
+    <table><thead><tr><th>${arT ? 'اليوم' : 'Day'}</th><th>${arT ? 'قبل الضريبة' : 'Net'}</th><th>${arT ? 'الضريبة' : 'VAT'}</th><th>${arT ? 'الإجمالي' : 'Total'}</th></tr></thead>
+    <tbody>${rows.map((r) => `<tr><td>${esc(r.day || '')}</td><td>${money(r.net || 0)}</td><td>${money(r.vat || 0)}</td><td>${money(r.total || 0)}</td></tr>`).join('')}</tbody>
+    <tfoot><tr><td>${arT ? 'الإجمالي' : 'Total'}</td><td>${money(tot.net)}</td><td>${money(tot.vat)}</td><td>${money(tot.total)}</td></tr></tfoot></table>
+    </body></html>`;
+}
+function renderTaxReport() {
+  const host = document.getElementById('tax-out');
+  const report = state.taxReport;
+  if (!host || !report) return;
+  const rows = report.rows || [];
+  const tot = taxTotals(rows);
+  const arT = state.lang === 'ar';
+  const printBtn = document.getElementById('tax-print');
+  const csvBtn = document.getElementById('tax-csv');
+  if (printBtn) printBtn.disabled = false;
+  if (csvBtn) csvBtn.disabled = false;
+  host.innerHTML = `<div class="tax-cards">
+      <div><span>${arT ? 'المبيعات قبل الضريبة' : 'Taxable sales'}</span><b>${money(tot.net)}</b></div>
+      <div><span>${arT ? 'الضريبة المستحقة' : 'VAT due'}</span><b>${money(tot.vat)}</b></div>
+      <div><span>${arT ? 'المرتجعات' : 'Refunds'}</span><b>${money(tot.refunds)}</b></div>
+      <div><span>${arT ? 'الإجمالي مع الضريبة' : 'Gross total'}</span><b>${money(tot.total)}</b></div>
+    </div>
+    ${rows.length ? `<div class="prod-table-wrap" style="overflow:auto"><table class="list"><thead><tr><th>${arT ? 'اليوم' : 'Day'}</th><th>${arT ? 'قبل الضريبة' : 'Net'}</th><th>${arT ? 'الضريبة' : 'VAT'}</th><th>${arT ? 'الإجمالي' : 'Total'}</th></tr></thead>
+      <tbody>${rows.map((r) => `<tr><td>${esc(r.day || '')}</td><td>${money(r.net || 0)}</td><td>${money(r.vat || 0)}</td><td>${money(r.total || 0)}</td></tr>`).join('')}</tbody></table></div>`
+      : `<p class="muted">${arT ? 'لا توجد مبيعات في هذه الفترة.' : 'No sales in this period.'}</p>`}`;
+}
+async function runTaxReturn() {
+  const from = document.getElementById('tax-from')?.value;
+  const to = document.getElementById('tax-to')?.value;
+  if (!from || !to) return toast(t('fill_fields'), true);
+  if (from > to) return toast(setupText('تاريخ البداية بعد تاريخ النهاية.', 'The start date is after the end date.'), true);
+  const btn = document.getElementById('tax-run');
+  if (btn) btn.disabled = true;
+  try {
+    const data = await api('GET', `/api/reports?kind=vat&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&branch=${state.branchId}`);
+    state.taxRange = { from, to };
+    state.taxReport = { from, to, rows: data.rows || [] };
+    renderTaxReport();
+  } catch (e) { toast(e.message, true); }
+  finally { if (btn) btn.disabled = false; }
+}
+function wireTaxReturn() {
+  const runBtn = document.getElementById('tax-run');
+  if (!runBtn) return;
+  const quick = document.getElementById('tax-quick');
+  quick?.addEventListener('change', () => {
+    const range = taxPeriodRange(quick.value);
+    const fromEl = document.getElementById('tax-from'); const toEl = document.getElementById('tax-to');
+    if (fromEl) fromEl.value = range.from; if (toEl) toEl.value = range.to;
+    runTaxReturn();
+  });
+  runBtn.addEventListener('click', runTaxReturn);
+  document.getElementById('tax-print')?.addEventListener('click', async () => {
+    if (!state.taxReport) return;
+    const html = taxReportHtml(state.taxReport);
+    if (printing && printing.isDesktop && printing.isDesktop()) {
+      const res = await printing.printWithWindowsPrinter(html, { deviceName: printing.getWindowsPrinter(), widthMm: 210 });
+      toast(res.ok ? setupText('تم إرسال الإقرار للطباعة', 'Tax return sent to the printer') : (res.error || setupText('تعذرت الطباعة', 'The print did not start')), !res.ok);
+    } else openPaperPrint(html, true);
+  });
+  document.getElementById('tax-csv')?.addEventListener('click', () => {
+    if (!state.taxReport) return;
+    const r = state.taxReport; const tot = taxTotals(r.rows || []);
+    const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const lines = [
+      [q('From'), q(r.from)], [q('To'), q(r.to)], [],
+      ['Day', 'Taxable sales', 'VAT', 'Gross total'],
+      ...(r.rows || []).map((x) => [q(x.day || ''), (Number(x.net || 0) / 100).toFixed(2), (Number(x.vat || 0) / 100).toFixed(2), (Number(x.total || 0) / 100).toFixed(2)]),
+      ['TOTAL', (tot.net / 100).toFixed(2), (tot.vat / 100).toFixed(2), (tot.total / 100).toFixed(2)],
+    ];
+    downloadBlob(new Blob(['\uFEFF' + lines.map((row) => row.join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' }), `sns-tax-return-${r.from}-to-${r.to}.csv`);
+  });
+  if (state.taxRange && state.taxReport) renderTaxReport();
+}
+
 // wire the consolidated receipt designer on the settings screen
 const baseWireSettings = wireSettings;
 wireSettings = function () {
   baseWireSettings(); wireDesigner();
+  wireSettingsTabs(); wireTaxReturn();
+  if (printersUI) { try { printersUI.renderPrintersSection(); } catch { /* keep */ } }
   alertsUI?.wireSettingsCard();
   if (printersUI) { printersUI.wire(); printersUI.initSection(); }
 };
@@ -5226,9 +5458,9 @@ document.addEventListener('keydown', (event) => {
   }
   if (event.key === '?' ) { event.preventDefault(); shortcutsModal(); }
 });
-window.addEventListener('beforeunload', (event) => {
-  if (state.view === 'pos' && state.cart.length) { event.preventDefault(); event.returnValue = ''; }
-});
+// The open bill is saved on every change and restored on the next launch, so
+// closing the window never needs a confirmation prompt.
+window.addEventListener('pagehide', () => { try { recovery?.save(); } catch { /* ignore */ } });
 const oldRender = render;
 render = function () {
   oldRender();

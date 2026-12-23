@@ -39,6 +39,7 @@ try {
       },
       files: [
         'main.js',
+        'preload.cjs',
         'package.json',
         'local/**/*',
         'lib/**/*',
@@ -66,6 +67,8 @@ try {
         installerIcon: 'build/icon.ico',
         uninstallerIcon: 'build/icon.ico',
         installerHeaderIcon: 'build/icon.ico',
+        installerSidebar: 'build/installerSidebar.bmp',
+        uninstallerSidebar: 'build/installerSidebar.bmp',
         artifactName,
       },
     },
