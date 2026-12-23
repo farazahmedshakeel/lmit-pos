@@ -1,3 +1,11 @@
 node_modules/
 .wrangler/
 .dev.vars
+
+windows/dist/
+desktop/dist-user/
+desktop/dist-admin/
+desktop/dist-test/
+
+desktop/lib/
+desktop/public/

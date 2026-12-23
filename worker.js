@@ -130,6 +130,9 @@ CREATE TABLE IF NOT EXISTS change_requests(
   label TEXT NOT NULL DEFAULT '', requested_by TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending',
   decided_at INTEGER
 );
+CREATE TABLE IF NOT EXISTS pending_restores(
+  request_id INTEGER PRIMARY KEY, payload TEXT NOT NULL, created_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS settlements(
   day TEXT NOT NULL, method TEXT NOT NULL DEFAULT 'card', amount INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '',
   PRIMARY KEY(day, method)
@@ -165,6 +168,9 @@ CREATE TABLE IF NOT EXISTS print_jobs(
   attempts INTEGER NOT NULL DEFAULT 0, payload TEXT NOT NULL DEFAULT '{}', error TEXT NOT NULL DEFAULT '',
   created_by TEXT NOT NULL DEFAULT '', branch_id INTEGER NOT NULL DEFAULT 1, completed_at INTEGER, updated_at INTEGER
 );
+CREATE TABLE IF NOT EXISTS cloud_summaries(
+  day TEXT PRIMARY KEY, updated_at INTEGER NOT NULL, payload TEXT NOT NULL
+);
 `;
 
 const DEFAULT_SETTINGS = {
@@ -198,7 +204,7 @@ const DEFAULT_SETTINGS = {
 const DEFAULT_TENANT = 'sns';
 // Stores can never delete or reset their own data. They file a request and the platform admin decides.
 const APPROVAL_REQUIRED = { status: 403, code: 'approval_required', message: 'Restoring or resetting account data needs approval. Submit a request to the administrator.' };
-const REQUEST_KINDS = ['reset_account'];
+const REQUEST_KINDS = ['reset_account', 'restore'];
 const FEATURE_DEFS = [
   { key: 'dashboard', label: 'Dashboard' },
   { key: 'pos', label: 'Point of sale' },
@@ -298,14 +304,37 @@ async function resolveTenantCached(env, slug) {
   return { tenant, cache_hit: false, rows, queries };
 }
 
+let defaultResetChecked = false;
+// Runs once per Worker isolate. The Platform object stores a marker, so the
+// wipe happens exactly once per deployment, not on every cold start.
+async function ensureDefaultReset(env) {
+  if (defaultResetChecked || !env?.PLATFORM) return;
+  defaultResetChecked = true;
+  try {
+    const stub = env.PLATFORM.get(env.PLATFORM.idFromName('platform'));
+    const result = await stub.resetDefaultAccount();
+    if (result && result.reset) clearTenantCache();
+  } catch (e) {
+    // Retry on the next request unless an older Platform class is still live.
+    if (!/does not implement/i.test(String(e?.message || e))) defaultResetChecked = false;
+    console.error('Default reset check failed', e?.message || e);
+  }
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const path = url.pathname;
     if (path === '/healthz') return new Response('ok', { headers: { 'content-type': 'text/plain' } });
+    await ensureDefaultReset(env);
 
     if (path === '/admin' || path === '/admin/') {
       const asset = new URL('/admin.html', url);
+      return env.ASSETS.fetch(new Request(asset.toString(), request));
+    }
+    // Public installer download page. Files come from GitHub Releases, not Cloudflare storage.
+    if (path === '/download' || path === '/download/') {
+      const asset = new URL('/download.html', url);
       return env.ASSETS.fetch(new Request(asset.toString(), request));
     }
     if (path.startsWith('/api/admin/')) {
@@ -342,9 +371,9 @@ export default {
       const started = Date.now();
       const { tenant, cache_hit: cacheHit, rows, queries } = await resolveTenantCached(env, tenantPage[1]);
       diagLog(env, url, { scope: 'worker.page', route: '/s/:slug', slug: tenantPage[1], tenant_cache: cacheHit ? 'hit' : 'miss', platform_rows: rows, platform_queries: queries, ms: Date.now() - started });
-      if (!tenant) return new Response('Store not found.', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' } });
+      if (!tenant) return friendlyPage("We couldn't find this store", 'Check the store link your provider gave you, or contact support.');
       if (!tenant.active || subscriptionExpired(tenant))
-        return new Response('This store subscription has ended. Contact the platform owner.', { status: 403, headers: { 'content-type': 'text/plain; charset=utf-8' } });
+        return friendlyPage("We couldn't verify your subscription", 'Check your internet connection or contact support. Your existing sales stay saved on this computer.');
       const asset = new URL('/index.html', url);
       return env.ASSETS.fetch(new Request(asset.toString(), request));
     }
@@ -374,6 +403,10 @@ async function runScheduledBackups(env) {
     const old = (await db.prepare('SELECT id FROM catalog_backups WHERE tenant_slug=? ORDER BY created_at DESC LIMIT 100 OFFSET 10').bind(t.tenant_slug).all()).results || [];
     for (const o of old) await db.prepare('DELETE FROM catalog_backups WHERE tenant_slug=? AND id=?').bind(t.tenant_slug, o.id).run();
   }
+}
+
+function friendlyPage(title, message) {
+  return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>SnS POS</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#F7F7F3;color:#0E2B2D;font:16px/1.6 system-ui,Segoe UI,Arial,sans-serif}.card{max-width:440px;margin:20px;padding:34px 30px;background:#fff;border:1px solid #e4e0d5;border-radius:18px;text-align:center;box-shadow:0 10px 30px rgba(14,43,45,.08)}img{width:120px;height:auto;margin-bottom:14px}h1{font-size:22px;margin:0 0 8px}p{margin:0 0 20px;color:#4b5b5c}button{font:inherit;font-weight:700;padding:12px 22px;border:0;border-radius:10px;background:#0E2B2D;color:#fff;cursor:pointer}</style></head><body><div class="card"><img src="/brand/social/sns-pos-stacked-800x470.png" alt="SnS POS"><h1>${title}</h1><p>${message}</p><button onclick="location.reload()">Try Again</button></div></body></html>`, { status: 404, headers: { 'content-type': 'text/html; charset=utf-8' } });
 }
 
 function apiFeature(method, path) {
@@ -467,6 +500,7 @@ async function tenantRequest(env, request, url, slug, apiPath) {
       headers.set('x-tenant-slug', slug);
       headers.set('x-tenant-plan', encodeURIComponent(tenant.plan || ''));
       headers.set('x-tenant-expires', tenant.subscription_ends_at ? String(tenant.subscription_ends_at) : '');
+      headers.set('x-tenant-category', encodeURIComponent(tenant.category || ''));
       const stub = env.POS.get(env.POS.idFromName(tenant.do_name));
       response = await stub.fetch(new Request(target.toString(), { method: request.method, headers, body: request.body }));
     }
@@ -1132,7 +1166,7 @@ export class Pos extends DurableObject {
 
   // Platform-owned administration calls. These are Durable Object RPC methods,
   // reachable only from inside this Worker, never from a public route.
-  async adminInit({ password, name, email }) {
+  async adminInit({ password, name, email, category }) {
     const ownerEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
     if (password === undefined || password === null || password === '') {
       // No password yet: remember the owner email and let them create their own
@@ -1149,6 +1183,10 @@ export class Pos extends DurableObject {
       const seller = { ...DEFAULT_SETTINGS.seller, ...this.getSetting('seller') };
       this.setSetting('seller', { ...seller, name: String(name).slice(0, 120) });
     }
+    if (category !== undefined) {
+      const meta = this.getSetting('tenant_meta') || {};
+      this.setSetting('tenant_meta', { ...meta, category: String(category || '').slice(0, 40) });
+    }
     this.sql.exec('DELETE FROM sessions');
     return { ok: true };
   }
@@ -1164,6 +1202,109 @@ export class Pos extends DurableObject {
   adminRequests() {
     return this.all("SELECT * FROM change_requests WHERE status='pending' ORDER BY id");
   }
+  restoreBackup(user, data) {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw { status: 400, code: 'invalid', message: 'That file is not a SnS backup. Choose the backup file you saved earlier.' };
+    const products = Array.isArray(data.products) ? data.products : [];
+    const list = (key) => (Array.isArray(data[key]) ? data[key] : []);
+    const stockLevels = list('stock_levels');
+    const stockMoves = list('stock_moves');
+    const customers = list('customers');
+    const suppliers = list('suppliers');
+    const purchases = list('purchases');
+    const purchaseItems = list('purchase_items');
+    const purchasePayments = list('purchase_payments');
+    const expenses = list('expenses');
+    const sales = Array.isArray(data.sales) ? data.sales : [];
+    const saleItems = Array.isArray(data.sale_items) ? data.sale_items : [];
+    const payments = list('payments');
+    const returns = list('returns');
+    const returnItems = list('return_items');
+    const settings = data.settings && typeof data.settings === 'object' ? data.settings : null;
+    if (!products.length && !sales.length && !settings)
+      throw { status: 400, code: 'empty', message: 'This backup file is empty. Choose a backup that contains your store data.' };
+    const counts = this.ctx.storage.transactionSync(() => {
+      let restored = { products: 0, sales: 0, sale_items: 0 };
+      if (products.length) {
+        this.sql.exec('DELETE FROM products');
+        restored.products = this.restoreRows('products', products);
+      }
+      if (stockLevels.length) {
+        this.sql.exec('DELETE FROM stock_levels');
+        restored.stock_levels = this.restoreRows('stock_levels', stockLevels);
+      } else if (products.length) {
+        // Older backups only carried products.stock: seed the branch stock so quantities survive.
+        const branch = this.one('SELECT id FROM branches ORDER BY id LIMIT 1');
+        const branchId = branch ? branch.id : 1;
+        let seeded = 0;
+        for (const p of products) {
+          if (p?.id == null || p.stock == null) continue;
+          this.sql.exec('INSERT INTO stock_levels(product_id,branch_id,qty) VALUES(?,?,?) ON CONFLICT(product_id,branch_id) DO UPDATE SET qty=excluded.qty',
+            p.id, branchId, Number(p.stock) || 0);
+          seeded++;
+        }
+        if (seeded) restored.stock_levels = seeded;
+      }
+      if (stockMoves.length) {
+        this.sql.exec('DELETE FROM stock_moves');
+        restored.stock_moves = this.restoreRows('stock_moves', stockMoves);
+      }
+      if (customers.length) {
+        this.sql.exec('DELETE FROM customers');
+        restored.customers = this.restoreRows('customers', customers);
+      }
+      if (suppliers.length) {
+        this.sql.exec('DELETE FROM suppliers');
+        restored.suppliers = this.restoreRows('suppliers', suppliers);
+      }
+      if (purchases.length || purchaseItems.length || purchasePayments.length) {
+        this.sql.exec('DELETE FROM purchase_items');
+        this.sql.exec('DELETE FROM purchase_payments');
+        this.sql.exec('DELETE FROM purchases');
+        restored.purchases = this.restoreRows('purchases', purchases);
+        restored.purchase_items = this.restoreRows('purchase_items', purchaseItems);
+        restored.purchase_payments = this.restoreRows('purchase_payments', purchasePayments);
+      }
+      if (expenses.length) {
+        this.sql.exec('DELETE FROM expenses');
+        restored.expenses = this.restoreRows('expenses', expenses);
+      }
+      if (sales.length || saleItems.length) {
+        this.sql.exec('DELETE FROM sale_items');
+        this.sql.exec('DELETE FROM sales');
+        restored.sales = this.restoreRows('sales', sales);
+        restored.sale_items = this.restoreRows('sale_items', saleItems);
+        const maxSeq = sales.reduce((max, s) => {
+          const digits = /(\d+)\s*$/.exec(String(s?.number || ''));
+          return digits ? Math.max(max, Number(digits[1])) : max;
+        }, 0);
+        if (maxSeq) this.setSetting('sequence', maxSeq);
+      }
+      if (payments.length) {
+        this.sql.exec('DELETE FROM payments');
+        restored.payments = this.restoreRows('payments', payments);
+      }
+      if (returns.length || returnItems.length) {
+        this.sql.exec('DELETE FROM return_items');
+        this.sql.exec('DELETE FROM returns');
+        restored.returns = this.restoreRows('returns', returns);
+        restored.return_items = this.restoreRows('return_items', returnItems);
+      }
+      if (settings) {
+        for (const key of ['seller', 'store', 'receipt']) {
+          if (settings[key] && typeof settings[key] === 'object')
+            this.setSetting(key, { ...(DEFAULT_SETTINGS[key] || {}), ...settings[key] });
+        }
+        if (typeof settings.prefix === 'string' && settings.prefix.trim())
+          this.setSetting('prefix', this.vStr(settings.prefix, 'prefix', { max: 12 }) || 'SNS');
+      }
+      return restored;
+    });
+    this.rebuildLowStockIndex();
+    this.cacheClear();
+    this._catalogAll = true;
+    this.audit(user, 'settings.restore', 'backup', null, counts);
+    return counts;
+  }
   async adminDecide(id, approve) {
     this._catalogIds = new Set();
     this._catalogRemoved = new Set();
@@ -1171,8 +1312,19 @@ export class Pos extends DurableObject {
     const req = this.one("SELECT * FROM change_requests WHERE id=? AND status='pending'", Number(id));
     if (!req) throw { status: 404, code: 'not_found', message: 'Request not found or already decided.' };
     if (!approve) {
+      if (req.kind === 'restore') this.sql.exec('DELETE FROM pending_restores WHERE request_id=?', req.id);
       this.sql.exec("UPDATE change_requests SET status='rejected', decided_at=? WHERE id=?", Date.now(), req.id);
       return { ok: true, status: 'rejected' };
+    }
+    if (req.kind === 'restore') {
+      const pending = this.one('SELECT payload FROM pending_restores WHERE request_id=?', req.id);
+      if (!pending) throw { status: 404, code: 'not_found', message: 'The restore file for this request is missing.' };
+      let data;
+      try { data = JSON.parse(pending.payload); } catch { throw { status: 400, code: 'invalid', message: 'The restore file could not be read.' }; }
+      const counts = this.restoreBackup({ name: req.requested_by || 'platform-admin' }, data);
+      this.sql.exec('DELETE FROM pending_restores WHERE request_id=?', req.id);
+      this.sql.exec("UPDATE change_requests SET status='approved', decided_at=? WHERE id=?", Date.now(), req.id);
+      return { ok: true, status: 'approved', restored: counts };
     }
     this.ctx.storage.transactionSync(() => {
       const target = req.target_id;
@@ -1207,6 +1359,117 @@ export class Pos extends DurableObject {
     });
     try { await this.flushCatalog(); } catch { /* catalogue stays as it was; a rebuild fixes it */ }
     return { ok: true, status: 'approved' };
+  }
+  async adminDeleteAccount(recreate = false) {
+    // deleteAll clears the Durable Object KV store. SQLite tables must be dropped
+    // separately, or products, sales, settings and backups stay on disk.
+    // recreate = true is used for the default store fresh start: the tables are
+    // dropped and immediately rebuilt empty, so the store boots like a new one.
+    let tables = [];
+    try {
+      tables = this.all("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'").map((r) => r.name);
+    } catch { tables = []; }
+    for (const name of tables) {
+      try { this.sql.exec(`DROP TABLE IF EXISTS "${String(name).replace(/"/g, '""')}"`); } catch { /* skip locked internal table */ }
+    }
+    let views = [];
+    try {
+      views = this.all("SELECT name FROM sqlite_master WHERE type='view' AND name NOT LIKE '_cf_%'").map((r) => r.name);
+    } catch { views = []; }
+    for (const name of views) {
+      try { this.sql.exec(`DROP VIEW IF EXISTS "${String(name).replace(/"/g, '""')}"`); } catch { /* skip locked internal view */ }
+    }
+    try {
+      if (this.ctx.storage && typeof this.ctx.storage.deleteAll === 'function') await this.ctx.storage.deleteAll();
+    } catch { /* tables are already dropped */ }
+    this._apiBuckets = null;
+    this.mem.clear();
+    this._catalogDirtyLoaded = false;
+    this._pendingCatalogIds = new Set();
+    this._pendingCatalogRemoved = new Set();
+    this._pendingCatalogAll = false;
+    this._pendingCatalogMembership = false;
+    if (recreate) this._freshSchema();
+    return { ok: true, dropped: tables.length, recreated: !!recreate };
+  }
+  // Rebuild an empty store database after a full wipe. Runs the same base
+  // objects as a brand-new Durable Object boot.
+  _freshSchema() {
+    this.sql.exec(SCHEMA);
+    for (const sql of [
+      `CREATE TABLE IF NOT EXISTS low_stock_index(
+         branch_id INTEGER NOT NULL, product_id INTEGER NOT NULL,
+         name_ar TEXT NOT NULL DEFAULT '', name_en TEXT NOT NULL DEFAULT '',
+         low_stock INTEGER NOT NULL DEFAULT 0, stock REAL NOT NULL DEFAULT 0,
+         PRIMARY KEY(branch_id, product_id)) WITHOUT ROWID`,
+      "CREATE INDEX IF NOT EXISTS idx_products_barcode ON products(barcode) WHERE barcode <> ''",
+      "CREATE INDEX IF NOT EXISTS idx_products_sku ON products(sku) WHERE sku <> ''",
+      'CREATE INDEX IF NOT EXISTS idx_sale_items_sale ON sale_items(sale_id)',
+      'CREATE INDEX IF NOT EXISTS idx_sales_branch_ts ON sales(branch_id, ts)',
+      'CREATE INDEX IF NOT EXISTS idx_sales_branch_status_ts ON sales(branch_id, status, kind, ts)',
+      'CREATE INDEX IF NOT EXISTS idx_sales_ts ON sales(ts)',
+      'CREATE INDEX IF NOT EXISTS idx_returns_branch_ts ON returns(branch_id, ts)',
+      'CREATE INDEX IF NOT EXISTS idx_return_items_return ON return_items(return_id)',
+      'CREATE INDEX IF NOT EXISTS idx_expenses_branch_ts ON expenses(branch_id, ts)',
+      'CREATE INDEX IF NOT EXISTS idx_stock_moves_product ON stock_moves(product_id, branch_id)',
+      'CREATE INDEX IF NOT EXISTS idx_purchases_ts ON purchases(ts)',
+      'CREATE INDEX IF NOT EXISTS idx_purchases_supplier ON purchases(supplier_id, ts)',
+      'CREATE INDEX IF NOT EXISTS idx_purchase_items_purchase ON purchase_items(purchase_id)',
+      'CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_log(ts)',
+      'CREATE INDEX IF NOT EXISTS idx_alerts_branch ON alerts(branch_id, id)',
+      'CREATE INDEX IF NOT EXISTS idx_cash_sessions_branch_status ON cash_sessions(branch_id, status, opened_at)',
+      'CREATE INDEX IF NOT EXISTS idx_cash_moves_session ON cash_moves(session_id)',
+      'CREATE INDEX IF NOT EXISTS idx_payments_sale ON payments(sale_id)',
+      'CREATE INDEX IF NOT EXISTS idx_print_jobs_status ON print_jobs(status, id)',
+      'CREATE INDEX IF NOT EXISTS idx_change_requests_status ON change_requests(status, id)',
+    ]) { try { this.sql.exec(sql); } catch { /* keep booting */ } }
+    try {
+      this.sql.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS products_fts USING fts5(
+        name_ar, name_en, barcode, sku, variant_label,
+        content='products', content_rowid='id', tokenize='unicode61 remove_diacritics 2')`);
+      this.createFtsTriggers();
+    } catch { /* search falls back to LIKE queries */ }
+    for (const [key, value] of Object.entries(DEFAULT_SETTINGS))
+      this.sql.exec('INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)', key, JSON.stringify(value));
+    const seller = { ...DEFAULT_SETTINGS.seller, ...this.getSetting('seller') };
+    this.sql.exec('INSERT INTO branches(name,phone,address,active,created_at) VALUES(?,?,?,1,?)',
+      seller.branch_name || seller.name || 'Main branch', seller.phone || '', seller.address || '', Date.now());
+    this.setSetting('fts_built', true);
+    this.setSetting('low_stock_built', true);
+    this.setSetting('schema_version', POS_SCHEMA_VERSION);
+  }
+  async adminClearProducts() {
+    const before = this.one('SELECT COUNT(*) AS n FROM products').n || 0;
+    const slug = this._tenantSlug || this.getSetting('tenant_slug') || DEFAULT_TENANT;
+    this.ctx.storage.transactionSync(() => {
+      for (const table of ['sale_items', 'purchase_items', 'held_carts', 'stock_moves', 'stock_levels', 'products']) {
+        try { this.sql.exec(`DELETE FROM ${table}`); } catch { /* table may not exist yet */ }
+      }
+      try { this.sql.exec('DELETE FROM low_stock_index'); } catch { /* optional table */ }
+      try { this.sql.exec("DELETE FROM products_fts"); } catch { /* optional table */ }
+      this.setSetting('starter_catalog_seed', null);
+    });
+    this._pendingCatalogIds = new Set();
+    this._pendingCatalogRemoved = new Set();
+    this._pendingCatalogAll = false;
+    this._pendingCatalogMembership = false;
+    try { this.sql.exec("DELETE FROM settings WHERE key='catalog_dirty'"); } catch { /* optional */ }
+    this.cacheClear();
+    const db = this.env?.CATALOG;
+    if (db && slug) {
+      // The cloud copy and its device list must go too, or devices would keep
+      // an old catalogue that no longer matches the store.
+      try {
+        await db.batch([
+          db.prepare('DELETE FROM catalog_products WHERE tenant_slug=?').bind(slug),
+          db.prepare('DELETE FROM catalog_backups WHERE tenant_slug=?').bind(slug),
+          db.prepare('DELETE FROM catalog_state WHERE tenant_slug=?').bind(slug),
+          db.prepare('DELETE FROM devices WHERE tenant_slug=?').bind(slug),
+        ]);
+      } catch { /* the mirror can be rebuilt */ }
+    }
+    this.audit({ name: 'platform-admin' }, 'products.clear', 'product', 0, { removed: before });
+    return { ok: true, removed: before };
   }
   async adminBackup() {
     return {
@@ -1301,6 +1564,25 @@ export class Pos extends DurableObject {
   }
   hasAccount() { return !!this.one('SELECT key FROM settings WHERE key=?', 'account'); }
 
+  // Per-store request budget kept in memory so limits add no database reads or writes.
+  // The desktop app sets LOCAL_POS and never runs this check.
+  isCloudDesktopStore() {
+    if (this.env.LOCAL_POS === '1') return false;
+    const meta = this.getSetting('tenant_meta') || {};
+    return DESKTOP_CATEGORIES.includes(String(meta.category || '').toLowerCase());
+  }
+  withinApiLimit(request) {
+    if (this.env.LOCAL_POS === '1' || this.env.API_LIMIT === '0') return true;
+    const write = !['GET', 'HEAD', 'OPTIONS'].includes(request.method);
+    const max = Number(write ? this.env.API_WRITE_PER_MIN : this.env.API_READ_PER_MIN) || (write ? 90 : 300);
+    const key = write ? 'w' : 'r';
+    const now = Date.now();
+    if (!this._apiBuckets) this._apiBuckets = new Map();
+    let b = this._apiBuckets.get(key);
+    if (!b || b.reset <= now) { b = { n: 0, reset: now + 60000 }; this._apiBuckets.set(key, b); }
+    b.n += 1;
+    return b.n <= max;
+  }
   async fetch(request) {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, '') || '/';
@@ -1314,6 +1596,9 @@ export class Pos extends DurableObject {
     this._metric = metric;
     this._catalogCtx = catalogCtx;
     try {
+      if (!this.withinApiLimit(request)) {
+        return json({ error: { code: 'busy', message: 'The server has a lot of requests now. Wait a minute and try again.' } }, 429, { 'retry-after': '60' });
+      }
       const headerSlug = request.headers.get('x-tenant-slug') || '';
       if (!this._tenantSlug) {
         try { this._tenantSlug = this.getSetting('tenant_slug') || ''; } catch { this._tenantSlug = ''; }
@@ -1564,6 +1849,13 @@ export class Pos extends DurableObject {
 
   async route(request, url, path) {
     const method = request.method;
+    // Large business types (grocery, supermarket, pharmacy, wholesale) keep
+    // products and backups on their Windows computer only. Never accept a
+    // product list or a backup upload for them on the cloud.
+    if (this.env.LOCAL_POS !== '1' && method !== 'GET' && this.isCloudDesktopStore()
+      && (path === '/api/products' || path.startsWith('/api/products/') || (path === '/api/backup' && method === 'POST'))) {
+      throw { status: 403, code: 'desktop_app_required', message: 'This business type uses the SnS POS Windows app. Products and backups stay on your computer.' };
+    }
     // Device registry: each computer or tablet gets its own token. Removing a
     // device revokes its token; the catalogue and transactions stay untouched.
     if (path === '/api/devices' || /^\/api\/devices\/[a-f0-9-]{8,64}$/.test(path)) {
@@ -1607,7 +1899,7 @@ export class Pos extends DurableObject {
       const db = this.env.CATALOG;
       if (!db) throw { status: 503, code: 'catalog_unavailable', message: 'Backups are not available.' };
       const slug = this._tenantSlug || 'sns';
-      await this.requireUser(request, 'settings.manage');
+      const backupUser = await this.requireUser(request, 'settings.manage');
       const idMatch = /^\/api\/backups\/([A-Za-z0-9-]{1,64})(?:\/restore)?$/.exec(path);
       const isRestore = path.endsWith('/restore');
       if (path === '/api/backups' && method === 'GET') {
@@ -1655,6 +1947,21 @@ export class Pos extends DurableObject {
         for (let i = 0; i < stmts.length; i += 50) await db.batch(stmts.slice(i, i + 50));
         await db.prepare('INSERT INTO catalog_state(tenant_slug,version,product_count,migrated_at) VALUES(?,?,?,?) ON CONFLICT(tenant_slug) DO UPDATE SET version=excluded.version, product_count=excluded.product_count, migrated_at=excluded.migrated_at')
           .bind(slug, nv, products.length, now).run();
+        // Restore the same product list inside the store database too, so
+        // checkout, stock and the restored catalogue always match.
+        const productRows = [];
+        const levels = [];
+        for (const p of products) {
+          const { stock_levels: sl, stock_total, branch, ...rest } = p;
+          productRows.push(rest);
+          for (const [bid, qty] of Object.entries(sl || {})) {
+            const n = Number(qty);
+            if (Number.isFinite(n)) levels.push({ product_id: p.id, branch_id: Number(bid) || 1, qty: Math.round(n * 1000) / 1000 });
+          }
+        }
+        this.restoreBackup(backupUser, { products: productRows, stock_levels: levels });
+        this._catalogAll = true;
+        try { await this.flushCatalog(); } catch { /* the mirror retries later */ }
         return json({ ok: true, version: nv, count: products.length });
       }
       if (idMatch && method === 'DELETE' && !isRestore) {
@@ -1765,14 +2072,19 @@ export class Pos extends DurableObject {
       };
       // A store that has never recorded a product or a sale is still being set up.
       const hasAccount = this.hasAccount();
-      const fresh = !!user && !this.getSetting('onboarding_done')
-        && !this.one('SELECT 1 AS n FROM products LIMIT 1')
+      const productCount = this.cacheGet('products:count', 300_000, () => Number(this.one('SELECT COUNT(*) AS n FROM products').n || 0));
+      const fresh = !!user && !this.getSetting('onboarding_done') && !productCount
         && !this.one('SELECT 1 AS n FROM sales LIMIT 1');
+      let businessCategory = '';
+      try { businessCategory = decodeURIComponent(request.headers.get('x-tenant-category') || ''); } catch { businessCategory = ''; }
+      if (!businessCategory) businessCategory = (this.getSetting('tenant_meta') || {}).category || '';
       return json({
         needsSetup: !hasAccount,
         invitedEmail: hasAccount ? '' : (this.getSetting('invited_email') || ''),
         needsOnboarding: fresh,
         authed: !!user,
+        businessCategory,
+        needsDesktop: needsDesktopApp(businessCategory, productCount),
         features: raw === null ? null : raw.split(',').filter(Boolean),
         subscription,
         user: user ? {
@@ -1787,8 +2099,9 @@ export class Pos extends DurableObject {
     if (path === '/api/products/import' && method === 'POST') {
       const importer = await this.requireUser(request, 'products.manage');
       const body = await this.readBody(request);
-      if (!Array.isArray(body.products) || !body.products.length || body.products.length > 2000)
-        throw { status: 400, code: 'invalid', message: 'Send between 1 and 2000 products per request.' };
+      const maxImport = this.env.LOCAL_POS === '1' ? 25000 : 2000;
+      if (!Array.isArray(body.products) || !body.products.length || body.products.length > maxImport)
+        throw { status: 400, code: 'invalid', message: `Send between 1 and ${maxImport} products per request.` };
       const branch = this.branchFor(importer, body.branch_id);
       this._bulk = true;
       let result;
@@ -2349,15 +2662,34 @@ export class Pos extends DurableObject {
       const kind = String(body.kind || '');
       if (!REQUEST_KINDS.includes(kind)) throw { status: 400, code: 'invalid', message: 'Unknown request.' };
       const perm = { delete_product: 'products.manage', delete_customer: 'customers.balance', delete_employee: 'employees.manage',
-        delete_expense: 'expenses.manage', reset_account: 'settings.manage' }[kind];
+        delete_expense: 'expenses.manage', reset_account: 'settings.manage', restore: 'settings.manage' }[kind];
       if (!user.permissions.includes(perm)) throw { status: 403, code: 'permission', message: 'You do not have permission for this action.' };
-      const targetId = kind === 'reset_account' ? null : Number(body.target_id);
-      if (kind !== 'reset_account' && !Number.isInteger(targetId)) throw { status: 400, code: 'invalid', message: 'Choose what to delete.' };
-      const label = this.vStr(body.label ?? '', 'label', { max: 200 });
+      const noTarget = kind === 'reset_account' || kind === 'restore';
+      const targetId = noTarget ? null : Number(body.target_id);
+      if (!noTarget && !Number.isInteger(targetId)) throw { status: 400, code: 'invalid', message: 'Choose what to delete.' };
+      let restorePayload = '';
+      let label = this.vStr(body.label ?? '', 'label', { max: 200 });
+      if (kind === 'restore') {
+        const data = body.backup && typeof body.backup === 'object' && !Array.isArray(body.backup) ? body.backup : null;
+        if (!data) throw { status: 400, code: 'invalid', message: 'That file is not a SnS backup. Choose the backup file you saved earlier.' };
+        const products = Array.isArray(data.products) ? data.products : [];
+        const sales = Array.isArray(data.sales) ? data.sales : [];
+        const settings = data.settings && typeof data.settings === 'object' ? data.settings : null;
+        if (!products.length && !sales.length && !settings)
+          throw { status: 400, code: 'empty', message: 'This backup file is empty. Choose a backup that contains your store data.' };
+        restorePayload = JSON.stringify(data);
+        if (restorePayload.length > 1_500_000)
+          throw { status: 413, code: 'busy', message: 'This backup is too large to send online. Use the Windows app to restore large backups.' };
+        if (!label) label = `Restore backup (${products.length} products, ${sales.length} sales)`.slice(0, 200);
+      }
       const dup = this.one("SELECT id FROM change_requests WHERE status='pending' AND kind=? AND COALESCE(target_id,0)=?", kind, targetId || 0);
       if (dup) return json({ ok: true, id: dup.id, duplicate: true });
       const id = this.run('INSERT INTO change_requests(ts,kind,target_id,label,requested_by) VALUES(?,?,?,?,?)',
         Date.now(), kind, targetId, label, user.name || 'owner');
+      if (kind === 'restore') {
+        this.sql.exec('INSERT INTO pending_restores(request_id,payload,created_at) VALUES(?,?,?) ON CONFLICT(request_id) DO UPDATE SET payload=excluded.payload,created_at=excluded.created_at',
+          id, restorePayload, Date.now());
+      }
       this.audit(user, 'request.submit', 'request', id, { kind, label });
       return json({ ok: true, id }, 201);
     }
@@ -2391,112 +2723,15 @@ export class Pos extends DurableObject {
     }
 
     if (path === '/api/backup' && method === 'POST') {
-      await this.requireUser(request, 'settings.manage');
-      throw APPROVAL_REQUIRED;
-    }
-    if (false) {
       const user = await this.requireUser(request, 'settings.manage');
+      // Recovering onto a replacement computer is allowed while the store is empty.
+      // Restoring over existing sales still needs provider approval so nothing is lost by mistake.
+      const hasProducts = this.one('SELECT COUNT(*) AS n FROM products').n > 0;
+      const hasSales = this.one('SELECT COUNT(*) AS n FROM sales').n > 0;
+      if (hasProducts || hasSales) throw APPROVAL_REQUIRED;
       const body = await this.readBody(request);
       const data = body?.backup && typeof body.backup === 'object' ? body.backup : body;
-      if (!data || typeof data !== 'object') throw { status: 400, code: 'invalid', message: 'This file is not a backup.' };
-      const products = Array.isArray(data.products) ? data.products : [];
-      const list = (key) => (Array.isArray(data[key]) ? data[key] : []);
-      const stockLevels = list('stock_levels');
-      const stockMoves = list('stock_moves');
-      const customers = list('customers');
-      const suppliers = list('suppliers');
-      const purchases = list('purchases');
-      const purchaseItems = list('purchase_items');
-      const purchasePayments = list('purchase_payments');
-      const expenses = list('expenses');
-      const sales = Array.isArray(data.sales) ? data.sales : [];
-      const saleItems = Array.isArray(data.sale_items) ? data.sale_items : [];
-      const payments = list('payments');
-      const returns = list('returns');
-      const returnItems = list('return_items');
-      const settings = data.settings && typeof data.settings === 'object' ? data.settings : null;
-      if (!products.length && !sales.length && !settings)
-        throw { status: 400, code: 'empty', message: 'This backup has no products, sales or settings.' };
-      const counts = this.ctx.storage.transactionSync(() => {
-        let restored = { products: 0, sales: 0, sale_items: 0 };
-        if (products.length) {
-          this.sql.exec('DELETE FROM products');
-          restored.products = this.restoreRows('products', products);
-        }
-        if (stockLevels.length) {
-          this.sql.exec('DELETE FROM stock_levels');
-          restored.stock_levels = this.restoreRows('stock_levels', stockLevels);
-        } else if (products.length) {
-          // Older backups only carried products.stock: seed the branch stock so quantities survive.
-          const branch = this.one('SELECT id FROM branches ORDER BY id LIMIT 1');
-          const branchId = branch ? branch.id : 1;
-          let seeded = 0;
-          for (const p of products) {
-            if (p?.id == null || p.stock == null) continue;
-            this.sql.exec('INSERT INTO stock_levels(product_id,branch_id,qty) VALUES(?,?,?) ON CONFLICT(product_id,branch_id) DO UPDATE SET qty=excluded.qty',
-              p.id, branchId, Number(p.stock) || 0);
-            seeded++;
-          }
-          if (seeded) restored.stock_levels = seeded;
-        }
-        if (stockMoves.length) {
-          this.sql.exec('DELETE FROM stock_moves');
-          restored.stock_moves = this.restoreRows('stock_moves', stockMoves);
-        }
-        if (customers.length) {
-          this.sql.exec('DELETE FROM customers');
-          restored.customers = this.restoreRows('customers', customers);
-        }
-        if (suppliers.length) {
-          this.sql.exec('DELETE FROM suppliers');
-          restored.suppliers = this.restoreRows('suppliers', suppliers);
-        }
-        if (purchases.length || purchaseItems.length || purchasePayments.length) {
-          this.sql.exec('DELETE FROM purchase_items');
-          this.sql.exec('DELETE FROM purchase_payments');
-          this.sql.exec('DELETE FROM purchases');
-          restored.purchases = this.restoreRows('purchases', purchases);
-          restored.purchase_items = this.restoreRows('purchase_items', purchaseItems);
-          restored.purchase_payments = this.restoreRows('purchase_payments', purchasePayments);
-        }
-        if (expenses.length) {
-          this.sql.exec('DELETE FROM expenses');
-          restored.expenses = this.restoreRows('expenses', expenses);
-        }
-        if (sales.length || saleItems.length) {
-          this.sql.exec('DELETE FROM sale_items');
-          this.sql.exec('DELETE FROM sales');
-          restored.sales = this.restoreRows('sales', sales);
-          restored.sale_items = this.restoreRows('sale_items', saleItems);
-          const maxSeq = sales.reduce((max, s) => {
-            const digits = /(\d+)\s*$/.exec(String(s?.number || ''));
-            return digits ? Math.max(max, Number(digits[1])) : max;
-          }, 0);
-          if (maxSeq) this.setSetting('sequence', maxSeq);
-        }
-        if (payments.length) {
-          this.sql.exec('DELETE FROM payments');
-          restored.payments = this.restoreRows('payments', payments);
-        }
-        if (returns.length || returnItems.length) {
-          this.sql.exec('DELETE FROM return_items');
-          this.sql.exec('DELETE FROM returns');
-          restored.returns = this.restoreRows('returns', returns);
-          restored.return_items = this.restoreRows('return_items', returnItems);
-        }
-        if (settings) {
-          for (const key of ['seller', 'store', 'receipt']) {
-            if (settings[key] && typeof settings[key] === 'object')
-              this.setSetting(key, { ...(DEFAULT_SETTINGS[key] || {}), ...settings[key] });
-          }
-          if (typeof settings.prefix === 'string' && settings.prefix.trim())
-            this.setSetting('prefix', this.vStr(settings.prefix, 'prefix', { max: 12 }) || 'SNS');
-        }
-        return restored;
-      });
-      this.rebuildLowStockIndex();
-      this.cacheClear();
-      this.audit(user, 'settings.restore', 'backup', null, counts, null);
+      const counts = this.restoreBackup(user, data);
       return json({ restored: counts });
     }
 
@@ -3331,6 +3566,31 @@ export class Pos extends DurableObject {
       return json({ job: { ...job, status: 'pending', error: '', attempts: job.attempts + 1, payload: this.parseJson(job.payload, {}) } });
     }
 
+    // Cloud summary sync. Only daily totals travel here, never product or sale rows.
+    if (path === '/api/sync/summary') {
+      const user = await this.requireUser(request, 'reports.view');
+      if (method === 'GET') {
+        const rows = this.all('SELECT day,updated_at,payload FROM cloud_summaries ORDER BY day DESC LIMIT 31');
+        return json({ summaries: rows.map((r) => { let data = {}; try { data = JSON.parse(r.payload); } catch { data = {}; } return { day: r.day, updatedAt: r.updated_at, ...data }; }) });
+      }
+      if (method === 'POST') {
+        const body = await this.readBody(request);
+        const day = String(body.day || '');
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw { status: 400, code: 'invalid', message: 'Choose a valid day.' };
+        const num = (v) => { const n = Number(v); if (!Number.isFinite(n) || n < 0 || n > 1e12) throw { status: 400, code: 'invalid', message: 'Summary value is out of range.' }; return Math.round(n); };
+        const payload = {
+          currency: String(body.currency || 'SAR').slice(0, 8),
+          sales_count: num(body.sales_count), gross: num(body.gross), discount: num(body.discount ?? 0),
+          net: num(body.net), vat: num(body.vat), total: num(body.total),
+          cash: num(body.cash ?? 0), card: num(body.card ?? 0), other: num(body.other ?? 0),
+          refunds: num(body.refunds ?? 0),
+        };
+        this.sql.exec('INSERT INTO cloud_summaries(day,updated_at,payload) VALUES(?,?,?) ON CONFLICT(day) DO UPDATE SET updated_at=excluded.updated_at,payload=excluded.payload',
+          day, Date.now(), JSON.stringify(payload));
+        this.audit(user, 'sync.summary', 'summary', 0, { day }, this.branchFor(user).id);
+        return json({ ok: true, day, summary: payload });
+      }
+    }
     // ---------- reports ----------
     if (path === '/api/pos/stats' && method === 'GET') {
       const user = await this.requireUser(request, 'pos.use');
@@ -4211,6 +4471,7 @@ CREATE TABLE IF NOT EXISTS tenants(
   do_name TEXT NOT NULL UNIQUE,
   active INTEGER NOT NULL DEFAULT 1,
   features TEXT,
+  category TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS admin_sessions(token_hash TEXT PRIMARY KEY, csrf TEXT NOT NULL, expires_at INTEGER NOT NULL);
@@ -4236,6 +4497,12 @@ function subscriptionExpired(tenant) {
   return !!(tenant && tenant.subscription_ends_at && tenant.subscription_ends_at < Date.now());
 }
 
+// Large formats use the Windows desktop app. Small formats can stay on the web.
+const DESKTOP_CATEGORIES = ['grocery', 'supermarket', 'pharmacy', 'wholesale'];
+function needsDesktopApp(category, productCount) {
+  return DESKTOP_CATEGORIES.includes(String(category || '').toLowerCase()) || Number(productCount) >= 8000;
+}
+
 function subscriptionNumber(id) {
   return `SUB-${String(id).padStart(6, '0')}`;
 }
@@ -4249,6 +4516,7 @@ function tenantSummary(tenant) {
   return {
     ...tenant,
     sub_number: tenant.sub_number || (tenant.id ? subscriptionNumber(tenant.id) : ''),
+    category: tenant.category || '',
     features,
     expired: subscriptionExpired(tenant),
     days_left: daysLeft,
@@ -4257,7 +4525,7 @@ function tenantSummary(tenant) {
 
 // Bump this when the Platform schema or one-time data fix changes. Migrations
 // must run once per database, not on every Durable Object cold start.
-const PLATFORM_SCHEMA_VERSION = 2;
+const PLATFORM_SCHEMA_VERSION = 3;
 
 export class Platform extends DurableObject {
   constructor(ctx, env) {
@@ -4289,6 +4557,7 @@ export class Platform extends DurableObject {
       if (!cols.includes('amount')) this.sql.exec('ALTER TABLE tenants ADD COLUMN amount INTEGER NOT NULL DEFAULT 0');
       this.sql.exec('CREATE INDEX IF NOT EXISTS idx_admin_sessions_expires ON admin_sessions(expires_at)');
       this.sql.exec('CREATE INDEX IF NOT EXISTS idx_tenants_active ON tenants(active)');
+      if (!cols.includes('category')) this.sql.exec("ALTER TABLE tenants ADD COLUMN category TEXT NOT NULL DEFAULT ''");
       this.sql.exec("UPDATE tenants SET sub_number = 'SUB-' || printf('%06d', id) WHERE sub_number IS NULL OR sub_number = ''");
       this.sql.exec(
         `INSERT OR IGNORE INTO tenants(slug,name,owner,do_name,active,created_at)
@@ -4402,7 +4671,7 @@ export class Platform extends DurableObject {
     this._metric = metric;
     let row = null;
     try {
-      row = this.one('SELECT slug,name,owner,email,plan,subscription_ends_at,do_name,active,features,sub_number FROM tenants WHERE slug=?', key) || null;
+      row = this.one('SELECT slug,name,owner,email,plan,subscription_ends_at,do_name,active,features,sub_number,category FROM tenants WHERE slug=?', key) || null;
     } finally { this._metric = prev; }
     if (this.tenantMem.size > 500) this.tenantMem.clear();
     this.tenantMem.set(key, { tenant: row, exp: now + (row ? 15_000 : 3_000) });
@@ -4410,6 +4679,33 @@ export class Platform extends DurableObject {
       console.log(JSON.stringify({ diag: 'rows', scope: 'platform.rpc', route: 'resolveTenant', slug: key, rows: metric.rows, queries: metric.queries, ms: Date.now() - now }));
     }
     return { tenant: row, rows: metric.rows, queries: metric.queries, cache_hit: false };
+  }
+  // One-time fresh start for the default store: keeps the store link, but
+  // deletes every product, sale, setting, backup, device and cloud summary.
+  async resetDefaultAccount() {
+    const marker = 'default_reset_v3';
+    if (this.getSetting(marker)) return { ok: true, skipped: true };
+    const slug = DEFAULT_TENANT;
+    const tenant = this.one('SELECT id,do_name FROM tenants WHERE slug=?', slug);
+    if (tenant) {
+      const stub = this.env.POS.get(this.env.POS.idFromName(tenant.do_name));
+      await stub.adminDeleteAccount(true);
+      this.sql.exec("UPDATE tenants SET name='SnS POS', owner='', email='', phone='', plan='Standard', amount=0, subscription_ends_at=NULL, active=1, features=NULL, category='' WHERE id=?", tenant.id);
+    }
+    const db = this.env?.CATALOG;
+    if (db) {
+      try {
+        await db.batch([
+          db.prepare('DELETE FROM catalog_products WHERE tenant_slug=?').bind(slug),
+          db.prepare('DELETE FROM catalog_backups WHERE tenant_slug=?').bind(slug),
+          db.prepare('DELETE FROM catalog_state WHERE tenant_slug=?').bind(slug),
+          db.prepare('DELETE FROM devices WHERE tenant_slug=?').bind(slug),
+        ]);
+      } catch (e) { console.error('Default reset catalogue cleanup failed', e?.message || e); }
+    }
+    this.invalidateTenants();
+    this.setSetting(marker, Date.now());
+    return { ok: true, reset: slug };
   }
   async fetch(request) {
     const url = new URL(request.url);
@@ -4544,7 +4840,7 @@ export class Platform extends DurableObject {
     }
 
     if (method === 'GET' && path === '/api/admin/tenants') {
-      const tenants = this.all('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,sub_number,created_at FROM tenants ORDER BY id')
+      const tenants = this.all('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,sub_number,created_at,category FROM tenants ORDER BY id')
         .map(tenantSummary);
       return json({ tenants, featureDefs: FEATURE_DEFS });
     }
@@ -4559,6 +4855,7 @@ export class Platform extends DurableObject {
       if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))
         throw { status: 400, code: 'invalid_email', message: 'Enter a valid owner email.' };
       const plan = this.vStr(body.plan ?? 'Standard', 'Plan', { max: 60, req: true });
+      const category = this.vStr(body.category ?? '', 'Business type', { max: 40 });
       const phone = this.vStr(body.phone ?? '', 'Phone', { max: 30 });
       const amount = body.amount === undefined || body.amount === '' ? 0
         : this.vInt(body.amount, 'Subscription amount', { max: 100_000_000 });
@@ -4569,12 +4866,12 @@ export class Platform extends DurableObject {
       if (password && password.length < 8) throw { status: 400, code: 'weak_password', message: 'Use at least 8 characters.' };
       const doName = `tenant-${crypto.randomUUID()}`;
       const stub = this.env.POS.get(this.env.POS.idFromName(doName));
-      await stub.adminInit(password ? { password, name, email } : { name, email });
-      const id = this.run('INSERT INTO tenants(slug,name,owner,email,phone,plan,amount,subscription_ends_at,do_name,active,features,sub_number,created_at) VALUES(?,?,?,?,?,?,?,?,?,1,?,?,?)',
-        slug, name, owner, email, phone, plan, amount, endsAt, doName, JSON.stringify(features), subscriptionNumber(0), Date.now());
+      await stub.adminInit({ ...(password ? { password } : {}), name, email, category });
+      const id = this.run('INSERT INTO tenants(slug,name,owner,email,phone,plan,amount,subscription_ends_at,do_name,active,features,sub_number,created_at,category) VALUES(?,?,?,?,?,?,?,?,?,1,?,?,?,?)',
+        slug, name, owner, email, phone, plan, amount, endsAt, doName, JSON.stringify(features), subscriptionNumber(0), Date.now(), category);
       this.sql.exec('UPDATE tenants SET sub_number=? WHERE id=?', subscriptionNumber(id), id);
       this.invalidateTenants();
-      const tenant = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,sub_number,created_at FROM tenants WHERE id=?', id);
+      const tenant = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,sub_number,created_at,category FROM tenants WHERE id=?', id);
       return json({ tenant: tenantSummary({ ...tenant, features }), password: password || null, invited: !password }, 201);
     }
 
@@ -4615,9 +4912,39 @@ export class Platform extends DurableObject {
         200, { 'content-disposition': `attachment; filename="all-stores-backup-${stamp}.json"` });
     }
 
+    const deleteTenantMatch = /^\/api\/admin\/tenants\/(\d+)$/.exec(path);
+    if (deleteTenantMatch && method === 'DELETE') {
+      const tenant = this.one('SELECT * FROM tenants WHERE id=?', Number(deleteTenantMatch[1]));
+      if (!tenant) throw { status: 404, code: 'not_found', message: 'Store not found.' };
+      const stub = this.env.POS.get(this.env.POS.idFromName(tenant.do_name));
+      await stub.adminDeleteAccount();
+      this.sql.exec('DELETE FROM tenants WHERE id=?', tenant.id);
+      // Remove the cloud catalogue copy, its backups and the device list too.
+      const db = this.env?.CATALOG;
+      if (db) {
+        try {
+          await db.batch([
+            db.prepare('DELETE FROM catalog_products WHERE tenant_slug=?').bind(tenant.slug),
+            db.prepare('DELETE FROM catalog_backups WHERE tenant_slug=?').bind(tenant.slug),
+            db.prepare('DELETE FROM catalog_state WHERE tenant_slug=?').bind(tenant.slug),
+            db.prepare('DELETE FROM devices WHERE tenant_slug=?').bind(tenant.slug),
+          ]);
+        } catch (e) { console.error('Admin delete catalogue cleanup failed', e?.message || e); }
+      }
+      this.invalidateTenants();
+      return json({ ok: true, deleted: tenant.slug });
+    }
+    const clearProductsMatch = /^\/api\/admin\/tenants\/(\d+)\/clear-products$/.exec(path);
+    if (clearProductsMatch && method === 'POST') {
+      const tenant = this.one('SELECT * FROM tenants WHERE id=?', Number(clearProductsMatch[1]));
+      if (!tenant) throw { status: 404, code: 'not_found', message: 'Store not found.' };
+      const stub = this.env.POS.get(this.env.POS.idFromName(tenant.do_name));
+      const result = await stub.adminClearProducts();
+      return json({ ok: true, ...result });
+    }
     const tenantAction = /^\/api\/admin\/tenants\/(\d+)\/(password|active|backup|features|subscription)$/.exec(path);
     if (tenantAction) {
-      const tenant = this.one('SELECT id,slug,owner,email,phone,plan,amount,subscription_ends_at,do_name,active,features,sub_number,created_at FROM tenants WHERE id=?', Number(tenantAction[1]));
+      const tenant = this.one('SELECT id,slug,owner,email,phone,plan,amount,subscription_ends_at,do_name,active,features,sub_number,created_at,category FROM tenants WHERE id=?', Number(tenantAction[1]));
       if (!tenant) throw { status: 404, code: 'not_found', message: 'Store not found.' };
       const stub = this.env.POS.get(this.env.POS.idFromName(tenant.do_name));
       if (tenantAction[2] === 'password' && method === 'POST') {
@@ -4639,7 +4966,7 @@ export class Platform extends DurableObject {
         this.sql.exec('UPDATE tenants SET plan=?, subscription_ends_at=?, phone=?, amount=? WHERE id=?',
           plan, endsAt, phone, amount, tenant.id);
         this.invalidateTenants();
-        const updated = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,created_at FROM tenants WHERE id=?', tenant.id);
+        const updated = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,sub_number,created_at,category FROM tenants WHERE id=?', tenant.id);
         return json({ tenant: tenantSummary(updated) });
       }
       if (tenantAction[2] === 'active' && method === 'POST') {
@@ -4647,7 +4974,7 @@ export class Platform extends DurableObject {
         const active = body.active ? 1 : 0;
         this.sql.exec('UPDATE tenants SET active=? WHERE id=?', active, tenant.id);
         this.invalidateTenants();
-        const updated = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,created_at FROM tenants WHERE id=?', tenant.id);
+        const updated = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,sub_number,created_at,category FROM tenants WHERE id=?', tenant.id);
         return json({ tenant: tenantSummary(updated) });
       }
       if (tenantAction[2] === 'features' && method === 'POST') {
@@ -4656,7 +4983,7 @@ export class Platform extends DurableObject {
         const features = cleanFeatureList(body.features);
         this.sql.exec('UPDATE tenants SET features=? WHERE id=?', JSON.stringify(features), tenant.id);
         this.invalidateTenants();
-        const updated = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,created_at FROM tenants WHERE id=?', tenant.id);
+        const updated = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,sub_number,created_at,category FROM tenants WHERE id=?', tenant.id);
         return json({ tenant: tenantSummary({ ...updated, features }) });
       }
       if (tenantAction[2] === 'backup' && method === 'GET') {

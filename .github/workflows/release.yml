@@ -1,0 +1,115 @@
+name: Build Windows installers and publish GitHub Release
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+    paths:
+      - 'desktop/**'
+      - 'tests/local-pos.test.js'
+      - 'worker.js'
+      - 'public/**'
+      - 'lib/**'
+      - '.github/workflows/release.yml'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version label (for example 1.0.0)
+        required: false
+        default: 1.0.0
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.event_name != 'push' || github.ref_type == 'tag' || github.ref_name != 'master'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run local POS and application tests
+        run: node --test tests/*.test.js
+
+      - name: Resolve version
+        id: ver
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          $raw = $env:INPUT_VERSION
+          if ($env:EVENT_NAME -ne 'workflow_dispatch') {
+            if ($env:REF_TYPE -eq 'tag') { $raw = $env:REF_NAME } else { $raw = "1.0.$($env:RUN_NUMBER)" }
+          }
+          if ([string]::IsNullOrWhiteSpace($raw)) { $raw = "1.0.$($env:RUN_NUMBER)" }
+          $text = $raw.Trim().TrimStart('v')
+          "version=$text" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=v$text" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Install desktop build tools
+        working-directory: desktop
+        run: npm install --no-audit --no-fund
+
+      - name: Build user desktop installer (.exe)
+        working-directory: desktop
+        shell: pwsh
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          & npm.cmd run build:user *>&1 | Tee-Object -FilePath build-user.log
+          if ($LASTEXITCODE -ne 0) {
+            $tail = (Get-Content build-user.log -Tail 35 -ErrorAction SilentlyContinue) -join "`n"
+            $escaped = $tail.Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Host "::error title=UserBuildFailed::$escaped"
+            exit 1
+          }
+
+      - name: Build admin desktop installer (.exe, fully offline)
+        working-directory: desktop
+        shell: pwsh
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          & npm.cmd run build:admin *>&1 | Tee-Object -FilePath build-admin.log
+          if ($LASTEXITCODE -ne 0) {
+            $tail = (Get-Content build-admin.log -Tail 35 -ErrorAction SilentlyContinue) -join "`n"
+            $escaped = $tail.Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Host "::error title=AdminBuildFailed::$escaped"
+            exit 1
+          }
+
+      - name: Build no-login test installer (.exe)
+        working-directory: desktop
+        shell: pwsh
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          & npm.cmd run build:test *>&1 | Tee-Object -FilePath build-test.log
+          if ($LASTEXITCODE -ne 0) {
+            $tail = (Get-Content build-test.log -Tail 35 -ErrorAction SilentlyContinue) -join "`n"
+            $escaped = $tail.Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Host "::error title=TestBuildFailed::$escaped"
+            exit 1
+          }
+
+      - name: Publish GitHub Release with .exe files only
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = '${{ steps.ver.outputs.tag }}'
+          $notes = "SnS PoS Windows desktop edition. The app contains its own local server and SQLite database, so all store operations work without internet access.`n`n- SnS-PoS-Setup-User.exe: offline supermarket POS with local SQLite database and automatic verified backups.`n- SnS-PoS-Setup-Admin.exe: offline local backup console to check store data and restore backups. No account and no internet needed.`n- SnS-PoS-Setup-Test.exe: same offline POS, but opens straight into the store without any sign-in screen. For testing only. It keeps its own separate data folder."
+          $existing = gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag desktop/dist-user/SnS-PoS-Setup-User.exe desktop/dist-admin/SnS-PoS-Setup-Admin.exe desktop/dist-test/SnS-PoS-Setup-Test.exe --clobber
+          } else {
+            gh release create $tag desktop/dist-user/SnS-PoS-Setup-User.exe desktop/dist-admin/SnS-PoS-Setup-Admin.exe desktop/dist-test/SnS-PoS-Setup-Test.exe --title "SnS PoS $tag" --notes $notes
+          }

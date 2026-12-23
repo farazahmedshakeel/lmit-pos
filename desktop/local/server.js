@@ -1,0 +1,596 @@
+// Local SnS PoS server for the Windows desktop edition.
+// All POS logic runs here, in this process, against a local SQLite database.
+// No Cloudflare Worker, Cloudflare Durable Object, or internet connection is used.
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import https from 'node:https';
+import { fileURLToPath } from 'node:url';
+import { openSqlite } from './sqlite.js';
+import * as worker from './worker-local.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const BACKUP_KEEP = 30;
+const AUTO_BACKUP_HOURS = 24;
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.txt': 'text/plain; charset=utf-8',
+};
+
+const stamp = (d = new Date()) => {
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+};
+
+function serveStatic(publicDir, pathname) {
+  let rel = decodeURIComponent(pathname.split('?')[0]);
+  if (rel === '/' || /^\/s\/[a-z0-9-]+\/?$/.test(rel)) rel = '/index.html';
+  else if (rel === '/admin' || rel === '/admin/') rel = '/admin.html';
+  else if (rel === '/download' || rel === '/download/') rel = '/download.html';
+  const target = path.resolve(publicDir, '.' + rel);
+  if (!target.startsWith(path.resolve(publicDir) + path.sep)) {
+    return new Response('Not found', { status: 404 });
+  }
+  if (!fs.existsSync(target) || fs.statSync(target).isDirectory()) {
+    return new Response('Not found', { status: 404, headers: { 'content-type': 'text/plain' } });
+  }
+  const data = fs.readFileSync(target);
+  return new Response(data, {
+    status: 200,
+    headers: {
+      'content-type': MIME[path.extname(target).toLowerCase()] || 'application/octet-stream',
+      'cache-control': pathname.startsWith('/api/') ? 'no-store' : 'no-cache',
+    },
+  });
+}
+
+export async function startLocalServer({ dataDir, publicDir, adminOnly = false, noLogin = false, onlineLock = false, port = 0 }) {
+  const dirs = {
+    root: dataDir,
+    database: path.join(dataDir, 'database'),
+    backups: path.join(dataDir, 'backups'),
+    logs: path.join(dataDir, 'logs'),
+    config: path.join(dataDir, 'config'),
+    licence: path.join(dataDir, 'licence'),
+  };
+  for (const dir of Object.values(dirs)) fs.mkdirSync(dir, { recursive: true });
+  const dbFile = path.join(dirs.database, 'pos.sqlite');
+
+  let store = null;
+
+  async function buildStore() {
+    const sqlite = await openSqlite(dbFile);
+    const ctx = {
+      storage: {
+        sql: sqlite,
+        transactionSync: (fn) => sqlite.transactionSync(fn),
+      },
+      blockConcurrencyWhile(fn) { return fn(); },
+    };
+    const localEnv = {};
+    const pos = new worker.Pos(ctx, localEnv);
+    const posStub = { fetch: (request) => pos.fetch(request) };
+    const tenant = {
+      slug: 'sns',
+      name: 'SnS POS',
+      do_name: 'pos-primary',
+      active: 1,
+      features: null,
+      sub_number: '',
+      plan: '',
+      subscription_ends_at: null,
+    };
+    const platform = {
+      async resolveTenant(slug) { return slug === 'sns' ? tenant : null; },
+      async resetDefaultAccount() { return { ok: true, skipped: true }; },
+      async fetch() { return new Response(JSON.stringify({ error: { code: 'not_found', message: 'Not found.' } }), { status: 404, headers: { 'content-type': 'application/json' } }); },
+    };
+    const env = {
+      LOCAL_POS: '1',
+      POS: { idFromName: () => 'pos-primary', get: () => posStub },
+      PLATFORM: { idFromName: () => 'platform', get: () => platform },
+      ASSETS: {
+        fetch: (request) => {
+          const url = new URL(request.url);
+          return Promise.resolve(serveStatic(publicDir, url.pathname));
+        },
+      },
+    };
+    return { sqlite, pos, env };
+  }
+
+  async function openWithRepair() {
+    let firstError = null;
+    try {
+      const first = await buildStore();
+      if (first.sqlite.integrityCheck()) return first;
+      try { first.sqlite.close(); } catch { /* ignore */ }
+    } catch (error) { firstError = error; }
+    // Automatic repair: try the newest local backups before giving up.
+    for (const b of listBackups()) {
+      try {
+        try { if (fs.existsSync(dbFile)) fs.copyFileSync(dbFile, dbFile + '.broken'); } catch { /* ignore */ }
+        fs.copyFileSync(path.join(dirs.backups, b.name), dbFile);
+        for (const suffix of ['-wal', '-shm']) { try { fs.rmSync(dbFile + suffix, { force: true }); } catch { /* ignore */ } }
+        const repaired = await buildStore();
+        if (repaired.sqlite.integrityCheck()) {
+          console.log('SnS PoS recovered the database from backup', b.name);
+          return repaired;
+        }
+        try { repaired.sqlite.close(); } catch { /* ignore */ }
+      } catch { /* try the next backup */ }
+    }
+    throw firstError || new Error('The local database could not be opened.');
+  }
+  store = await openWithRepair();
+
+  // Test edition only: keep one local owner session so the POS opens without
+  // a sign-in screen. The store data and business rules stay exactly the same.
+  const autoLogin = noLogin ? {
+    token: crypto.randomBytes(32).toString('hex'),
+    csrf: crypto.randomBytes(24).toString('hex'),
+  } : null;
+  if (autoLogin) autoLogin.tokenHash = crypto.createHash('sha256').update(autoLogin.token).digest('hex');
+
+  async function ensureAutoLogin() {
+    if (!autoLogin) return;
+    if (!store.pos.hasAccount()) {
+      const randomPass = crypto.randomBytes(32).toString('hex');
+      store.pos.setSetting('account', { pass: await store.pos.hashPassword(randomPass), email: '' });
+    }
+    store.sqlite.exec(
+      "INSERT INTO sessions(token_hash, csrf, expires_at, employee_id, role) VALUES(?,?,?,NULL,'owner') " +
+      'ON CONFLICT(token_hash) DO UPDATE SET csrf=excluded.csrf, expires_at=excluded.expires_at',
+      autoLogin.tokenHash, autoLogin.csrf, Date.now() + 3650 * 24 * 3600_000,
+    );
+  }
+  if (autoLogin) await ensureAutoLogin();
+
+  async function reopenStore() {
+    try { store.sqlite.close(); } catch { /* ignore */ }
+    for (const suffix of ['-wal', '-shm']) {
+      try { fs.rmSync(dbFile + suffix, { force: true }); } catch { /* ignore */ }
+    }
+    store = await buildStore();
+  }
+
+  function listBackups() {
+    return fs.readdirSync(dirs.backups)
+      .filter((f) => f.endsWith('.sqlite'))
+      .map((f) => {
+        const st = fs.statSync(path.join(dirs.backups, f));
+        return { name: f, size: st.size, createdAt: st.mtimeMs };
+      })
+      .sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  function pruneBackups() {
+    const list = listBackups();
+    for (const old of list.slice(BACKUP_KEEP)) {
+      try { fs.rmSync(path.join(dirs.backups, old.name), { force: true }); } catch { /* ignore */ }
+    }
+  }
+
+  function createBackup(reason = 'manual') {
+    const name = `pos-${stamp()}-${String(reason).replace(/[^a-z0-9-]/gi, '') || 'manual'}.sqlite`;
+    const file = path.join(dirs.backups, name);
+    store.sqlite.backupTo(file);
+    pruneBackups();
+    return { name, size: fs.statSync(file).size, createdAt: Date.now() };
+  }
+
+  // First backup on launch when none exists in the last 12 hours.
+  const recent = listBackups()[0];
+  if (!recent || Date.now() - recent.createdAt > AUTO_BACKUP_HOURS * 3600_000) {
+    try { createBackup('auto'); } catch { /* does not block startup */ }
+  }
+  const backupTimer = setInterval(() => {
+    try {
+      if (store.sqlite.integrityCheck()) createBackup('daily');
+    } catch { /* keep running */ }
+  }, AUTO_BACKUP_HOURS * 3600_000);
+  if (typeof backupTimer.unref === 'function') backupTimer.unref();
+
+  function jsonResponse(data, status = 200) {
+    return new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8' } });
+  }
+
+  function dbSummary() {
+    try {
+      const products = store.sqlite.exec('SELECT COUNT(*) AS n FROM products').toArray()[0]?.n || 0;
+      const sales = store.sqlite.exec('SELECT COUNT(*) AS n FROM sales').toArray()[0]?.n || 0;
+      const sellerRow = store.sqlite.exec("SELECT value FROM settings WHERE key='seller'").toArray()[0];
+      let seller = {};
+      try { seller = sellerRow ? JSON.parse(sellerRow.value) : {}; } catch { seller = {}; }
+      return { storeName: seller.name || '', products, sales };
+    } catch {
+      return { storeName: '', products: 0, sales: 0 };
+    }
+  }
+
+  async function handleLocalAdmin(req, res, url) {
+    if (url.pathname === '/' || url.pathname === '/index.html') {
+      const file = path.join(__dirname, 'admin', 'local-admin.html');
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(fs.readFileSync(file));
+      return true;
+    }
+    if (url.pathname === '/local-admin/api/status' && req.method === 'GET') {
+      const summary = dbSummary();
+      const backups = listBackups();
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({
+        ...summary,
+        edition: 'admin',
+        dataDir: dirs.root,
+        databaseFile: dbFile,
+        databaseDriver: store.sqlite.driver,
+        databaseHealthy: store.sqlite.integrityCheck(),
+        backups,
+        lastBackup: backups[0] ? new Date(backups[0].createdAt).toISOString() : '',
+        version: '1.0.0',
+      }));
+      return true;
+    }
+    if (url.pathname === '/local-admin/api/backup' && req.method === 'POST') {
+      try {
+        const backup = createBackup('manual');
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: true, backup, backups: listBackups() }));
+      } catch (error) {
+        res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, message: 'We could not create the backup. Check free disk space and try again.' }));
+      }
+      return true;
+    }
+    if (url.pathname === '/local-admin/api/restore' && req.method === 'POST') {
+      const body = await readBody(req).then((b) => { try { return JSON.parse(b || '{}'); } catch { return {}; } });
+      const name = String(body.file || '');
+      const source = path.join(dirs.backups, path.basename(name));
+      if (!name || path.basename(name) !== name || !fs.existsSync(source)) {
+        res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, message: 'Choose a backup file from the list.' }));
+        return true;
+      }
+      const header = fs.readFileSync(source).subarray(0, 16).toString('binary');
+      if (header !== 'SQLite format 3\0') {
+        res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, message: 'That file is not a valid SnS backup.' }));
+        return true;
+      }
+      let safety = null;
+      try {
+        safety = createBackup('before-restore');
+        store.sqlite.close();
+        fs.copyFileSync(source, dbFile);
+        await reopenStore();
+        if (!store.sqlite.integrityCheck()) throw new Error('integrity');
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: true, backups: listBackups() }));
+      } catch {
+        // Put the prior data back so a failed restore never leaves the store broken.
+        if (safety) {
+          try {
+            try { store.sqlite.close(); } catch { /* already closed */ }
+            fs.copyFileSync(path.join(dirs.backups, safety.name), dbFile);
+            await reopenStore();
+          } catch { /* keep the original error */ }
+        }
+        res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, message: 'We could not restore that backup. Your current data was kept safe.' }));
+      }
+      return true;
+    }
+    return false;
+  }
+
+  function readBody(req) {
+    return new Promise((resolve, reject) => {
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+      req.on('error', reject);
+    });
+  }
+
+  // ---------- 3-day online lock ----------
+  // The desktop app records each successful internet check. If the machine stays
+  // offline for 72 hours, the POS asks for the owner sign-in while online.
+  const LOCK_MS = 3 * 24 * 3600_000;
+  const onlineFile = path.join(dirs.licence, 'online.json');
+  let lastOnlineAt = Date.now();
+  try {
+    const saved = JSON.parse(fs.readFileSync(onlineFile, 'utf8'));
+    if (Number(saved?.lastOnlineAt) > 0) lastOnlineAt = Number(saved.lastOnlineAt);
+  } catch { /* first run */ }
+  let lastOnlineCheck = 0;
+  let onlineNow = true;
+  function saveOnline() {
+    try { fs.writeFileSync(onlineFile, JSON.stringify({ lastOnlineAt })); } catch { /* keep in memory */ }
+  }
+  saveOnline();
+  function pingOne(url, timeoutMs = 4000) {
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (ok) => { if (!done) { done = true; resolve(ok); } };
+      try {
+        const lib = url.startsWith('https:') ? https : http;
+        const req = lib.get(url, { timeout: timeoutMs }, (res) => {
+          res.resume();
+          finish(res.statusCode >= 200 && res.statusCode < 400);
+        });
+        req.on('timeout', () => { req.destroy(); finish(false); });
+        req.on('error', () => finish(false));
+      } catch { finish(false); }
+    });
+  }
+  async function pingInternet() {
+    const urls = process.env.SNS_ONLINE_CHECK_URL
+      ? [process.env.SNS_ONLINE_CHECK_URL]
+      : ['https://www.google.com/generate_204', 'https://cloudflare.com/cdn-cgi/trace', 'http://www.msftconnecttest.com/connecttest.txt'];
+    for (const url of urls) {
+      if (await pingOne(url)) return true;
+    }
+    return false;
+  }
+  async function checkInternet(force = false) {
+    if (!force && Date.now() - lastOnlineCheck < 5 * 60_000) return { online: onlineNow, checked: false };
+    lastOnlineCheck = Date.now();
+    onlineNow = await pingInternet();
+    if (onlineNow) { lastOnlineAt = Date.now(); saveOnline(); }
+    return { online: onlineNow, checked: true };
+  }
+  function licenceLocked() { return !!onlineLock && Date.now() - lastOnlineAt > LOCK_MS; }
+  function licenceInfo() {
+    return {
+      locked: licenceLocked(),
+      online: onlineNow,
+      lastOnlineAt,
+      hoursLeft: Math.max(0, Math.ceil((lastOnlineAt + LOCK_MS - Date.now()) / 3600_000)),
+    };
+  }
+  if (onlineLock) checkInternet(true).catch(() => {});
+
+  async function handleLicence(req, res, url) {
+    if (url.pathname === '/local-licence/status' && req.method === 'GET') {
+      await checkInternet(false).catch(() => {});
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(JSON.stringify(licenceInfo()));
+      return true;
+    }
+    if (url.pathname === '/local-licence/unlock' && req.method === 'POST') {
+      const body = await readBody(req).then((b) => { try { return JSON.parse(b || '{}'); } catch { return {}; } });
+      if (!onlineLock) {
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: true }));
+        return true;
+      }
+      const online = (await checkInternet(true)).online;
+      if (!online) {
+        res.writeHead(503, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: { code: 'offline', message: 'No internet connection. Connect to the internet and try again.' } }));
+        return true;
+      }
+      const account = store.pos.getSetting('account');
+      const identifier = String(body.identifier || '').trim().toLowerCase();
+      const password = String(body.password || '');
+      const emailOk = !account?.email || !identifier || identifier === String(account.email).toLowerCase();
+      const ok = !!account?.pass && emailOk && password && await store.pos.verifyPassword(password, account.pass);
+      if (!ok) {
+        res.writeHead(401, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: { code: 'bad_credentials', message: 'Email or password is not correct.' } }));
+        return true;
+      }
+      lastOnlineAt = Date.now();
+      saveOnline();
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: true, ...licenceInfo() }));
+      return true;
+    }
+    return false;
+  }
+
+  // ---------- cloud summary ----------
+  // Only daily totals move between this computer and the online store. No product
+  // or sale rows are uploaded, and the online side stores one small row per day.
+  const cloudFile = path.join(dirs.config, 'cloud.json');
+  function readCloud() { try { return JSON.parse(fs.readFileSync(cloudFile, 'utf8')); } catch { return {}; } }
+  function writeCloud(data) { try { fs.writeFileSync(cloudFile, JSON.stringify(data)); } catch { /* keep */ } }
+  function cloudEndpoints(input) {
+    const u = new URL(String(input || '').trim());
+    if (!/^https?:$/.test(u.protocol)) throw new Error('bad');
+    const cleanPath = u.pathname.replace(/\/+$/, '');
+    const storeMatch = /^\/s\/([a-z0-9][a-z0-9-]{1,40})$/i.exec(cleanPath);
+    if (storeMatch) return { storeUrl: `${u.origin}/s/${storeMatch[1]}`, apiBase: `${u.origin}/api/s/${storeMatch[1]}` };
+    const apiStoreMatch = /^\/api\/s\/([a-z0-9][a-z0-9-]{1,40})$/i.exec(cleanPath);
+    if (apiStoreMatch) return { storeUrl: `${u.origin}/s/${apiStoreMatch[1]}`, apiBase: `${u.origin}/api/s/${apiStoreMatch[1]}` };
+    if (/\/api$/i.test(cleanPath)) return { storeUrl: `${u.origin}${cleanPath.replace(/\/api$/i, '')}`, apiBase: `${u.origin}${cleanPath}` };
+    const root = `${u.origin}${cleanPath === '/' ? '' : cleanPath}`;
+    return { storeUrl: root, apiBase: `${root}/api` };
+  }
+  async function handleCloud(req, res, url) {
+    const send = (status, data) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(data)); };
+    if (url.pathname === '/local-cloud/status' && req.method === 'GET') {
+      const c = readCloud();
+      send(200, { connected: !!c.base, url: c.storeUrl || c.base || '', email: c.email || '', lastSyncAt: c.lastSyncAt || 0, lastDay: c.lastDay || '' });
+      return true;
+    }
+    if (url.pathname === '/local-cloud/connect' && req.method === 'POST') {
+      const body = await readBody(req).then((b) => { try { return JSON.parse(b || '{}'); } catch { return {}; } });
+      let base = '';
+      let storeUrl = '';
+      try {
+        const links = cloudEndpoints(body.url);
+        base = links.apiBase;
+        storeUrl = links.storeUrl;
+      } catch { send(400, { error: { code: 'invalid', message: 'Enter the store link.' } }); return true; }
+      if (typeof fetch !== 'function') { send(503, { error: { code: 'offline', message: 'This computer cannot reach the internet.' } }); return true; }
+      try {
+        const login = await fetch(`${base}/login`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ identifier: String(body.email || '').trim(), secret: String(body.secret || '') }),
+        });
+        const data = await login.json().catch(() => ({}));
+        if (!login.ok) { send(login.status === 401 ? 401 : 400, { error: { code: data.error?.code || 'invalid', message: data.error?.message || 'Could not sign in to the online store.' } }); return true; }
+        const rawCookie = typeof login.headers.getSetCookie === 'function' ? login.headers.getSetCookie()[0] : login.headers.get('set-cookie');
+        const cookie = String(rawCookie || '').split(';')[0];
+        if (!cookie) { send(400, { error: { code: 'invalid', message: 'The online store did not return a session.' } }); return true; }
+        const c = { ...readCloud(), base, storeUrl, email: String(body.email || '').trim(), cookie, csrf: data.csrf || '' };
+        writeCloud(c);
+        send(200, { ok: true, connected: true, url: storeUrl, email: c.email, lastSyncAt: c.lastSyncAt || 0, lastDay: c.lastDay || '' });
+      } catch (error) {
+        send(503, { error: { code: 'offline', message: 'Could not reach the online store. Check the internet connection and the store link.' } });
+      }
+      return true;
+    }
+    if (url.pathname === '/local-cloud/sync' && req.method === 'POST') {
+      const c = readCloud();
+      if (!c.base || !c.cookie) { send(400, { error: { code: 'invalid', message: 'Connect the online store first.' } }); return true; }
+      if (typeof fetch !== 'function') { send(503, { error: { code: 'offline', message: 'This computer cannot reach the internet.' } }); return true; }
+      try {
+        const now = new Date();
+        const p2 = (n) => String(n).padStart(2, '0');
+        const day = `${now.getFullYear()}-${p2(now.getMonth() + 1)}-${p2(now.getDate())}`;
+        const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+        const end = start + 24 * 3600_000;
+        const row = store.sqlite.exec(`SELECT COUNT(*) AS n, COALESCE(SUM(gross),0) AS gross, COALESCE(SUM(discount),0) AS discount,
+          COALESCE(SUM(net),0) AS net, COALESCE(SUM(vat),0) AS vat, COALESCE(SUM(total),0) AS total,
+          COALESCE(SUM(CASE WHEN payment='cash' THEN total ELSE 0 END),0) AS cash,
+          COALESCE(SUM(CASE WHEN payment IN ('card','mada') THEN total ELSE 0 END),0) AS card,
+          COALESCE(SUM(CASE WHEN payment NOT IN ('cash','card','mada') THEN total ELSE 0 END),0) AS other
+          FROM sales WHERE status='completed' AND ts>=? AND ts<?`, start, end).toArray()[0] || {};
+        const summary = {
+          day, currency: 'SAR',
+          sales_count: Number(row.n) || 0, gross: Number(row.gross) || 0, discount: Number(row.discount) || 0,
+          net: Number(row.net) || 0, vat: Number(row.vat) || 0, total: Number(row.total) || 0,
+          cash: Number(row.cash) || 0, card: Number(row.card) || 0, other: Number(row.other) || 0, refunds: 0,
+        };
+        const links = cloudEndpoints(c.base);
+        const resp = await fetch(`${links.apiBase}/sync/summary`, {
+          method: 'POST', headers: { 'content-type': 'application/json', cookie: c.cookie, 'x-csrf-token': c.csrf || '' },
+          body: JSON.stringify(summary),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) { send(resp.status, { error: { code: data.error?.code || 'invalid', message: data.error?.message || 'Could not send the summary.' } }); return true; }
+        c.lastSyncAt = Date.now(); c.lastDay = day; writeCloud(c);
+        send(200, { ok: true, summary, lastSyncAt: c.lastSyncAt, lastDay: day });
+      } catch (error) {
+        send(503, { error: { code: 'offline', message: 'Could not reach the online store. Your sales are safe on this computer.' } });
+      }
+      return true;
+    }
+    return false;
+  }
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url || '/', 'http://127.0.0.1');
+      if (adminOnly) {
+        const hand = await handleLocalAdmin(req, res, url);
+        if (!hand && url.pathname.startsWith('/local-admin/api/')) {
+          res.writeHead(404, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ ok: false }));
+          return;
+        }
+        if (hand) return;
+        res.writeHead(404, { 'content-type': 'text/plain' });
+        res.end('Not found');
+        return;
+      }
+      if (url.pathname.startsWith('/local-cloud/')) {
+        if (await handleCloud(req, res, url)) return;
+      }
+      if (url.pathname.startsWith('/local-licence/')) {
+        if (await handleLicence(req, res, url)) return;
+      }
+      if (onlineLock && licenceLocked() && url.pathname.startsWith('/api/')) {
+        res.writeHead(423, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: { code: 'licence_locked', message: 'Connect to the internet and sign in to continue.' } }));
+        return;
+      }
+      if (url.pathname === '/admin' || url.pathname === '/admin/' || url.pathname === '/admin.html' || url.pathname === '/download' || url.pathname === '/download/' || url.pathname === '/download.html') {
+        res.writeHead(302, { location: '/' });
+        res.end();
+        return;
+      }
+      if (autoLogin) await ensureAutoLogin();
+      const origin = `http://127.0.0.1:${server.address().port}`;
+      const headers = new Headers();
+      for (const [key, value] of Object.entries(req.headers)) {
+        if (value === undefined) continue;
+        if (Array.isArray(value)) value.forEach((v) => headers.append(key, v));
+        else headers.set(key, value);
+      }
+      if (autoLogin) {
+        headers.set('cookie', `pos_sid=${autoLogin.token}`);
+        headers.set('x-csrf-token', autoLogin.csrf);
+      }
+      let body;
+      if (!['GET', 'HEAD'].includes(req.method || 'GET')) {
+        body = await readBody(req);
+      }
+      const init = { method: req.method, headers };
+      if (body !== undefined) { init.body = body; init.duplex = 'half'; }
+      const request = new Request(origin + (req.url || '/'), init);
+      const response = await worker.default.fetch(request, store.env);
+      const outHeaders = {};
+      for (const [key, value] of response.headers.entries()) {
+        if (key.toLowerCase() === 'set-cookie') continue;
+        outHeaders[key] = value;
+      }
+      const cookies = typeof response.headers.getSetCookie === 'function' ? response.headers.getSetCookie() : [];
+      if (cookies.length) outHeaders['set-cookie'] = cookies;
+      res.writeHead(response.status, outHeaders);
+      const buffer = Buffer.from(await response.arrayBuffer());
+      res.end(buffer);
+    } catch (error) {
+      try { console.error('Local POS request failed:', error?.message || error); } catch { /* ignore */ }
+      if (!res.headersSent) {
+        res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: { code: 'server_error', message: 'Something went wrong. Please try again.' } }));
+      } else {
+        res.end();
+      }
+    }
+  });
+
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', resolve);
+  });
+  const actualPort = server.address().port;
+  console.log(`SnS PoS local server: http://127.0.0.1:${actualPort} (SQLite driver: ${store.sqlite.driver})`);
+
+  return {
+    port: actualPort,
+    dataDir: dirs.root,
+    databaseFile: dbFile,
+    createBackup,
+    close: () => new Promise((resolve) => {
+      clearInterval(backupTimer);
+      // Keep one fresh backup when the machine is shut down during the day.
+      try {
+        const last = listBackups()[0];
+        if (!last || Date.now() - last.createdAt > 3600_000) createBackup('shutdown');
+      } catch { /* never block shutdown */ }
+      try { store.sqlite.close(); } catch { /* ignore */ }
+      server.close(() => resolve());
+      setTimeout(resolve, 800);
+    }),
+  };
+}

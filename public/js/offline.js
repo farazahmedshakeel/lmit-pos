@@ -1,6 +1,7 @@
 // Offline sales queue. A sale made without internet is kept on this device and sent
 // to the store when the connection returns. Each sale has a reference so it can never
 // be recorded twice.
+import { connectionStatus } from './friendly.js';
 const QUEUE = 'pos_offline_queue';
 const FAILED = 'pos_offline_failed';
 const read = (k) => { try { return JSON.parse(localStorage.getItem(k) || '[]'); } catch { return []; } };
@@ -25,9 +26,8 @@ export function initOffline({ state, api, toast, render, loadData, openModal, cl
     const n = pendingCount(); const f = failedList().length; const off = !navigator.onLine;
     pill.hidden = !(off || n || f);
     pill.className = f ? 'bad' : off ? 'warn' : 'ok';
-    pill.textContent = f ? L(`${f} عمليات تحتاج مراجعة`, `${f} sales need review`)
-      : off ? L(`بدون إنترنت${n ? ` · ${n} بانتظار الإرسال` : ''}`, `Offline${n ? ` · ${n} waiting to sync` : ''}`)
-        : L(`جار إرسال ${n} عمليات`, `Syncing ${n} sales`);
+    pill.title = L('حالة الاتصال والمزامنة', 'Connection and sync status');
+    pill.textContent = connectionStatus({ online: !off, pending: n, failed: f }, state.lang);
   };
   async function flush() {
     if (flushing || !state.authed || !navigator.onLine) { paint(); return; }
@@ -50,7 +50,7 @@ export function initOffline({ state, api, toast, render, loadData, openModal, cl
       }
     } finally { flushing = false; }
     if (sent) {
-      toast(L(`تم إرسال ${sent} عمليات بيع كانت محفوظة بدون إنترنت`, `${sent} offline sales were synced`));
+      toast(L(`تم إرسال ${sent} عملية بيع بانتظار الإرسال. كل شيء الآن محدّث.`, `Sent ${sent} waiting sale${sent === 1 ? '' : 's'}. Everything is up to date.`));
       try { state.report = null; state.dashboard = null; state.loaded = {}; await loadData({ forceSync: true }); render(); } catch { /* next cycle */ }
     }
     paint();

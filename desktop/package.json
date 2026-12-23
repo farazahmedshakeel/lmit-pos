@@ -1,0 +1,23 @@
+{
+  "name": "sns-pos-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "SnS PoS Windows desktop application",
+  "main": "main.js",
+  "author": "SnS PoS",
+  "scripts": {
+    "start": "node sync-assets.mjs && electron .",
+    "sync": "node sync-assets.mjs",
+    "build:user": "node build.mjs user",
+    "build:admin": "node build.mjs admin",
+    "build:test": "node build.mjs test"
+  },
+  "dependencies": {
+    "better-sqlite3": "^11.8.1"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "25.1.8"
+  }
+}

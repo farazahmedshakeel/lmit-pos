@@ -17,6 +17,67 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
   const L = (a, e) => (ar() ? a : e);
   const fmt = (ts) => (ts ? new Date(ts).toLocaleString(ar() ? 'ar-SA' : 'en-GB') : '-');
   let agentState = { checked: false, ok: false, error: '' };
+  let sysPrinters = [];
+  let sysLoading = false;
+  let sysLoaded = false;
+  let sysError = '';
+  const isDesktop = () => !!(printing.isDesktop && printing.isDesktop());
+  const chevronSvg = `<svg class="chev-svg" viewBox="0 0 56 56" aria-hidden="true"><circle class="chev-ring" cx="28" cy="28" r="25"/><path class="chev-mark" d="M15 22 L28 35 L41 22"/></svg>`;
+  function kindLabel(kind) {
+    if (kind === '80') return ar() ? 'إيصال 80 مم' : '80mm receipt';
+    if (kind === '58') return ar() ? 'إيصال 58 مم' : '58mm receipt';
+    if (kind === 'a4') return ar() ? 'A4' : 'A4';
+    return ar() ? 'طابعة' : 'Printer';
+  }
+  function winListHtml() {
+    const chosen = printing.getWindowsPrinter?.() || '';
+    if (sysLoading) return `<p class="muted">${L('جار قراءة طابعات Windows...', 'Reading Windows printers...')}</p>`;
+    if (sysError) return `<p class="err">${esc(sysError)}</p>`;
+    if (!sysPrinters.length) return `<p class="muted">${L('لا توجد طابعات. ثبّت تعريف الطابعة في Windows ثم اضغط تحديث.', 'No printers found. Install the printer driver in Windows, then tap Refresh.')}</p>`;
+    return sysPrinters.map((p) => {
+      const selected = chosen ? chosen === p.name : false;
+      return `<div class="wpr-row${selected ? ' is-selected' : ''}">
+        <div class="wpr-info">
+          <b>${esc(p.displayName || p.name)}</b>
+          <span class="wpr-kind">${esc(kindLabel(p.kind))}</span>
+          ${p.recommended ? `<span class="wpr-badge">${L('مقترحة', 'Recommended')}</span>` : ''}
+          ${p.isDefault ? `<span class="wpr-badge soft">${L('افتراضية في Windows', 'Windows default')}</span>` : ''}
+          ${p.description ? `<small class="muted">${esc(p.description)}</small>` : ''}
+        </div>
+        <span class="pill ${p.active ? '' : 'no'}">${p.active ? L('جاهزة', 'Ready') : L('غير متاحة', 'Inactive')}</span>
+        <div class="row" style="gap:6px">
+          <button class="btn sm ${selected ? '' : 'line'}" data-wp-pick="${esc(p.name)}">${selected ? L('مختارة', 'Selected') : L('استخدام', 'Use')}</button>
+          <button class="btn sm line" data-wp-test="${esc(p.name)}">${L('طباعة اختبار', 'Test print')}</button>
+        </div>
+      </div>`;
+    }).join('');
+  }
+  function quickHint(kind) {
+    const rows = {
+      device: ar()
+        ? ['اضغط طباعة على أي إيصال.', 'اختر الطابعة في النافذة التي تفتح.', 'اجعلها الطابعة الافتراضية في إعدادات الجهاز حتى لا تختارها كل مرة.']
+        : ['Tap Print on any receipt.', 'Pick your printer in the window that opens.', 'Set it as the default printer in device settings to skip the picker.'],
+      network: ar()
+        ? ['اضغط إضافة طابعة بالأسفل.', 'اختر Windows agent أو Epson ePOS أو Star WebPRNT.', 'أدخل عنوان IP للطابعة مثل 192.168.1.50 ثم احفظ.']
+        : ['Tap Add printer below.', 'Choose Windows agent, Epson ePOS or Star WebPRNT.', 'Enter the printer IP address, for example 192.168.1.50, then save.'],
+      airprint: ar()
+        ? ['صل الجهاز بنفس شبكة الواي فاي للطابعة.', 'اضغط طباعة على أي إيصال.', 'اختر طابعة AirPrint في النافذة التي تفتح.']
+        : ['Connect the device to the same Wi-Fi as the printer.', 'Tap Print on any receipt.', 'Pick the AirPrint printer in the window that opens.'],
+    };
+    return rows[kind] || [];
+  }
+  async function loadSystem() {
+    if (!isDesktop()) { sysLoaded = true; return; }
+    sysLoading = true; sysError = '';
+    renderPrintersSection();
+    try {
+      const res = await printing.listSystemPrinters();
+      sysPrinters = res.printers || [];
+      if (!res.ok) sysError = res.error || L('تعذر قراءة قائمة الطابعات.', 'Could not read the printer list.');
+    } catch (e) { sysError = e?.message || L('تعذر قراءة قائمة الطابعات.', 'Could not read the printer list.'); }
+    sysLoading = false; sysLoaded = true;
+    renderPrintersSection();
+  }
 
   async function load() {
     try {
@@ -56,6 +117,31 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
   function sectionHtml() {
     if (!can('settings.manage')) return '';
     const list = state.printers || [];
+    const desktop = isDesktop();
+    const mode = printing.getPrintMode?.() || 'auto';
+    const winCard = desktop ? `<div class="card" id="win-printers-card">
+      <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
+        <div><h2 style="margin:0">${L('طابعات Windows', 'Windows printers')}</h2>
+          <p class="muted" style="font-size:12.5px;margin:2px 0 0">${L('الطابعات المثبتة في لوحة تحكم Windows. اختر طابعة الإيصالات مرة واحدة.', 'Printers installed in Windows Control Panel. Pick the receipt printer once.')}</p></div>
+        <button class="btn line sm" id="wp-refresh">${L('تحديث', 'Refresh')}</button>
+      </div>
+      <div class="wpr-list" id="wp-list">${sysLoaded || sysLoading ? winListHtml() : `<p class="muted">${L('جار قراءة طابعات Windows...', 'Reading Windows printers...')}</p>`}</div>
+      <div class="print-mode-row" role="radiogroup" aria-label="${L('وقت المعاينة', 'Print preview timing')}">
+        <span>${L('الطباعة', 'Printing')}</span>
+        <label><input type="radio" name="print-mode" value="auto" ${mode === 'auto' ? 'checked' : ''}> ${L('في الخلفية مباشرة', 'Print in background')}</label>
+        <label><input type="radio" name="print-mode" value="preview" ${mode === 'preview' ? 'checked' : ''}> ${L('اعرض المعاينة أولاً', 'Show preview first')}</label>
+      </div>
+      <p class="muted" style="font-size:12px;margin:6px 0 0">${L('الطابعة المختارة: ', 'Selected printer: ')}<b id="wp-chosen">${esc(printing.getWindowsPrinter?.() || L('الطابعة الافتراضية في Windows', 'Windows default printer'))}</b></p>
+    </div>` : '';
+    const quickCard = `<div class="card print-quick" id="quick-setup">
+      <h2>${L('توصيل طابعة', 'Connect a printer')}</h2>
+      <div class="print-quick-grid">
+        <button class="pq-opt" data-pq="device">${L('هذا الجهاز (USB / Bluetooth)', 'This device (USB / Bluetooth)')}</button>
+        <button class="pq-opt" data-pq="network">${L('طابعة شبكة (IP)', 'Network printer (IP)')}</button>
+        <button class="pq-opt" data-pq="airprint">${L('iPad / iPhone (AirPrint)', 'iPad / iPhone (AirPrint)')}</button>
+      </div>
+      <div class="chev-hint" id="pq-hint" hidden></div>
+    </div>`;
     const rows = list.map((p) => `<tr>
       <td><b>${esc(p.name)}</b>${p.is_default ? ` <span class="pill">${L('افتراضي', 'Default')}</span>` : ''}${p.last_error ? `<div class="muted" style="font-size:11px">${esc(p.last_error)}</div>` : ''}</td>
       <td><div dir="ltr">${esc(p.transport === 'browser' ? L('هذا الجهاز', 'This device') : p.transport === 'usb' ? 'USB' : p.transport === 'bluetooth' ? 'Bluetooth' : `${p.host}${p.port ? `:${p.port}` : ''}`)}</div><small class="muted">${esc(transportLabel(p))}</small></td>
@@ -69,7 +155,7 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
         <button class="btn sm danger" data-printer-del="${p.id}">${L('حذف', 'Delete')}</button>
       </td>
     </tr>`).join('');
-    return `<div class="card">
+    return `${winCard}${quickCard}<div class="card">
       <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
         <div><h2 style="margin:0">${L('الطابعات', 'Printers')}</h2>
           <p class="muted" style="font-size:12px;margin:2px 0 0">${L('أضف طابعة الفواتير بثلاث خطوات. اختر طريقة الاتصال، ثم اختر الطابعة، ثم اطبع صفحة اختبار.', 'Add your receipt printer in three steps: choose the connection, pick the printer, print a test page.')}</p></div>
@@ -323,6 +409,32 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
   }
 
   function wire() {
+    document.getElementById('wp-refresh')?.addEventListener('click', () => loadSystem());
+    document.querySelectorAll('[data-wp-pick]').forEach((b) => b.addEventListener('click', () => {
+      printing.setWindowsPrinter(b.dataset.wpPick);
+      renderPrintersSection();
+      toast(L('تم اختيار طابعة الإيصالات', 'Receipt printer selected'));
+    }));
+    document.querySelectorAll('[data-wp-test]').forEach((b) => b.addEventListener('click', async () => {
+      const html = `<!doctype html><html><head><meta charset="utf-8"><style>@page{size:80mm auto;margin:0}body{font-family:system-ui,sans-serif;width:72mm;margin:0 auto;padding:4mm 0;font-size:12px;text-align:center}h1{font-size:16px;margin:0 0 4px}hr{border:0;border-top:1px dashed #000}</style></head><body><h1>SnS POS</h1><div>${L('طباعة اختبار', 'Test print')}</div><hr><div>${L('إذا قرأت هذا، الطابعة جاهزة.', 'If you can read this, the printer is ready.')}</div><hr><div>SnS POS</div></body></html>`;
+      const res = await printing.printWithWindowsPrinter(html, { deviceName: b.dataset.wpTest });
+      toast(res.ok ? L('تم إرسال صفحة الاختبار', 'Test page sent') : (res.error || L('تعذرت الطباعة', 'The print did not start')), !res.ok);
+    }));
+    document.querySelectorAll('input[name="print-mode"]').forEach((el) => el.addEventListener('change', () => {
+      printing.setPrintMode(el.value);
+      toast(el.value === 'preview' ? L('ستظهر المعاينة قبل الطباعة', 'The receipt preview will show first') : L('ستُطبع الإيصالات في الخلفية', 'Receipts will print in the background'));
+    }));
+    document.querySelectorAll('[data-pq]').forEach((b) => b.addEventListener('click', () => {
+      const box = document.getElementById('pq-hint');
+      if (!box) return;
+      const steps = quickHint(b.dataset.pq);
+      box.innerHTML = `${chevronSvg}<div class="chev-text"><b>${L('الخطوات', 'Steps')}</b><ol>${steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol></div>`;
+      box.hidden = false;
+      box.classList.remove('show');
+      void box.offsetWidth;
+      box.classList.add('show');
+      if (b.dataset.pq === 'network') printerForm(null);
+    }));
     document.getElementById('pr-add')?.addEventListener('click', () => printerForm(null));
     document.getElementById('pr-agent-btn')?.addEventListener('click', agentModal);
     document.querySelectorAll('[data-printer-edit]').forEach((b) => b.addEventListener('click', () => {
@@ -358,6 +470,7 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
     await printing.autoPairAgent?.();
     await load();
     renderPrintersSection();
+    loadSystem();
     refreshAgent();
   }
 

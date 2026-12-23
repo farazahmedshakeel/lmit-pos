@@ -1,7 +1,16 @@
+import { installerFor, fileSize } from './releases.js';
+
 const $app = document.getElementById('admin-app');
 const $modal = document.getElementById('admin-modal');
 
 const state = { authed: false, needsSetup: false, csrf: localStorage.getItem('admin_csrf') || '', username: '', tenants: [], featureDefs: [] };
+const BUSINESS_TYPES = [
+  ['cafe', 'Café'], ['restaurant', 'Restaurant'], ['grocery', 'Grocery store'],
+  ['supermarket', 'Supermarket'], ['pharmacy', 'Pharmacy'], ['wholesale', 'Wholesale'],
+  ['other', 'Other small business'],
+];
+const DESKTOP_TYPES = ['grocery', 'supermarket', 'pharmacy', 'wholesale'];
+const needsDesktop = (category) => DESKTOP_TYPES.includes(String(category || '').toLowerCase());
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmtDate = (ts) => ts ? new Date(ts).toLocaleDateString('en-GB') : 'No expiry';
 const fmtDateTime = (ts) => ts ? new Date(ts).toLocaleString('en-GB', {
@@ -59,7 +68,7 @@ function render() {
     const url = `${location.origin}/s/${tenant.slug}/`;
     const plan = tenant.plan || 'Standard';
     return `<tr>
-      <td><b>${esc(tenant.name)}</b><div class="store-link">${esc(tenant.owner || 'No owner set')}</div><div class="store-link">${esc(tenant.email || 'No owner email')}</div>${tenant.phone ? `<div class="store-link" dir="ltr">${esc(tenant.phone)}</div>` : ''}<div class="store-link">${tenant.features.length} of ${state.featureDefs.length} modules</div></td>
+      <td><b>${esc(tenant.name)}</b>${tenant.category ? ` <span class="badge">${esc((BUSINESS_TYPES.find(([k]) => k === tenant.category) || [tenant.category, tenant.category])[1])}</span>` : ''}${needsDesktop(tenant.category) ? ' <span class="badge off">Windows app</span>' : ''}<div class="store-link">${esc(tenant.owner || 'No owner set')}</div><div class="store-link">${esc(tenant.email || 'No owner email')}</div>${tenant.phone ? `<div class="store-link" dir="ltr">${esc(tenant.phone)}</div>` : ''}<div class="store-link">${tenant.features.length} of ${state.featureDefs.length} modules</div></td>
       <td><a class="store-link" href="${esc(url)}" target="_blank" rel="noopener">s/${esc(tenant.slug)}</a><div class="store-link">${esc(location.host)}</div></td>
       <td><b>${esc(plan)}</b><div class="store-link">${esc(tenant.sub_number || 'No number')}</div><div class="store-link">${tenant.amount ? sar(tenant.amount) : 'No amount set'}</div><div class="store-link">${tenant.subscription_ends_at ? `Until ${esc(fmtDateTime(tenant.subscription_ends_at))}` : 'No expiry date'}</div>${Number.isFinite(tenant.days_left) ? `<div class="store-link">${tenant.days_left > 0 ? `${tenant.days_left} day${tenant.days_left === 1 ? '' : 's'} left` : 'Elapsed'}</div>` : ''}</td>
       <td>${tenantBadge(tenant)}</td>
@@ -70,6 +79,8 @@ function render() {
         <button class="btn line sm" data-reset="${tenant.id}">Password</button>
         <button class="btn ${tenant.active ? 'danger' : ''} sm" data-toggle="${tenant.id}">${tenant.active ? 'Suspend' : 'Activate'}</button>
         <a class="btn line sm" href="/api/admin/tenants/${tenant.id}/backup">Backup</a>
+        <button class="btn line sm danger-text" data-clear-products="${tenant.id}">Clear products</button>
+        <button class="btn danger sm" data-delete-account="${tenant.id}">Delete account</button>
       </div></td>
     </tr>`;
   }).join('');
@@ -78,6 +89,7 @@ function render() {
     <div class="admin-top">
       <div class="brand"><img src="/brand/app-icon.svg" alt="" width="24" height="24">SnS <span>POS</span> <small>Platform</small></div>
       <div class="spacer"></div>
+      <a class="ghost" href="/download" target="_blank" rel="noopener" style="color:var(--cream-50)">Download page</a>
       <span class="admin-note">${esc(state.username || 'Admin')}</span>
       <button class="ghost" id="admin-account">Account</button>
       <button class="ghost" id="admin-logout">Sign out</button>
@@ -99,6 +111,18 @@ function render() {
       </div>
       <div class="card" style="margin-bottom:14px">
         <div class="actions" style="justify-content:space-between;align-items:center">
+          <h2 style="margin:0">Windows installers (GitHub Releases)</h2>
+        </div>
+        <p class="admin-note">Installer files live on GitHub Releases, not in Cloudflare storage. Downloading needs no GitHub account and no GitHub credentials. You can open the public download page or grab each installer directly.</p>
+        <div class="actions" style="margin-top:10px">
+          <button class="btn sm" data-installer="user">Download User Installer</button>
+          <button class="btn line sm" data-installer="admin">Download Admin Installer</button>
+          <a class="btn line sm" href="/download" target="_blank" rel="noopener">Open public download page</a>
+        </div>
+        <div class="admin-note" id="installer-status" style="margin-top:8px"></div>
+      </div>
+      <div class="card" style="margin-bottom:14px">
+        <div class="actions" style="justify-content:space-between;align-items:center">
           <h2 style="margin:0">Approval requests (${(state.requests || []).length})</h2>
           <a class="btn line sm" href="/api/admin/backup-all">Download all stores backup</a>
         </div>
@@ -107,7 +131,7 @@ function render() {
           <thead><tr><th>Store</th><th>Request</th><th>Requested by</th><th>When</th><th></th></tr></thead>
           <tbody>${(state.requests || []).map((r) => `<tr>
             <td><b>${esc(r.tenant_name)}</b><div class="store-link">s/${esc(r.tenant_slug)}</div></td>
-            <td>${r.kind === 'reset_account' ? '<b>Reset all account data</b>' : esc(r.kind.replace('_', ' '))}<div class="store-link">${esc(r.label)}</div></td>
+            <td>${r.kind === 'reset_account' ? '<b>Reset all account data</b>' : r.kind === 'restore' ? '<b>Restore backup</b>' : esc(r.kind.replace('_', ' '))}<div class="store-link">${esc(r.label)}</div></td>
             <td>${esc(r.requested_by)}</td><td>${fmtDateTime(r.ts)}</td>
             <td><div class="actions"><button class="btn danger sm" data-approve="${r.tenant_id}:${r.id}">Approve</button>
               <button class="btn line sm" data-reject="${r.tenant_id}:${r.id}">Reject</button></div></td>
@@ -130,6 +154,7 @@ function render() {
             <label class="field"><span>Owner</span><input name="owner" maxlength="120" placeholder="Owner name"></label>
             <label class="field"><span>Owner email</span><input name="email" type="email" required maxlength="120" placeholder="owner@example.com"></label>
             <label class="field"><span>Owner phone</span><input name="phone" type="tel" maxlength="30" dir="ltr" placeholder="+966 5X XXX XXXX"></label>
+            <label class="field"><span>Business type</span><select name="category">${BUSINESS_TYPES.map(([k, label]) => `<option value="${k}">${label}</option>`).join('')}</select></label>
             <label class="field"><span>Plan</span><input name="plan" required maxlength="60" value="Standard" placeholder="Monthly"></label>
             <label class="field"><span>Subscription amount (SAR)</span><input name="amount" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0.00"></label>
             <label class="field"><span>Subscription ends</span><input name="subscription_ends_at" type="date" required value="${defaultEnd()}"></label>
@@ -141,17 +166,43 @@ function render() {
             <button class="btn" style="width:100%">Create subscription</button>
           </form>
           <p class="admin-note">The customer signs in at the store link with this email and password. Access stops when the subscription end date passes.</p>
+          <p class="admin-note">Grocery, supermarket, pharmacy and wholesale stores get the Windows app prompt after sign-in. Cafés, restaurants and other small businesses can use the browser or the Windows app.</p>
         </div>
       </div>
     </div>`;
 
   document.getElementById('admin-logout').addEventListener('click', logout);
+  $app.querySelectorAll('[data-installer]').forEach((b) => b.addEventListener('click', async () => {
+    const status = document.getElementById('installer-status');
+    const kind = b.dataset.installer;
+    b.disabled = true;
+    status.textContent = 'Finding the latest release on GitHub...';
+    try {
+      const item = await installerFor(kind);
+      if (item.direct) {
+        const details = [item.version, fileSize(item.size)].filter(Boolean).join(', ');
+        status.textContent = `Starting the ${kind === 'admin' ? 'admin' : 'user'} installer download${details ? ` (${details})` : ''}.`;
+      } else {
+        status.textContent = 'No direct installer file is published yet. You can download it from the GitHub releases page.';
+      }
+      window.open(item.url, '_blank', 'noopener');
+    } catch {
+      status.textContent = "We're having trouble connecting. Please try again.";
+    }
+    b.disabled = false;
+  }));
   document.getElementById('admin-account').addEventListener('click', changeAdminAccount);
   document.getElementById('create-store').addEventListener('submit', createStore);
   for (const [attr, verb] of [['approve', 'approve'], ['reject', 'reject']]) {
     $app.querySelectorAll(`[data-${attr}]`).forEach((b) => b.addEventListener('click', async () => {
       const [tid, rid] = b.dataset[attr].split(':');
-      if (verb === 'approve' && !confirm('Approve this request? The data is deleted right away.')) return;
+      const row = (state.requests || []).find((x) => String(x.id) === String(rid));
+      if (verb === 'approve') {
+        const msg = row?.kind === 'restore'
+          ? 'Approve this restore? Current products, sales and settings will be replaced by the backup, and the store opens with the restored data.'
+          : 'Approve this request? The data is deleted right away.';
+        if (!confirm(msg)) return;
+      }
       try { await api('POST', `/api/admin/tenants/${tid}/requests/${rid}/${verb}`, {}); await loadTenants(); render(); }
       catch (e) { alert(e.message); }
     }));
@@ -160,6 +211,25 @@ function render() {
   $app.querySelectorAll('[data-toggle]').forEach((b) => b.addEventListener('click', () => toggleStore(Number(b.dataset.toggle))));
   $app.querySelectorAll('[data-access]').forEach((b) => b.addEventListener('click', () => editAccess(Number(b.dataset.access))));
   $app.querySelectorAll('[data-subscription]').forEach((b) => b.addEventListener('click', () => editSubscription(Number(b.dataset.subscription))));
+  $app.querySelectorAll('[data-delete-account]').forEach((b) => b.addEventListener('click', async () => {
+    const tenant = state.tenants.find((x) => x.id === Number(b.dataset.deleteAccount));
+    if (!tenant) return;
+    if (!confirm(`Delete ${tenant.name} permanently? This removes the owner account, products, sales, settings and backups. This cannot be undone.`)) return;
+    b.disabled = true;
+    try {
+      await api('DELETE', `/api/admin/tenants/${tenant.id}`, {});
+      alert(`${tenant.name} was deleted.`);
+      await loadTenants();
+      render();
+    } catch (e) { alert(e.message); b.disabled = false; }
+  }));
+  $app.querySelectorAll('[data-clear-products]').forEach((b) => b.addEventListener('click', async () => {
+    const tenant = state.tenants.find((x) => x.id === Number(b.dataset.clearProducts));
+    if (!tenant) return;
+    if (!confirm(`Remove every product, stock level and held cart for ${tenant.name}? Sales history is also removed from product links. This cannot be undone.`)) return;
+    try { const res = await api('POST', `/api/admin/tenants/${tenant.id}/clear-products`, {}); alert(`Products cleared for ${tenant.name}. Removed: ${res.removed || 0}`); await loadTenants(); render(); }
+    catch (e) { alert(e.message); }
+  }));
 }
 
 function renderAuth() {
@@ -215,6 +285,7 @@ async function createStore(event) {
     phone: values.get('phone'),
     amount: Math.round(Number(values.get('amount') || 0) * 100),
     plan: values.get('plan'),
+    category: values.get('category'),
     subscription_ends_at: values.get('subscription_ends_at'),
     features: [...form.querySelectorAll('input[name="features"]:checked')].map((input) => input.value),
   };
@@ -225,6 +296,10 @@ async function createStore(event) {
     form.reset();
     await loadTenants();
     render();
+    if (needsDesktop(body.category)) {
+      const status = document.getElementById('installer-status');
+      if (status) status.textContent = `${res.tenant.name} uses the Windows app. The owner will see the download prompt after sign-in.`;
+    }
     if (res.invited) showInvite(`${res.tenant.name} · ${res.tenant.email}`, `${location.origin}/s/${res.tenant.slug}/`, res.tenant.email);
     else showSecret('Subscription created', `${res.tenant.name} · ${res.tenant.email}`, res.password, `${location.origin}/s/${res.tenant.slug}/`);
   } catch (e) { err.textContent = e.message; err.hidden = false; }

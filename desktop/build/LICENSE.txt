@@ -1,0 +1,35 @@
+SnS PoS - End User Licence Agreement and Privacy Policy
+
+1. LICENCE AGREEMENT
+
+SnS PoS is licensed, not sold. This licence gives you the right to install and use
+SnS PoS on computers owned or controlled by your store for your own business
+operations.
+
+You may not:
+- resell, sublicense, rent or distribute copies of this software;
+- remove or alter licence notices or security features;
+- use the software for unlawful activities.
+
+The software is provided "as is" for your supermarket operations. You are
+responsible for keeping your own copies of backups in a safe place and for
+checking that tax settings match the rules that apply to your store.
+
+2. PRIVACY POLICY
+
+SnS PoS Local Edition stores all store information on this computer only:
+products, prices, stock, sales, invoices, customers, suppliers, purchases,
+expenses, returns, users and store settings.
+
+The Windows desktop edition:
+- works without an internet connection;
+- does not send your sales, products, customers or store data to any server;
+- does not use analytics, advertising or tracking;
+- does not create an online account for you.
+
+Store information is kept in a local SQLite database file. Automatic backups are
+written to the local backups folder on this computer. You control these files.
+If you export or copy a backup file, you are responsible for keeping that file
+safe and private.
+
+By installing or using SnS PoS you accept this licence and privacy policy.
