@@ -770,6 +770,19 @@ export class Pos extends DurableObject {
     });
     return { ok: true, status: 'approved' };
   }
+  async adminDeleteAccount() {
+    // Delete all data owned by this store: products, sales, settings, backups are
+    // all stored in this Durable Object. The platform then removes the store row.
+    if (this.ctx.storage && typeof this.ctx.storage.deleteAll === 'function') {
+      await this.ctx.storage.deleteAll();
+      return { ok: true };
+    }
+    const tables = this.all("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").map((r) => r.name);
+    for (const name of tables) {
+      try { this.sql.exec(`DELETE FROM "${String(name).replace(/"/g, '""')}"`); } catch { /* skip internal table */ }
+    }
+    return { ok: true };
+  }
   async adminClearProducts() {
     const before = this.one('SELECT COUNT(*) AS n FROM products').n || 0;
     this.ctx.storage.transactionSync(() => {
@@ -1117,11 +1130,13 @@ export class Pos extends DurableObject {
         const branch = this.branchFor(user, url.searchParams.get('branch'));
         const total = this.one('SELECT COUNT(*) AS n FROM products').n || 0;
         const cap = this.env.LOCAL_POS === '1' ? 100000 : 2000;
-        const rows = this.all('SELECT * FROM products ORDER BY active DESC, sort, id LIMIT ?', cap);
+        const rows = this.all(`SELECT p.*, COALESCE(sl.qty, p.stock) AS branch_stock
+          FROM products p LEFT JOIN stock_levels sl ON sl.product_id=p.id AND sl.branch_id=?
+          ORDER BY p.active DESC, p.sort, p.id LIMIT ?`, branch.id, cap);
         return json({
           branch, total, truncated: total > rows.length, products: rows.map((p) => {
-            const level = this.one('SELECT qty FROM stock_levels WHERE product_id=? AND branch_id=?', p.id, branch.id);
-            return { ...p, stock_total: p.stock, stock: level ? level.qty : p.stock };
+            const { branch_stock, ...product } = p;
+            return { ...product, stock_total: p.stock, stock: branch_stock };
           }),
         });
       }
@@ -3413,6 +3428,16 @@ export class Platform extends DurableObject {
         200, { 'content-disposition': `attachment; filename="all-stores-backup-${stamp}.json"` });
     }
 
+    const deleteTenantMatch = /^\/api\/admin\/tenants\/(\d+)$/.exec(path);
+    if (deleteTenantMatch && method === 'DELETE') {
+      const tenant = this.one('SELECT * FROM tenants WHERE id=?', Number(deleteTenantMatch[1]));
+      if (!tenant) throw { status: 404, code: 'not_found', message: 'Store not found.' };
+      if (tenant.slug === 'sns') throw { status: 400, code: 'invalid', message: 'The default store cannot be deleted.' };
+      const stub = this.env.POS.get(this.env.POS.idFromName(tenant.do_name));
+      await stub.adminDeleteAccount();
+      this.sql.exec('DELETE FROM tenants WHERE id=?', tenant.id);
+      return json({ ok: true, deleted: tenant.slug });
+    }
     const clearProductsMatch = /^\/api\/admin\/tenants\/(\d+)\/clear-products$/.exec(path);
     if (clearProductsMatch && method === 'POST') {
       const tenant = this.one('SELECT * FROM tenants WHERE id=?', Number(clearProductsMatch[1]));

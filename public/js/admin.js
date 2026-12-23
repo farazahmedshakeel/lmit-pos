@@ -80,6 +80,7 @@ function render() {
         <button class="btn ${tenant.active ? 'danger' : ''} sm" data-toggle="${tenant.id}">${tenant.active ? 'Suspend' : 'Activate'}</button>
         <a class="btn line sm" href="/api/admin/tenants/${tenant.id}/backup">Backup</a>
         <button class="btn line sm danger-text" data-clear-products="${tenant.id}">Clear products</button>
+        ${tenant.slug === 'sns' ? '' : `<button class="btn danger sm" data-delete-account="${tenant.id}">Delete account</button>`}
       </div></td>
     </tr>`;
   }).join('');
@@ -210,6 +211,18 @@ function render() {
   $app.querySelectorAll('[data-toggle]').forEach((b) => b.addEventListener('click', () => toggleStore(Number(b.dataset.toggle))));
   $app.querySelectorAll('[data-access]').forEach((b) => b.addEventListener('click', () => editAccess(Number(b.dataset.access))));
   $app.querySelectorAll('[data-subscription]').forEach((b) => b.addEventListener('click', () => editSubscription(Number(b.dataset.subscription))));
+  $app.querySelectorAll('[data-delete-account]').forEach((b) => b.addEventListener('click', async () => {
+    const tenant = state.tenants.find((x) => x.id === Number(b.dataset.deleteAccount));
+    if (!tenant) return;
+    if (!confirm(`Delete ${tenant.name} permanently? This removes the owner account, products, sales, settings and backups. This cannot be undone.`)) return;
+    b.disabled = true;
+    try {
+      await api('DELETE', `/api/admin/tenants/${tenant.id}`, {});
+      alert(`${tenant.name} was deleted.`);
+      await loadTenants();
+      render();
+    } catch (e) { alert(e.message); b.disabled = false; }
+  }));
   $app.querySelectorAll('[data-clear-products]').forEach((b) => b.addEventListener('click', async () => {
     const tenant = state.tenants.find((x) => x.id === Number(b.dataset.clearProducts));
     if (!tenant) return;

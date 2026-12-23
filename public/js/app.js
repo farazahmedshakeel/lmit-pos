@@ -17,7 +17,7 @@ const state = {
   products: [], settings: { seller: {}, store: {}, receipt: {}, prefix: 'SNS' }, zatca: null, zatcaBusy: false,
   branches: [], branchId: 0,
   cart: [], cartDiscount: 0, cartCustomer: null, cartNote: '', cartPayment: 'cash', cartPaid: '',
-  posSel: [], posActive: -1, posView: localStorage.getItem('pos_catalog_view') === 'list' ? 'list' : 'grid', lastSale: null, posStock: 'all', posSort: 'name', posLimit: 80, posFiltersOpen: false, posDetailsOpen: false, focusScan: false, cashier: '',
+  posSel: [], posActive: -1, posView: localStorage.getItem('pos_catalog_view') === 'grid' ? 'grid' : 'list', lastSale: null, posStock: 'all', posSort: 'name', posLimit: 80, posFiltersOpen: false, posDetailsOpen: false, focusScan: false, cashier: '',
   posMode: 'all', posAdv: { code: '', supplier: '', unit: '' }, posStats: null,
   posFavs: (() => { try { return JSON.parse(localStorage.getItem('pos_favorites') || '[]').map(Number).filter(Boolean); } catch { return []; } })(),
   sidebarHidden: localStorage.getItem('pos_sidebar_hidden') === '1',
@@ -1854,8 +1854,6 @@ function viewPos() {
         <label class="pos-search-box" for="pos-search"><span>${t('search_short')}</span><input id="pos-search" placeholder="${t('pos_product_search')}" value="${esc(state.query)}" autocomplete="off"><kbd>F8</kbd></label>
       </div>
       <div class="pos-bar-actions">
-        <button type="button" class="btn line sm" id="pos-handover">${state.lang === 'ar' ? 'تسليم الصندوق' : 'Handover'}</button>
-        <button type="button" class="btn line sm" id="pos-eod">${state.lang === 'ar' ? 'إغلاق اليوم' : 'End of day'}</button>
         <button type="button" class="pos-cust-btn" id="pos-customer-top" title="${t('customer')} (F6)">${t('customer')}: <b>${esc(customerName)}</b></button>
       </div>
     </header>
@@ -1969,6 +1967,8 @@ function viewPos() {
       <details class="pos-more-menu" id="pos-more-menu">
         <summary class="pa-btn"><span>${t('pos_more_options')}</span><kbd>⌃</kbd></summary>
         <div class="pos-more-pop">
+          <button type="button" id="pos-handover">${state.lang === 'ar' ? 'تسليم الصندوق' : 'Handover'}</button>
+          <button type="button" id="pos-eod">${state.lang === 'ar' ? 'إغلاق اليوم' : 'End of day'}</button>
           <button type="button" id="pos-prev">${t('pos_prev_invoices')}</button>
           <button type="button" id="pos-help">${t('pos_shortcuts')} <kbd>?</kbd></button>
           <button type="button" id="pos-close">${t('pos_close_screen')}</button>
