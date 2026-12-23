@@ -245,6 +245,7 @@ if (!gotLock) {
         publicDir: path.join(__dirname, 'public'),
         adminOnly: isAdmin,
         noLogin: isTest || process.env.SNS_NO_LOGIN === '1',
+        onlineLock: !isTest && !isAdmin && process.env.SNS_NO_LOGIN !== '1',
       });
       createWindow(`http://127.0.0.1:${localServer.port}/`);
     } catch (error) {

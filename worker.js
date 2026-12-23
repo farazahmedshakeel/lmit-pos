@@ -165,6 +165,9 @@ CREATE TABLE IF NOT EXISTS print_jobs(
   attempts INTEGER NOT NULL DEFAULT 0, payload TEXT NOT NULL DEFAULT '{}', error TEXT NOT NULL DEFAULT '',
   created_by TEXT NOT NULL DEFAULT '', branch_id INTEGER NOT NULL DEFAULT 1, completed_at INTEGER, updated_at INTEGER
 );
+CREATE TABLE IF NOT EXISTS cloud_summaries(
+  day TEXT PRIMARY KEY, updated_at INTEGER NOT NULL, payload TEXT NOT NULL
+);
 `;
 
 const DEFAULT_SETTINGS = {
@@ -506,7 +509,7 @@ export class Pos extends DurableObject {
   }
   setStock(productId, branchId, qty, { kind = 'adjust', ref = '', note = '', employee = '' } = {}) {
     const before = this.stockAt(productId, branchId);
-    const next = Math.round(qty);
+    const next = Math.round(qty * 1000) / 1000;
     this.sql.exec(`INSERT INTO stock_levels(product_id,branch_id,qty) VALUES(?,?,?)
       ON CONFLICT(product_id,branch_id) DO UPDATE SET qty=excluded.qty`, productId, branchId, next);
     this.sql.exec('INSERT INTO stock_moves(ts,product_id,branch_id,qty,kind,ref,note,employee,balance) VALUES(?,?,?,?,?,?,?,?,?)',
@@ -515,7 +518,7 @@ export class Pos extends DurableObject {
     return next;
   }
   adjustStock(productId, branchId, delta, meta = {}) {
-    return this.setStock(productId, branchId, this.stockAt(productId, branchId) + Math.round(delta), meta);
+    return this.setStock(productId, branchId, this.stockAt(productId, branchId) + Number(delta || 0), meta);
   }
   audit(user, action, entity, entityId, detail, branchId = 1) {
     const actor = user?.name || (user ? 'owner' : 'system');
@@ -650,6 +653,17 @@ export class Pos extends DurableObject {
     });
     return { ok: true, status: 'approved' };
   }
+  async adminClearProducts() {
+    const before = this.one('SELECT COUNT(*) AS n FROM products').n || 0;
+    this.ctx.storage.transactionSync(() => {
+      for (const table of ['sale_items', 'purchase_items', 'held_carts', 'stock_moves', 'stock_levels', 'products']) {
+        try { this.sql.exec(`DELETE FROM ${table}`); } catch { /* table may not exist yet */ }
+      }
+      this.setSetting('starter_catalog_seed', null);
+    });
+    this.audit({ name: 'platform-admin' }, 'products.clear', 'product', 0, { removed: before });
+    return { ok: true, removed: before };
+  }
   async adminBackup() {
     return {
       version: 2,
@@ -743,10 +757,28 @@ export class Pos extends DurableObject {
   }
   hasAccount() { return !!this.one('SELECT key FROM settings WHERE key=?', 'account'); }
 
+  // Per-store request budget kept in memory so limits add no database reads or writes.
+  // The desktop app sets LOCAL_POS and never runs this check.
+  withinApiLimit(request) {
+    if (this.env.LOCAL_POS === '1' || this.env.API_LIMIT === '0') return true;
+    const write = !['GET', 'HEAD', 'OPTIONS'].includes(request.method);
+    const max = Number(write ? this.env.API_WRITE_PER_MIN : this.env.API_READ_PER_MIN) || (write ? 90 : 300);
+    const key = write ? 'w' : 'r';
+    const now = Date.now();
+    if (!this._apiBuckets) this._apiBuckets = new Map();
+    let b = this._apiBuckets.get(key);
+    if (!b || b.reset <= now) { b = { n: 0, reset: now + 60000 }; this._apiBuckets.set(key, b); }
+    b.n += 1;
+    return b.n <= max;
+  }
   async fetch(request) {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, '') || '/';
     try {
+      if (!this.withinApiLimit(request)) {
+        const body = { error: { code: 'busy', message: 'The server has a lot of requests now. Wait a minute and try again.' } };
+        return json(body, 429, { 'retry-after': '60' });
+      }
       return await this.route(request, url, path);
     } catch (error) {
       if (error && typeof error.status === 'number') return bad(error.status, error.code, error.message);
@@ -908,8 +940,9 @@ export class Pos extends DurableObject {
     if (path === '/api/products/import' && method === 'POST') {
       const importer = await this.requireUser(request, 'products.manage');
       const body = await this.readBody(request);
-      if (!Array.isArray(body.products) || !body.products.length || body.products.length > 25000)
-        throw { status: 400, code: 'invalid', message: 'Send between 1 and 25000 products.' };
+      const maxImport = this.env.LOCAL_POS === '1' ? 25000 : 3000;
+      if (!Array.isArray(body.products) || !body.products.length || body.products.length > maxImport)
+        throw { status: this.env.LOCAL_POS === '1' ? 400 : 413, code: this.env.LOCAL_POS === '1' ? 'invalid' : 'busy', message: this.env.LOCAL_POS === '1' ? 'Send between 1 and 25000 products.' : 'This catalogue is large for the online version. Use the SnS PoS Windows app for large imports.' };
       const branch = this.branchFor(importer, body.branch_id);
       const result = this.ctx.storage.transactionSync(() => {
         let inserted = 0, updated = 0;
@@ -965,9 +998,11 @@ export class Pos extends DurableObject {
       const user = await this.requireUser(request);
       if (method === 'GET') {
         const branch = this.branchFor(user, url.searchParams.get('branch'));
-        const rows = this.all('SELECT * FROM products ORDER BY active DESC, sort, id');
+        const total = this.one('SELECT COUNT(*) AS n FROM products').n || 0;
+        const cap = this.env.LOCAL_POS === '1' ? 100000 : 2000;
+        const rows = this.all('SELECT * FROM products ORDER BY active DESC, sort, id LIMIT ?', cap);
         return json({
-          branch, products: rows.map((p) => {
+          branch, total, truncated: total > rows.length, products: rows.map((p) => {
             const level = this.one('SELECT qty FROM stock_levels WHERE product_id=? AND branch_id=?', p.id, branch.id);
             return { ...p, stock_total: p.stock, stock: level ? level.qty : p.stock };
           }),
@@ -2310,7 +2345,46 @@ export class Pos extends DurableObject {
       return json({ job: { ...job, status: 'pending', error: '', attempts: job.attempts + 1, payload: this.parseJson(job.payload, {}) } });
     }
 
+    // Cloud summary sync. Only daily totals travel here, never product or sale rows.
+    if (path === '/api/sync/summary') {
+      const user = await this.requireUser(request, 'reports.view');
+      if (method === 'GET') {
+        const rows = this.all('SELECT day,updated_at,payload FROM cloud_summaries ORDER BY day DESC LIMIT 31');
+        return json({ summaries: rows.map((r) => { let data = {}; try { data = JSON.parse(r.payload); } catch { data = {}; } return { day: r.day, updatedAt: r.updated_at, ...data }; }) });
+      }
+      if (method === 'POST') {
+        const body = await this.readBody(request);
+        const day = String(body.day || '');
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw { status: 400, code: 'invalid', message: 'Choose a valid day.' };
+        const num = (v) => { const n = Number(v); if (!Number.isFinite(n) || n < 0 || n > 1e12) throw { status: 400, code: 'invalid', message: 'Summary value is out of range.' }; return Math.round(n); };
+        const payload = {
+          currency: String(body.currency || 'SAR').slice(0, 8),
+          sales_count: num(body.sales_count), gross: num(body.gross), discount: num(body.discount ?? 0),
+          net: num(body.net), vat: num(body.vat), total: num(body.total),
+          cash: num(body.cash ?? 0), card: num(body.card ?? 0), other: num(body.other ?? 0),
+          refunds: num(body.refunds ?? 0),
+        };
+        this.sql.exec('INSERT INTO cloud_summaries(day,updated_at,payload) VALUES(?,?,?) ON CONFLICT(day) DO UPDATE SET updated_at=excluded.updated_at,payload=excluded.payload',
+          day, Date.now(), JSON.stringify(payload));
+        this.audit(user, 'sync.summary', 'summary', 0, { day }, this.branchFor(user).id);
+        return json({ ok: true, day, summary: payload });
+      }
+    }
     // ---------- reports ----------
+    if (path === '/api/pos/stats' && method === 'GET') {
+      const user = await this.requireUser(request, 'pos.use');
+      const branch = this.branchFor(user, url.searchParams.get('branch'));
+      const since = Date.now() - 60 * 24 * 3600_000;
+      const frequent = this.all(`SELECT si.product_id AS id, SUM(si.qty) AS qty, COUNT(DISTINCT s.id) AS sales, MAX(s.ts) AS last_ts
+        FROM sale_items si JOIN sales s ON s.id = si.sale_id
+        WHERE s.status='completed' AND s.branch_id=? AND s.ts>=? AND si.product_id IS NOT NULL
+        GROUP BY si.product_id ORDER BY qty DESC, last_ts DESC LIMIT 60`, branch.id, since);
+      const recent = this.all(`SELECT si.product_id AS id, MAX(s.ts) AS last_ts
+        FROM sale_items si JOIN sales s ON s.id = si.sale_id
+        WHERE s.status='completed' AND s.branch_id=? AND si.product_id IS NOT NULL
+        GROUP BY si.product_id ORDER BY last_ts DESC LIMIT 30`, branch.id);
+      return json({ frequent, recent });
+    }
     if (path === '/api/reports' && method === 'GET') {
       const user = await this.requireUser(request, 'reports.view');
       return json(this.reportData(user, url));
@@ -2805,7 +2879,10 @@ export class Pos extends DurableObject {
     for (const line of body.items) {
       const product = this.one('SELECT * FROM products WHERE id=? AND active=1 AND stop_sale=0', Number(line.id));
       if (!product) throw { status: 400, code: 'invalid', message: 'A product in the cart is unavailable.' };
-      const qty = this.vInt(line.qty, 'qty', { min: 1, max: 999 });
+      const rawQty = Number(line.qty);
+      if (!Number.isFinite(rawQty) || rawQty <= 0 || rawQty > 999 || Math.abs(rawQty * 1000 - Math.round(rawQty * 1000)) > 1e-6)
+        throw { status: 400, code: 'invalid', message: 'Quantity is out of range.' };
+      const qty = Math.round(rawQty * 1000) / 1000;
       const available = this.stockAt(product.id, branch.id);
       if (!store.allow_negative && available < qty)
         throw { status: 400, code: 'out_of_stock', message: `${product.name_en} has only ${available} left.` };
@@ -2824,9 +2901,9 @@ export class Pos extends DurableObject {
       const pct = Math.max(0, Math.min(100, Number(line.discount ?? product.discount ?? 0)));
       const price = Math.round(basePrice * (100 - pct) / 100);
       const note = this.vStr(line.note ?? '', 'note', { max: 200 });
-      items.push({ product, qty, price, cost: product.cost, tax: vatEnabled ? (Number(product.tax) || 0) : 0, note });
+      items.push({ product, qty, price, cost: product.cost, tax: vatEnabled ? (Number(product.tax) || 0) : 0, note, lineTotal: Math.round(price * qty) });
     }
-    let gross = items.reduce((sum, { price, qty }) => sum + price * qty, 0);
+    let gross = items.reduce((sum, it) => sum + it.lineTotal, 0);
     let discount = Math.max(0, this.vInt(body.discount ?? 0, 'discount', { max: 100_000_000 }));
     if (body.discount_pct !== undefined) {
       const pct = Math.max(0, Math.min(100, Number(body.discount_pct) || 0));
@@ -2866,7 +2943,7 @@ export class Pos extends DurableObject {
     const iso = riyadhIso();
     const saleUuid = uuid();
     const itemsOut = items.map(({ product, qty, price, cost, tax, note }) => {
-      const lineTotal = price * qty;
+      const lineTotal = Math.round(price * qty);
       const lineVat = tax > 0 ? Math.round((lineTotal * 15) / 115) : 0;
       return {
         product_id: product.id, name_ar: product.name_ar, name_en: product.name_en, qty,
@@ -2884,7 +2961,7 @@ export class Pos extends DurableObject {
       total = signed.totals.total; const vatSigned = signed.totals.vat;
       void vatSigned;
     }
-    const taxableGross = items.reduce((sum, it) => sum + (it.tax > 0 ? it.price * it.qty : 0), 0);
+    const taxableGross = items.reduce((sum, it) => sum + (it.tax > 0 ? it.lineTotal : 0), 0);
     const taxableAfter = gross > 0 ? taxableGross - Math.round((appliedDiscount * taxableGross) / gross) : 0;
     const vat = signed ? signed.totals.vat : Math.max(0, Math.min(total, Math.round((taxableAfter * 15) / 115)));
     const net = total - vat;
@@ -3296,6 +3373,14 @@ export class Platform extends DurableObject {
         200, { 'content-disposition': `attachment; filename="all-stores-backup-${stamp}.json"` });
     }
 
+    const clearProductsMatch = /^\/api\/admin\/tenants\/(\d+)\/clear-products$/.exec(path);
+    if (clearProductsMatch && method === 'POST') {
+      const tenant = this.one('SELECT * FROM tenants WHERE id=?', Number(clearProductsMatch[1]));
+      if (!tenant) throw { status: 404, code: 'not_found', message: 'Store not found.' };
+      const stub = this.env.POS.get(this.env.POS.idFromName(tenant.do_name));
+      const result = await stub.adminClearProducts();
+      return json({ ok: true, ...result });
+    }
     const tenantAction = /^\/api\/admin\/tenants\/(\d+)\/(password|active|backup|features|subscription)$/.exec(path);
     if (tenantAction) {
       const tenant = this.one('SELECT * FROM tenants WHERE id=?', Number(tenantAction[1]));
