@@ -130,6 +130,9 @@ CREATE TABLE IF NOT EXISTS change_requests(
   label TEXT NOT NULL DEFAULT '', requested_by TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending',
   decided_at INTEGER
 );
+CREATE TABLE IF NOT EXISTS pending_restores(
+  request_id INTEGER PRIMARY KEY, payload TEXT NOT NULL, created_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS settlements(
   day TEXT NOT NULL, method TEXT NOT NULL DEFAULT 'card', amount INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '',
   PRIMARY KEY(day, method)
@@ -201,7 +204,7 @@ const DEFAULT_SETTINGS = {
 const DEFAULT_TENANT = 'sns';
 // Stores can never delete or reset their own data. They file a request and the platform admin decides.
 const APPROVAL_REQUIRED = { status: 403, code: 'approval_required', message: 'Restoring or resetting account data needs approval. Submit a request to the administrator.' };
-const REQUEST_KINDS = ['reset_account'];
+const REQUEST_KINDS = ['reset_account', 'restore'];
 const FEATURE_DEFS = [
   { key: 'dashboard', label: 'Dashboard' },
   { key: 'pos', label: 'Point of sale' },
@@ -620,12 +623,123 @@ export class Pos extends DurableObject {
   adminRequests() {
     return this.all("SELECT * FROM change_requests WHERE status='pending' ORDER BY id");
   }
+  restoreBackup(user, data) {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw { status: 400, code: 'invalid', message: 'That file is not a SnS backup. Choose the backup file you saved earlier.' };
+    const products = Array.isArray(data.products) ? data.products : [];
+    const list = (key) => (Array.isArray(data[key]) ? data[key] : []);
+    const stockLevels = list('stock_levels');
+    const stockMoves = list('stock_moves');
+    const customers = list('customers');
+    const suppliers = list('suppliers');
+    const purchases = list('purchases');
+    const purchaseItems = list('purchase_items');
+    const purchasePayments = list('purchase_payments');
+    const expenses = list('expenses');
+    const sales = Array.isArray(data.sales) ? data.sales : [];
+    const saleItems = Array.isArray(data.sale_items) ? data.sale_items : [];
+    const payments = list('payments');
+    const returns = list('returns');
+    const returnItems = list('return_items');
+    const settings = data.settings && typeof data.settings === 'object' ? data.settings : null;
+    if (!products.length && !sales.length && !settings)
+      throw { status: 400, code: 'empty', message: 'This backup file is empty. Choose a backup that contains your store data.' };
+    const counts = this.ctx.storage.transactionSync(() => {
+      let restored = { products: 0, sales: 0, sale_items: 0 };
+      if (products.length) {
+        this.sql.exec('DELETE FROM products');
+        restored.products = this.restoreRows('products', products);
+      }
+      if (stockLevels.length) {
+        this.sql.exec('DELETE FROM stock_levels');
+        restored.stock_levels = this.restoreRows('stock_levels', stockLevels);
+      } else if (products.length) {
+        // Older backups only carried products.stock: seed the branch stock so quantities survive.
+        const branch = this.one('SELECT id FROM branches ORDER BY id LIMIT 1');
+        const branchId = branch ? branch.id : 1;
+        let seeded = 0;
+        for (const p of products) {
+          if (p?.id == null || p.stock == null) continue;
+          this.sql.exec('INSERT INTO stock_levels(product_id,branch_id,qty) VALUES(?,?,?) ON CONFLICT(product_id,branch_id) DO UPDATE SET qty=excluded.qty',
+            p.id, branchId, Number(p.stock) || 0);
+          seeded++;
+        }
+        if (seeded) restored.stock_levels = seeded;
+      }
+      if (stockMoves.length) {
+        this.sql.exec('DELETE FROM stock_moves');
+        restored.stock_moves = this.restoreRows('stock_moves', stockMoves);
+      }
+      if (customers.length) {
+        this.sql.exec('DELETE FROM customers');
+        restored.customers = this.restoreRows('customers', customers);
+      }
+      if (suppliers.length) {
+        this.sql.exec('DELETE FROM suppliers');
+        restored.suppliers = this.restoreRows('suppliers', suppliers);
+      }
+      if (purchases.length || purchaseItems.length || purchasePayments.length) {
+        this.sql.exec('DELETE FROM purchase_items');
+        this.sql.exec('DELETE FROM purchase_payments');
+        this.sql.exec('DELETE FROM purchases');
+        restored.purchases = this.restoreRows('purchases', purchases);
+        restored.purchase_items = this.restoreRows('purchase_items', purchaseItems);
+        restored.purchase_payments = this.restoreRows('purchase_payments', purchasePayments);
+      }
+      if (expenses.length) {
+        this.sql.exec('DELETE FROM expenses');
+        restored.expenses = this.restoreRows('expenses', expenses);
+      }
+      if (sales.length || saleItems.length) {
+        this.sql.exec('DELETE FROM sale_items');
+        this.sql.exec('DELETE FROM sales');
+        restored.sales = this.restoreRows('sales', sales);
+        restored.sale_items = this.restoreRows('sale_items', saleItems);
+        const maxSeq = sales.reduce((max, s) => {
+          const digits = /(\d+)\s*$/.exec(String(s?.number || ''));
+          return digits ? Math.max(max, Number(digits[1])) : max;
+        }, 0);
+        if (maxSeq) this.setSetting('sequence', maxSeq);
+      }
+      if (payments.length) {
+        this.sql.exec('DELETE FROM payments');
+        restored.payments = this.restoreRows('payments', payments);
+      }
+      if (returns.length || returnItems.length) {
+        this.sql.exec('DELETE FROM return_items');
+        this.sql.exec('DELETE FROM returns');
+        restored.returns = this.restoreRows('returns', returns);
+        restored.return_items = this.restoreRows('return_items', returnItems);
+      }
+      if (settings) {
+        for (const key of ['seller', 'store', 'receipt']) {
+          if (settings[key] && typeof settings[key] === 'object')
+            this.setSetting(key, { ...(DEFAULT_SETTINGS[key] || {}), ...settings[key] });
+        }
+        if (typeof settings.prefix === 'string' && settings.prefix.trim())
+          this.setSetting('prefix', this.vStr(settings.prefix, 'prefix', { max: 12 }) || 'SNS');
+      }
+      return restored;
+    });
+  this.audit(user, 'settings.restore', 'backup', null, counts);
+  return counts;
+}
   adminDecide(id, approve) {
     const req = this.one("SELECT * FROM change_requests WHERE id=? AND status='pending'", Number(id));
     if (!req) throw { status: 404, code: 'not_found', message: 'Request not found or already decided.' };
     if (!approve) {
+      if (req.kind === 'restore') this.sql.exec('DELETE FROM pending_restores WHERE request_id=?', req.id);
       this.sql.exec("UPDATE change_requests SET status='rejected', decided_at=? WHERE id=?", Date.now(), req.id);
       return { ok: true, status: 'rejected' };
+    }
+    if (req.kind === 'restore') {
+      const pending = this.one('SELECT payload FROM pending_restores WHERE request_id=?', req.id);
+      if (!pending) throw { status: 404, code: 'not_found', message: 'The restore file for this request is missing.' };
+      let data;
+      try { data = JSON.parse(pending.payload); } catch { throw { status: 400, code: 'invalid', message: 'The restore file could not be read.' }; }
+      const counts = this.restoreBackup({ name: req.requested_by || 'platform-admin' }, data);
+      this.sql.exec('DELETE FROM pending_restores WHERE request_id=?', req.id);
+      this.sql.exec("UPDATE change_requests SET status='approved', decided_at=? WHERE id=?", Date.now(), req.id);
+      return { ok: true, status: 'approved', restored: counts };
     }
     this.ctx.storage.transactionSync(() => {
       const target = req.target_id;
@@ -1371,15 +1485,34 @@ export class Pos extends DurableObject {
       const kind = String(body.kind || '');
       if (!REQUEST_KINDS.includes(kind)) throw { status: 400, code: 'invalid', message: 'Unknown request.' };
       const perm = { delete_product: 'products.manage', delete_customer: 'customers.balance', delete_employee: 'employees.manage',
-        delete_expense: 'expenses.manage', reset_account: 'settings.manage' }[kind];
+        delete_expense: 'expenses.manage', reset_account: 'settings.manage', restore: 'settings.manage' }[kind];
       if (!user.permissions.includes(perm)) throw { status: 403, code: 'permission', message: 'You do not have permission for this action.' };
-      const targetId = kind === 'reset_account' ? null : Number(body.target_id);
-      if (kind !== 'reset_account' && !Number.isInteger(targetId)) throw { status: 400, code: 'invalid', message: 'Choose what to delete.' };
-      const label = this.vStr(body.label ?? '', 'label', { max: 200 });
+      const noTarget = kind === 'reset_account' || kind === 'restore';
+      const targetId = noTarget ? null : Number(body.target_id);
+      if (!noTarget && !Number.isInteger(targetId)) throw { status: 400, code: 'invalid', message: 'Choose what to delete.' };
+      let restorePayload = '';
+      let label = this.vStr(body.label ?? '', 'label', { max: 200 });
+      if (kind === 'restore') {
+        const data = body.backup && typeof body.backup === 'object' && !Array.isArray(body.backup) ? body.backup : null;
+        if (!data) throw { status: 400, code: 'invalid', message: 'That file is not a SnS backup. Choose the backup file you saved earlier.' };
+        const products = Array.isArray(data.products) ? data.products : [];
+        const sales = Array.isArray(data.sales) ? data.sales : [];
+        const settings = data.settings && typeof data.settings === 'object' ? data.settings : null;
+        if (!products.length && !sales.length && !settings)
+          throw { status: 400, code: 'empty', message: 'This backup file is empty. Choose a backup that contains your store data.' };
+        restorePayload = JSON.stringify(data);
+        if (restorePayload.length > 1_500_000)
+          throw { status: 413, code: 'busy', message: 'This backup is too large to send online. Use the Windows app to restore large backups.' };
+        if (!label) label = `Restore backup (${products.length} products, ${sales.length} sales)`.slice(0, 200);
+      }
       const dup = this.one("SELECT id FROM change_requests WHERE status='pending' AND kind=? AND COALESCE(target_id,0)=?", kind, targetId || 0);
       if (dup) return json({ ok: true, id: dup.id, duplicate: true });
       const id = this.run('INSERT INTO change_requests(ts,kind,target_id,label,requested_by) VALUES(?,?,?,?,?)',
         Date.now(), kind, targetId, label, user.name || 'owner');
+      if (kind === 'restore') {
+        this.sql.exec('INSERT INTO pending_restores(request_id,payload,created_at) VALUES(?,?,?) ON CONFLICT(request_id) DO UPDATE SET payload=excluded.payload,created_at=excluded.created_at',
+          id, restorePayload, Date.now());
+      }
       this.audit(user, 'request.submit', 'request', id, { kind, label });
       return json({ ok: true, id }, 201);
     }
@@ -1421,103 +1554,7 @@ export class Pos extends DurableObject {
       if (hasProducts || hasSales) throw APPROVAL_REQUIRED;
       const body = await this.readBody(request);
       const data = body?.backup && typeof body.backup === 'object' ? body.backup : body;
-      if (!data || typeof data !== 'object' || Array.isArray(data)) throw { status: 400, code: 'invalid', message: 'That file is not a SnS backup. Choose the backup file you saved earlier.' };
-      const products = Array.isArray(data.products) ? data.products : [];
-      const list = (key) => (Array.isArray(data[key]) ? data[key] : []);
-      const stockLevels = list('stock_levels');
-      const stockMoves = list('stock_moves');
-      const customers = list('customers');
-      const suppliers = list('suppliers');
-      const purchases = list('purchases');
-      const purchaseItems = list('purchase_items');
-      const purchasePayments = list('purchase_payments');
-      const expenses = list('expenses');
-      const sales = Array.isArray(data.sales) ? data.sales : [];
-      const saleItems = Array.isArray(data.sale_items) ? data.sale_items : [];
-      const payments = list('payments');
-      const returns = list('returns');
-      const returnItems = list('return_items');
-      const settings = data.settings && typeof data.settings === 'object' ? data.settings : null;
-      if (!products.length && !sales.length && !settings)
-        throw { status: 400, code: 'empty', message: 'This backup file is empty. Choose a backup that contains your store data.' };
-      const counts = this.ctx.storage.transactionSync(() => {
-        let restored = { products: 0, sales: 0, sale_items: 0 };
-        if (products.length) {
-          this.sql.exec('DELETE FROM products');
-          restored.products = this.restoreRows('products', products);
-        }
-        if (stockLevels.length) {
-          this.sql.exec('DELETE FROM stock_levels');
-          restored.stock_levels = this.restoreRows('stock_levels', stockLevels);
-        } else if (products.length) {
-          // Older backups only carried products.stock: seed the branch stock so quantities survive.
-          const branch = this.one('SELECT id FROM branches ORDER BY id LIMIT 1');
-          const branchId = branch ? branch.id : 1;
-          let seeded = 0;
-          for (const p of products) {
-            if (p?.id == null || p.stock == null) continue;
-            this.sql.exec('INSERT INTO stock_levels(product_id,branch_id,qty) VALUES(?,?,?) ON CONFLICT(product_id,branch_id) DO UPDATE SET qty=excluded.qty',
-              p.id, branchId, Number(p.stock) || 0);
-            seeded++;
-          }
-          if (seeded) restored.stock_levels = seeded;
-        }
-        if (stockMoves.length) {
-          this.sql.exec('DELETE FROM stock_moves');
-          restored.stock_moves = this.restoreRows('stock_moves', stockMoves);
-        }
-        if (customers.length) {
-          this.sql.exec('DELETE FROM customers');
-          restored.customers = this.restoreRows('customers', customers);
-        }
-        if (suppliers.length) {
-          this.sql.exec('DELETE FROM suppliers');
-          restored.suppliers = this.restoreRows('suppliers', suppliers);
-        }
-        if (purchases.length || purchaseItems.length || purchasePayments.length) {
-          this.sql.exec('DELETE FROM purchase_items');
-          this.sql.exec('DELETE FROM purchase_payments');
-          this.sql.exec('DELETE FROM purchases');
-          restored.purchases = this.restoreRows('purchases', purchases);
-          restored.purchase_items = this.restoreRows('purchase_items', purchaseItems);
-          restored.purchase_payments = this.restoreRows('purchase_payments', purchasePayments);
-        }
-        if (expenses.length) {
-          this.sql.exec('DELETE FROM expenses');
-          restored.expenses = this.restoreRows('expenses', expenses);
-        }
-        if (sales.length || saleItems.length) {
-          this.sql.exec('DELETE FROM sale_items');
-          this.sql.exec('DELETE FROM sales');
-          restored.sales = this.restoreRows('sales', sales);
-          restored.sale_items = this.restoreRows('sale_items', saleItems);
-          const maxSeq = sales.reduce((max, s) => {
-            const digits = /(\d+)\s*$/.exec(String(s?.number || ''));
-            return digits ? Math.max(max, Number(digits[1])) : max;
-          }, 0);
-          if (maxSeq) this.setSetting('sequence', maxSeq);
-        }
-        if (payments.length) {
-          this.sql.exec('DELETE FROM payments');
-          restored.payments = this.restoreRows('payments', payments);
-        }
-        if (returns.length || returnItems.length) {
-          this.sql.exec('DELETE FROM return_items');
-          this.sql.exec('DELETE FROM returns');
-          restored.returns = this.restoreRows('returns', returns);
-          restored.return_items = this.restoreRows('return_items', returnItems);
-        }
-        if (settings) {
-          for (const key of ['seller', 'store', 'receipt']) {
-            if (settings[key] && typeof settings[key] === 'object')
-              this.setSetting(key, { ...(DEFAULT_SETTINGS[key] || {}), ...settings[key] });
-          }
-          if (typeof settings.prefix === 'string' && settings.prefix.trim())
-            this.setSetting('prefix', this.vStr(settings.prefix, 'prefix', { max: 12 }) || 'SNS');
-        }
-        return restored;
-      });
-      this.audit(user, 'settings.restore', 'backup', null, counts, null);
+      const counts = this.restoreBackup(user, data);
       return json({ restored: counts });
     }
 
