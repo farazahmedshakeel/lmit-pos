@@ -45,6 +45,10 @@ const MESSAGES = {
     en: "You don't have permission to do this. Ask the store owner to allow it.",
     ar: 'لا تملك صلاحية تنفيذ هذا الإجراء. اطلب من صاحب المتجر السماح به.',
   },
+  readonly: {
+    en: 'This store runs on the SnS PoS Windows app. The online page is for viewing sales only.',
+    ar: 'هذا المتجر يعمل على تطبيق SnS PoS لـ Windows. الصفحة الإلكترونية لعرض المبيعات فقط.',
+  },
   notfound: {
     en: "We couldn't find that item. It may have been removed. Refresh the page and try again.",
     ar: 'تعذر العثور على هذا العنصر. ربما تم حذفه. حدّث الصفحة وحاول مرة أخرى.',
@@ -92,6 +96,7 @@ const CODE_TO_KEY = {
   store_inactive: 'subscription',
   not_found: 'notfound',
   feature_disabled: 'permission',
+  online_readonly: 'readonly',
   permission: 'permission',
   forbidden: 'permission',
   slow_down: 'rate',

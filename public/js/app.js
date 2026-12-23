@@ -30,7 +30,7 @@ const state = {
   reportKind: 'sales_daily', reportRows: null, reportRange: { from: todayStr(), to: todayStr() },
   range: { from: todayStr(), to: todayStr() },
   settingsTab: localStorage.getItem('pos_settings_tab') || 'store', taxReport: null, taxRange: null,
-  businessCategory: '', needsDesktop: false, desktopPromptShown: false,
+  businessCategory: '', needsDesktop: false, desktopPromptShown: false, onlineReadOnly: false, cloudSummaries: null,
   internetOnline: typeof navigator === 'undefined' ? true : navigator.onLine,
 };
 
@@ -654,6 +654,7 @@ async function boot() {
     state.needsOnboarding = !!s.needsOnboarding;
     state.businessCategory = s.businessCategory || '';
     state.needsDesktop = !!s.needsDesktop;
+    state.onlineReadOnly = !!s.onlineReadOnly;
     state.authed = s.authed;
     state.features = Array.isArray(s.features) ? s.features : null;
     state.subscription = s.subscription || null;
@@ -668,10 +669,16 @@ async function boot() {
   if (state.authed && state.needsOnboarding) { await renderOnboarding(); return; }
   let draftRestored = false;
   if (state.authed) {
-    await loadData(); state.dataReady = true;
-    draftRestored = restorePosDraft();
-    if (draftRestored) { state.view = 'pos'; state.focusScan = true; }
-    if (state.productsTruncated) setTimeout(() => toast(setupText('قائمة المنتجات كبيرة. استخدم تطبيق SnS PoS لـ Windows للكتالوج الكامل.', 'The product list is large. Use the SnS PoS Windows app for the full catalogue.')), 1200);
+    if (state.onlineReadOnly) {
+      // Online page for a Windows-app store: read the synced daily totals only.
+      state.dataReady = true;
+      state.view = 'dashboard';
+    } else {
+      await loadData(); state.dataReady = true;
+      draftRestored = restorePosDraft();
+      if (draftRestored) { state.view = 'pos'; state.focusScan = true; }
+      if (state.productsTruncated) setTimeout(() => toast(setupText('قائمة المنتجات كبيرة. استخدم تطبيق SnS PoS لـ Windows للكتالوج الكامل.', 'The product list is large. Use the SnS PoS Windows app for the full catalogue.')), 1200);
+    }
   }
   render();
   if (window.snsDesktop) checkInternetStatus().then((online) => {
@@ -679,14 +686,14 @@ async function boot() {
     state.internetOnline = online;
     if (state.view === 'advanced' && state.authed && state.dataReady) render();
   }).catch(() => {});
-  if (state.authed && state.dataReady && state.needsDesktop) setTimeout(() => maybeShowDesktopPrompt(), 900);
+  if (!state.onlineReadOnly && state.authed && state.dataReady && state.needsDesktop) setTimeout(() => maybeShowDesktopPrompt(), 900);
   if (draftRestored) setTimeout(() => toast(t('pos_draft_restored')), 300);
 }
 
 // Big formats (grocery, supermarket, pharmacy, wholesale, or 8000+ products)
 // continue on the Windows app. Small formats can stay in the browser.
 function maybeShowDesktopPrompt() {
-  if (!state.needsDesktop || window.snsDesktop || state.desktopPromptShown) return;
+  if (!state.needsDesktop || state.onlineReadOnly || window.snsDesktop || state.desktopPromptShown) return;
   try { if (sessionStorage.getItem('pos_desktop_prompt') === '1') return; } catch { /* ignore */ }
   state.desktopPromptShown = true;
   try { sessionStorage.setItem('pos_desktop_prompt', '1'); } catch { /* ignore */ }
@@ -1435,7 +1442,10 @@ function render() {
     sales: 'sales', customers: 'sales', suppliers: 'sales', purchases: 'sales', expenses: 'sales', cash: 'sales',
     employees: 'settings', branches: 'settings', settings: 'settings',
   };
-  const allowed = (id) => !state.features || state.features.includes(featureOf[id]);
+  const onlineTabs = ['dashboard', 'sales', 'reports'];
+  const allowed = (id) => state.onlineReadOnly
+    ? onlineTabs.includes(id)
+    : (!state.features || state.features.includes(featureOf[id]));
   const groups = [
     ['nav_sales_group', ['dashboard', 'pos', 'sales', 'customers']],
     ['nav_stock_group', ['inventory', 'purchases', 'suppliers']],
@@ -1463,10 +1473,10 @@ function render() {
         <div class="side-brand"><img class="side-logo" src="/brand/social/sns-pos-sidebar-dark-1700x780.png" alt="SnS POS" width="918" height="565"></div>
         <nav class="side-nav">${nav}</nav>
         <div class="side-foot">
-          ${branchPicker}
+          ${state.onlineReadOnly ? '' : branchPicker}
           <span class="who">${esc(state.user?.name || '')}</span>
-          <button class="ghost quick-launch" id="quick-btn">${t('quick_actions')} <kbd>Ctrl K</kbd></button>
-          ${alertsUI ? alertsUI.bellHtml() : ''}
+          ${state.onlineReadOnly ? '' : `<button class="ghost quick-launch" id="quick-btn">${t('quick_actions')} <kbd>Ctrl K</kbd></button>`}
+          ${state.onlineReadOnly ? '' : (alertsUI ? alertsUI.bellHtml() : '')}
           <button class="ghost" id="lang-btn">${t('lang')}</button>
           <button class="ghost" id="logout-btn">${t('logout')}</button>
         </div>
@@ -1518,6 +1528,11 @@ function render() {
 function renderView() {
   if (state.view === 'none')
     return `<div class="card"><h2>${state.lang === 'ar' ? 'لا توجد أقسام مفعّلة' : 'No sections enabled'}</h2><p class="muted">${state.lang === 'ar' ? 'تواصل مع مالك المنصة لتفعيل الأقسام.' : 'Contact the platform owner to enable sections for this store.'}</p></div>`;
+  if (state.onlineReadOnly) {
+    if (state.view === 'sales') return viewCloudSales();
+    if (state.view === 'reports') return viewReportsPro();
+    return viewCloudDashboard();
+  }
   if (state.view === 'pos') return viewPos();
   if (state.view === 'inventory' || state.view === 'products') return viewInventory();
   if (state.view === 'sales') return viewSales();
@@ -1621,9 +1636,17 @@ function renderAuth() {
       state.authed = true;
       const session = await api('GET', '/api/state');
       state.needsOnboarding = !!session.needsOnboarding;
+      state.onlineReadOnly = !!session.onlineReadOnly;
       state.subscription = session.subscription || state.subscription;
       state.user = session.user || state.user;
+      state.branches = Array.isArray(session.branches) ? session.branches : state.branches;
       if (state.needsOnboarding) { await renderOnboarding(); return; }
+      if (state.onlineReadOnly) {
+        state.dataReady = true;
+        state.view = 'dashboard';
+        render();
+        return;
+      }
       await loadData();
       state.dataReady = true;
       render();
@@ -2876,7 +2899,6 @@ async function submitSale(extra = {}, opts = {}) {
     else {
       const preview = printing && printing.getPrintMode && printing.getPrintMode() === 'preview';
       showReceipt(res.sale, res.items, !preview);
-      if (window.snsDesktop) setTimeout(() => { syncCloudSilently(); }, 1200);
     }
     // The completed bill is no longer an open draft.
     try { recovery?.clear(); } catch { /* ignore */ }
@@ -4194,7 +4216,7 @@ function viewSettings() {
       ${alertsUI ? alertsUI.settingsCard() : ''}
       <div class="card" id="cloud-sync-card" style="margin-top:12px">
         <h2>${setupText('ملخص المبيعات السحابي', 'Cloud sales summary')}</h2>
-        <p class="muted" style="font-size:12.5px">${setupText('يرسل إجمالي اليوم فقط إلى متجرك الإلكتروني. لا تُرسل أسماء المنتجات ولا الفواتير.', 'Sends today totals only to your online store. No product names or invoices are sent.')}</p>
+        <p class="muted" style="font-size:12.5px">${setupText('يرسل إجمالي كل يوم إلى متجرك الإلكتروني في نهاية اليوم. لا تُرسل أسماء المنتجات ولا الفواتير.', 'Sends each day totals to your online store at the end of the day. No product names or invoices are sent.')}</p>
         <div class="err" id="cloud-sync-err" hidden></div>
         <div class="settings-form-grid">
           <label class="field span-2"><span>${setupText('رابط المتجر الإلكتروني', 'Online store link')}</span><input id="cloud-url" dir="ltr" placeholder="https://example.com/s/my-store"></label>
@@ -4709,6 +4731,109 @@ function viewDashboard() {
         </tbody></table>
       </section>
     </div>`;
+}
+
+// ---------- online read-only view for stores that run on the Windows app ----------
+async function loadCloudSummaries() {
+  const res = await api('GET', '/api/sync/summary');
+  state.cloudSummaries = Array.isArray(res.summaries) ? res.summaries : [];
+}
+function cloudSummaryRows() {
+  return (state.cloudSummaries || []).filter((r) => r.day >= state.range.from && r.day <= state.range.to);
+}
+function cloudSalesTable(rows) {
+  const sum = (key) => rows.reduce((acc, r) => acc + (Number(r[key]) || 0), 0);
+  const body = rows.length ? rows.map((r) => `<tr>
+      <td>${esc(r.day)}</td><td>${Number(r.sales_count) || 0}</td>
+      <td>${money(r.gross)}</td><td>${money(r.discount || 0)}</td><td>${money(r.net)}</td>
+      <td>${money(r.vat)}</td><td>${money(r.total)}</td><td>${money(r.refunds || 0)}</td>
+      <td>${money(r.cash || 0)}</td><td>${money(r.card || 0)}</td><td>${money(r.other || 0)}</td>
+    </tr>`).join('')
+    : `<tr><td colspan="11" class="muted" style="text-align:center;padding:26px">${t('no_data')}</td></tr>`;
+  const foot = rows.length ? `<tfoot><tr class="rep-total">
+      <td><b>${esc(t('total'))}</b></td><td><b>${sum('sales_count')}</b></td>
+      <td><b>${money(sum('gross'))}</b></td><td><b>${money(sum('discount'))}</b></td><td><b>${money(sum('net'))}</b></td>
+      <td><b>${money(sum('vat'))}</b></td><td><b>${money(sum('total'))}</b></td><td><b>${money(sum('refunds'))}</b></td>
+      <td><b>${money(sum('cash'))}</b></td><td><b>${money(sum('card'))}</b></td><td><b>${money(sum('other'))}</b></td>
+    </tr></tfoot>` : '';
+  return `<div style="overflow:auto"><table class="list">
+    <thead><tr><th>${setupText('اليوم', 'Day')}</th><th>${t('sales_count')}</th><th>${t('gross_t')}</th><th>${t('discount_l')}</th>
+      <th>${t('net_t')}</th><th>${t('vat_t')}</th><th>${t('total')}</th><th>${t('returns_t')}</th>
+      <th>${t('cash')}</th><th>${t('card')}</th><th>${t('other')}</th></tr></thead>
+    <tbody>${body}</tbody>${foot}</table></div>`;
+}
+function viewCloudDashboard() {
+  const L = setupText;
+  const d = state.dashboard;
+  const head = `${pageHead(t('dashboard'), `
+      <input type="date" id="dash-from" value="${esc(state.range.from)}">
+      <input type="date" id="dash-to" value="${esc(state.range.to)}">
+      <button class="btn line sm" id="dash-apply">${t('apply') || t('show')}</button>`) }
+    <div class="card" style="margin-bottom:12px"><p class="muted" style="margin:0">${L('هذه الصفحة للعرض فقط. يرسل تطبيق SnS PoS لـ Windows إجمالي المبيعات في نهاية كل يوم.', 'This page is for viewing only. The SnS PoS Windows app sends the sales totals at the end of each day.')}</p></div>`;
+  if (!d) return `${head}<div class="card muted">${t('loading') || '...'}</div>`;
+  const T2 = d.totals || {};
+  const max = Math.max(1, ...d.days.map((x) => x.total));
+  const weekTotal = d.days.reduce((sum, x) => sum + x.total, 0);
+  const weekAvg = d.days.length ? Math.round(weekTotal / d.days.length) : 0;
+  const bars = d.days.map((x, i) => `<div class="bar-col${i === d.days.length - 1 ? ' today' : ''}" title="${esc(x.date)} · ${signedMoney(x.total)}">
+      <em>${x.total ? money(Math.abs(x.total)) : ''}</em>
+      <div class="bar" style="height:${Math.max(3, Math.round((Math.max(0, x.total) / max) * 100))}%"></div>
+      <span>${esc(String(x.date || '').slice(5))}</span></div>`).join('');
+  const kpi = (label, value, sub = '') => `<div class="stat"><div class="k">${esc(label)}</div><div class="v">${value}</div>${sub ? `<div class="k">${sub}</div>` : ''}</div>`;
+  return `${head}
+    <div class="stats">
+      ${kpi(t('today_sales'), signedSar(T2.netSales ?? T2.total ?? 0), `${T2.count || 0} ${t('transactions')}`)}
+      ${kpi(t('gross_sales'), signedSar(T2.grossNet ?? T2.gross ?? 0))}
+      ${kpi(t('returns_t'), sar(T2.returns || 0))}
+      ${kpi(t('cash_t'), signedSar(T2.cash || 0))}
+      ${kpi(t('card_t'), signedSar(T2.card || 0))}
+      ${kpi(t('vat_t'), sar(T2.vat || 0))}
+    </div>
+    <section class="card" style="margin-bottom:12px">
+      <h2>${t('sales')} · 7</h2>
+      <div class="week-sum"><div><span>${t('total')}</span><b>${signedSar(weekTotal)}</b></div><div><span>${state.lang === 'ar' ? 'المتوسط اليومي' : 'Daily average'}</span><b>${signedSar(weekAvg)}</b></div></div>
+      <div class="bars">${bars}</div>
+    </section>
+    <section class="card">
+      <h2>${t('sales')}</h2>
+      ${cloudSalesTable(cloudSummaryRows())}
+    </section>`;
+}
+function wireCloudDashboard() {
+  if (!state.dashboard || !state.cloudSummaries) {
+    Promise.all([loadDashboard(), loadCloudSummaries()]).then(() => render()).catch((e) => toast(e.message, true));
+    return;
+  }
+  document.getElementById('dash-apply')?.addEventListener('click', async () => {
+    state.range.from = document.getElementById('dash-from').value || todayStr();
+    state.range.to = document.getElementById('dash-to').value || todayStr();
+    state.dashboard = null;
+    try { await Promise.all([loadDashboard(), loadCloudSummaries()]); } catch (e) { toast(e.message, true); }
+    render();
+  });
+}
+function viewCloudSales() {
+  return `
+  <div class="card">
+    <h2>${t('sales')}</h2>
+    <div class="row" style="margin-bottom:12px">
+      <label class="field grow"><span>${t('from')}</span><input type="date" id="sale-from" value="${state.range.from}"></label>
+      <label class="field grow"><span>${t('to')}</span><input type="date" id="sale-to" value="${state.range.to}"></label>
+      <button class="btn" id="sale-apply" style="margin-top:18px">${t('apply')}</button>
+    </div>
+    ${cloudSalesTable(cloudSummaryRows())}
+  </div>`;
+}
+function wireCloudSales() {
+  if (!state.cloudSummaries) {
+    loadCloudSummaries().then(() => render()).catch((e) => { state.cloudSummaries = []; toast(e.message, true); render(); });
+    return;
+  }
+  document.getElementById('sale-apply')?.addEventListener('click', () => {
+    state.range.from = document.getElementById('sale-from').value || todayStr();
+    state.range.to = document.getElementById('sale-to').value || todayStr();
+    render();
+  });
 }
 
 function wireDashboard() {
@@ -5546,7 +5671,7 @@ function viewReportsPro() {
     <div class="card">
       <div class="row" style="margin-bottom:12px;flex-wrap:wrap">
         <label class="field grow"><span>${t('report_kind')}</span><select id="rep-kind">
-          ${REPORT_KINDS.map((k) => `<option value="${k}"${k === state.reportKind ? ' selected' : ''}>${reportLabel(k)}</option>`).join('')}
+          ${(state.onlineReadOnly ? ['sales_daily', 'payments', 'vat'] : REPORT_KINDS).map((k) => `<option value="${k}"${k === state.reportKind ? ' selected' : ''}>${reportLabel(k)}</option>`).join('')}
         </select></label>
         <label class="field"><span>${t('from')}</span><input type="date" id="rep-from" value="${state.reportRange.from}"></label>
         <label class="field"><span>${t('to')}</span><input type="date" id="rep-to" value="${state.reportRange.to}"></label>
@@ -5940,16 +6065,6 @@ function wireReceiptPreviewToggle() {
   }));
   sync();
 }
-async function syncCloudSilently() {
-  if (!window.snsDesktop) return;
-  try {
-    const status = await fetch('/local-cloud/status', { cache: 'no-store' });
-    if (!status.ok) return;
-    const info = await status.json();
-    if (!info.connected) return;
-    await fetch('/local-cloud/sync', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
-  } catch { /* try again after the next sale */ }
-}
 async function wireCloudSync() {
   const card = document.getElementById('cloud-sync-card');
   if (!card) return;
@@ -5982,7 +6097,6 @@ async function wireCloudSync() {
     passEl.value = '';
     paintStatus(data);
     toast(setupText('تم ربط المتجر الإلكتروني', 'Online store connected'));
-    syncCloudSilently();
   });
   document.getElementById('cloud-sync-now')?.addEventListener('click', async () => {
     showErr('');
@@ -6066,6 +6180,12 @@ render = function () {
   oldRender();
   // Wire handlers only when the app shell is actually on screen.
   if (!state.authed || state.needsOnboarding || !state.dataReady) return;
+  if (state.onlineReadOnly) {
+    if (state.view === 'sales') wireCloudSales();
+    else if (state.view === 'reports') wireReportsPro();
+    else if (state.view === 'dashboard') wireCloudDashboard();
+    return;
+  }
   document.querySelector('.workspace')?.classList.toggle('pos-wide', state.view === 'pos');
   if (state.view === 'pos') wirePos();
   else if (state.view === 'inventory') wireInventory();
@@ -6092,14 +6212,14 @@ boot().then(() => {
   alertsUI = initAlerts({ state, api, toast, openModal, closeModal, sar, can, esc, render: () => render(), navigate: (view) => { state.view = view; render(); } });
   recovery = initRecovery({ state, render: () => render(), openModal, closeModal, toast, sar, money, esc });
   offline = initOffline({ state, api, toast, render: () => render(), loadData, openModal, closeModal, sar, esc });
-  if (state.authed && state.dataReady) {
+  if (state.authed && state.dataReady && !state.onlineReadOnly) {
     printing.loadPrinters().catch(() => {});
     alertsUI.load();
     if (state.view === 'settings') printersUI.initSection();
     alertsUI.wireBell();
     setTimeout(() => recovery.offer(), 400);
   }
-  setInterval(() => { if (state.authed && state.dataReady) alertsUI.load(); }, 60000);
+  setInterval(() => { if (state.authed && state.dataReady && !state.onlineReadOnly) alertsUI.load(); }, 60000);
   offline.flush();
 });
 

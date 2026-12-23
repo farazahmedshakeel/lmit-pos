@@ -59,7 +59,7 @@ function serveStatic(publicDir, pathname) {
   });
 }
 
-export async function startLocalServer({ dataDir, publicDir, adminOnly = false, noLogin = false, onlineLock = false, port = 0, netFetch = null }) {
+export async function startLocalServer({ dataDir, publicDir, adminOnly = false, noLogin = false, onlineLock = false, port = 0, netFetch = null, cloudCatchUpDelayMs = 15000 }) {
   // The Electron main process passes Chromium's network fetch so internet checks
   // and cloud sync use the same proxy, DNS and certificates as Chrome.
   const internetFetch = typeof netFetch === 'function' ? netFetch : (typeof fetch === 'function' ? fetch : null);
@@ -469,6 +469,92 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       return done.ok;
     } catch { return false; }
   }
+  // ---------- end-of-day cloud sync ----------
+  // The Windows app sends one small daily summary to the online store at the end
+  // of the day. Sales are never uploaded one by one, and nothing is sent after
+  // each sale. Missed days are sent when the app starts again.
+  const AUTO_SYNC_HOUR = 23;
+  const AUTO_SYNC_MINUTE = 55;
+  let cloudSyncTimer = null;
+  function localDay(ts = Date.now()) {
+    const d = new Date(ts);
+    const p2 = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
+  }
+  function summarizeDay(day) {
+    const [y, m, d] = String(day).split('-').map(Number);
+    const start = new Date(y, m - 1, d).getTime();
+    const end = new Date(y, m - 1, d + 1).getTime();
+    const row = store.sqlite.exec(`SELECT COUNT(*) AS n, COALESCE(SUM(gross),0) AS gross, COALESCE(SUM(discount),0) AS discount,
+      COALESCE(SUM(net),0) AS net, COALESCE(SUM(vat),0) AS vat, COALESCE(SUM(total),0) AS total,
+      COALESCE(SUM(CASE WHEN payment='cash' THEN total ELSE 0 END),0) AS cash,
+      COALESCE(SUM(CASE WHEN payment IN ('card','mada') THEN total ELSE 0 END),0) AS card,
+      COALESCE(SUM(CASE WHEN payment NOT IN ('cash','card','mada') THEN total ELSE 0 END),0) AS other
+      FROM sales WHERE status='completed' AND ts>=? AND ts<?`, start, end).toArray()[0] || {};
+    const refunds = store.sqlite.exec('SELECT COALESCE(SUM(total),0) AS n FROM returns WHERE ts>=? AND ts<?', start, end).toArray()[0]?.n || 0;
+    return {
+      day, currency: 'SAR',
+      sales_count: Number(row.n) || 0, gross: Number(row.gross) || 0, discount: Number(row.discount) || 0,
+      net: Number(row.net) || 0, vat: Number(row.vat) || 0, total: Number(row.total) || 0,
+      cash: Number(row.cash) || 0, card: Number(row.card) || 0, other: Number(row.other) || 0,
+      refunds: Number(refunds) || 0,
+    };
+  }
+  async function sendDayToCloud(c, day) {
+    if (!c.base || !c.cookie || typeof internetFetch !== 'function') return { ok: false, offline: true };
+    const links = cloudEndpoints(c.base);
+    const summary = summarizeDay(day);
+    const resp = await internetFetch(`${links.apiBase}/sync/summary`, {
+      method: 'POST', headers: { 'content-type': 'application/json', cookie: c.cookie, 'x-csrf-token': c.csrf || '' },
+      body: JSON.stringify(summary),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) return { ok: false, status: resp.status, data };
+    c.lastSyncAt = Date.now();
+    if (!c.lastDay || day > c.lastDay) c.lastDay = day;
+    writeCloud(c);
+    return { ok: true, summary, lastSyncAt: c.lastSyncAt, lastDay: c.lastDay };
+  }
+  async function autoSyncDay(day) {
+    const c = readCloud();
+    if (!c.base || !c.cookie || typeof internetFetch !== 'function') return;
+    try {
+      if (!c.setupSynced && await pushSetupToCloud(c)) { c.setupSynced = true; writeCloud(c); }
+      await sendDayToCloud(readCloud(), day);
+    } catch { /* try again on the next schedule */ }
+  }
+  async function catchUpSync() {
+    const c = readCloud();
+    if (!c.base || !c.cookie || typeof internetFetch !== 'function') return;
+    try {
+      if (!c.setupSynced && await pushSetupToCloud(c)) { c.setupSynced = true; writeCloud(c); }
+      const today = localDay();
+      const since = localDay(Date.now() - 7 * 86400_000);
+      const rows = store.sqlite.exec(`SELECT strftime('%Y-%m-%d', ts/1000, 'unixepoch', 'localtime') AS day, COUNT(*) AS n
+        FROM sales WHERE status='completed' AND ts>=? GROUP BY day ORDER BY day`, Date.now() - 8 * 86400_000).toArray();
+      for (const row of rows) {
+        const day = String(row.day || '');
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day >= today || day < since || !Number(row.n)) continue;
+        const current = readCloud();
+        if (current.lastDay && day <= current.lastDay) continue;
+        await sendDayToCloud(current, day);
+      }
+    } catch { /* try again later */ }
+  }
+  function scheduleDailySync() {
+    const now = new Date();
+    const next = new Date(now.getFullYear(), now.getMonth(), now.getDate(), AUTO_SYNC_HOUR, AUTO_SYNC_MINUTE, 0, 0);
+    if (next.getTime() <= now.getTime()) next.setDate(next.getDate() + 1);
+    cloudSyncTimer = setTimeout(async () => {
+      await autoSyncDay(localDay());
+      scheduleDailySync();
+    }, next.getTime() - now.getTime());
+    if (typeof cloudSyncTimer.unref === 'function') cloudSyncTimer.unref();
+  }
+  scheduleDailySync();
+  const catchUpTimer = setTimeout(() => { catchUpSync(); }, cloudCatchUpDelayMs);
+  if (typeof catchUpTimer.unref === 'function') catchUpTimer.unref();
+
   async function handleCloud(req, res, url) {
     const send = (status, data) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(data)); };
     if (url.pathname === '/local-cloud/status' && req.method === 'GET') {
@@ -499,6 +585,7 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
         const c = { ...readCloud(), base, storeUrl, email: String(body.email || '').trim(), cookie, csrf: data.csrf || '', setupSynced: false };
         writeCloud(c);
         if (await pushSetupToCloud(c)) { c.setupSynced = true; writeCloud(c); }
+        catchUpSync().catch(() => {});
         send(200, { ok: true, connected: true, url: storeUrl, email: c.email, lastSyncAt: c.lastSyncAt || 0, lastDay: c.lastDay || '' });
       } catch (error) {
         send(503, { error: { code: 'offline', message: 'Could not reach the online store. Check the internet connection and the store link.' } });
@@ -509,34 +596,16 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       const c = readCloud();
       if (!c.base || !c.cookie) { send(400, { error: { code: 'invalid', message: 'Connect the online store first.' } }); return true; }
       if (!internetFetch) { send(503, { error: { code: 'offline', message: 'This computer cannot reach the internet.' } }); return true; }
-      if (!c.setupSynced && await pushSetupToCloud(c)) { c.setupSynced = true; writeCloud(c); }
+      const body = await readBody(req).then((b) => { try { return JSON.parse(b || '{}'); } catch { return {}; } });
+      const day = /^\d{4}-\d{2}-\d{2}$/.test(String(body.day || '')) ? String(body.day) : localDay();
       try {
-        const now = new Date();
-        const p2 = (n) => String(n).padStart(2, '0');
-        const day = `${now.getFullYear()}-${p2(now.getMonth() + 1)}-${p2(now.getDate())}`;
-        const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-        const end = start + 24 * 3600_000;
-        const row = store.sqlite.exec(`SELECT COUNT(*) AS n, COALESCE(SUM(gross),0) AS gross, COALESCE(SUM(discount),0) AS discount,
-          COALESCE(SUM(net),0) AS net, COALESCE(SUM(vat),0) AS vat, COALESCE(SUM(total),0) AS total,
-          COALESCE(SUM(CASE WHEN payment='cash' THEN total ELSE 0 END),0) AS cash,
-          COALESCE(SUM(CASE WHEN payment IN ('card','mada') THEN total ELSE 0 END),0) AS card,
-          COALESCE(SUM(CASE WHEN payment NOT IN ('cash','card','mada') THEN total ELSE 0 END),0) AS other
-          FROM sales WHERE status='completed' AND ts>=? AND ts<?`, start, end).toArray()[0] || {};
-        const summary = {
-          day, currency: 'SAR',
-          sales_count: Number(row.n) || 0, gross: Number(row.gross) || 0, discount: Number(row.discount) || 0,
-          net: Number(row.net) || 0, vat: Number(row.vat) || 0, total: Number(row.total) || 0,
-          cash: Number(row.cash) || 0, card: Number(row.card) || 0, other: Number(row.other) || 0, refunds: 0,
-        };
-        const links = cloudEndpoints(c.base);
-        const resp = await internetFetch(`${links.apiBase}/sync/summary`, {
-          method: 'POST', headers: { 'content-type': 'application/json', cookie: c.cookie, 'x-csrf-token': c.csrf || '' },
-          body: JSON.stringify(summary),
-        });
-        const data = await resp.json().catch(() => ({}));
-        if (!resp.ok) { send(resp.status, { error: { code: data.error?.code || 'invalid', message: data.error?.message || 'Could not send the summary.' } }); return true; }
-        c.lastSyncAt = Date.now(); c.lastDay = day; writeCloud(c);
-        send(200, { ok: true, summary, lastSyncAt: c.lastSyncAt, lastDay: day });
+        if (!c.setupSynced && await pushSetupToCloud(c)) { c.setupSynced = true; writeCloud(c); }
+        const result = await sendDayToCloud(c, day);
+        if (!result.ok) {
+          send(result.status || 400, { error: { code: result.data?.error?.code || 'invalid', message: result.data?.error?.message || 'Could not send the summary.' } });
+          return true;
+        }
+        send(200, { ok: true, summary: result.summary, lastSyncAt: result.lastSyncAt, lastDay: result.lastDay });
       } catch (error) {
         send(503, { error: { code: 'offline', message: 'Could not reach the online store. Your sales are safe on this computer.' } });
       }
@@ -631,6 +700,8 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     createBackup,
     close: () => new Promise((resolve) => {
       clearInterval(backupTimer);
+      if (cloudSyncTimer) clearTimeout(cloudSyncTimer);
+      clearTimeout(catchUpTimer);
       // Keep one fresh backup when the machine is shut down during the day.
       try {
         const last = listBackups()[0];

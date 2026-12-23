@@ -275,11 +275,16 @@ test('Windows cloud connect pushes the store setup to the online store and sends
     const onboardingCall = calls.find((c) => c.method === 'POST' && c.url.endsWith('/api/s/cloud-store/onboarding'));
     assert.ok(onboardingCall, 'online onboarding marked done');
 
+    // Connecting does not send the summary of a day that is still running.
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.equal(calls.filter((c) => c.url.endsWith('/sync/summary')).length, 0, 'no summary sent on connect');
+
     r = await call('POST', '/local-cloud/sync', {});
     assert.equal(r.status, 200);
     const summaryCall = calls.find((c) => c.method === 'POST' && c.url.endsWith('/api/s/cloud-store/sync/summary'));
     assert.ok(summaryCall, 'daily summary sent to online store');
     const summary = JSON.parse(summaryCall.body);
+    assert.match(summary.day, /^\d{4}-\d{2}-\d{2}$/);
     assert.equal(summary.sales_count, 1);
     assert.equal(summary.total, 100);
   } finally {
