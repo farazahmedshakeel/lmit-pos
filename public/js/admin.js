@@ -130,7 +130,7 @@ function render() {
           <thead><tr><th>Store</th><th>Request</th><th>Requested by</th><th>When</th><th></th></tr></thead>
           <tbody>${(state.requests || []).map((r) => `<tr>
             <td><b>${esc(r.tenant_name)}</b><div class="store-link">s/${esc(r.tenant_slug)}</div></td>
-            <td>${r.kind === 'reset_account' ? '<b>Reset all account data</b>' : esc(r.kind.replace('_', ' '))}<div class="store-link">${esc(r.label)}</div></td>
+            <td>${r.kind === 'reset_account' ? '<b>Reset all account data</b>' : r.kind === 'restore' ? '<b>Restore backup</b>' : esc(r.kind.replace('_', ' '))}<div class="store-link">${esc(r.label)}</div></td>
             <td>${esc(r.requested_by)}</td><td>${fmtDateTime(r.ts)}</td>
             <td><div class="actions"><button class="btn danger sm" data-approve="${r.tenant_id}:${r.id}">Approve</button>
               <button class="btn line sm" data-reject="${r.tenant_id}:${r.id}">Reject</button></div></td>
@@ -195,7 +195,13 @@ function render() {
   for (const [attr, verb] of [['approve', 'approve'], ['reject', 'reject']]) {
     $app.querySelectorAll(`[data-${attr}]`).forEach((b) => b.addEventListener('click', async () => {
       const [tid, rid] = b.dataset[attr].split(':');
-      if (verb === 'approve' && !confirm('Approve this request? The data is deleted right away.')) return;
+      const row = (state.requests || []).find((x) => String(x.id) === String(rid));
+      if (verb === 'approve') {
+        const msg = row?.kind === 'restore'
+          ? 'Approve this restore? Current products, sales and settings will be replaced by the backup, and the store opens with the restored data.'
+          : 'Approve this request? The data is deleted right away.';
+        if (!confirm(msg)) return;
+      }
       try { await api('POST', `/api/admin/tenants/${tid}/requests/${rid}/${verb}`, {}); await loadTenants(); render(); }
       catch (e) { alert(e.message); }
     }));

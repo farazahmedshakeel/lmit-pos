@@ -940,12 +940,33 @@ function confirmRestore(data, verified, afterRestore) {
   document.getElementById('restore-cancel').addEventListener('click', closeModal);
   document.getElementById('restore-do').addEventListener('click', async () => {
     const button = document.getElementById('restore-do');
+    const errBox = document.getElementById('restore-err');
     button.disabled = true;
     try {
       await api('POST', '/api/backup', { backup: data });
       closeModal();
       if (afterRestore) await afterRestore();
-    } catch (e) { modalError('restore-err', e); button.disabled = false; }
+    } catch (e) {
+      if (e.code === 'approval_required') {
+        try {
+          await api('POST', '/api/requests', { kind: 'restore', label: L('استعادة نسخة احتياطية', 'Restore backup'), backup: data });
+          closeModal();
+          openModal(`<h2>${L('تم إرسال طلب الاستعادة', 'Restore request sent')}</h2>
+            <p class="muted">${L('سيراجع مسؤول المنصة طلبك. بعد الموافقة، أعد تحميل الصفحة أو سجّل الدخول مرة أخرى لرؤية البيانات المستعادة.', 'The platform admin will review your request. After approval, reload the page or sign in again to see the restored data.')}</p>
+            <div class="row" style="margin-top:14px"><button class="btn grow" id="rr-close">${L('حسناً', 'OK')}</button></div>`);
+          document.getElementById('rr-close')?.addEventListener('click', closeModal);
+          toast(L('طلب الاستعادة بانتظار موافقة المسؤول.', 'Restore request is waiting for admin approval.'));
+          return;
+        } catch (reqErr) {
+          if (errBox) { errBox.textContent = reqErr.message; errBox.hidden = false; }
+          else toast(reqErr.message, true);
+          button.disabled = false;
+          return;
+        }
+      }
+      modalError('restore-err', e);
+      button.disabled = false;
+    }
   });
 }
 
