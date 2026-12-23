@@ -3111,7 +3111,6 @@ function receiptHtml(sale, items, settings) {
     if (sale.payment === 'credit') payments.push([rt('credit'), money(sale.total)]);
     return `
   <div class="${classes} sns-invoice-a4" dir="${lang === 'ar' ? 'rtl' : 'ltr'}">
-    <div class="sns-brand-strip"><span class="sns-brand-mark">SnS</span><span class="sns-brand-name">POS</span><em>${esc(invoiceTitle)}</em></div>
     <header class="a4-head">
       <div class="a4-brand">
         ${r.show_logo && logo ? `<div class="a4-logo"><img src="${esc(logo)}" alt="${esc(seller.name || '')}"></div>` : ''}
@@ -3156,13 +3155,11 @@ function receiptHtml(sale, items, settings) {
       ${thankYou ? `<div class="a4-thanks">${esc(thankYou)}</div>` : ''}
       ${sale.status === 'voided' ? `<div class="a4-void">${esc(rt('voided'))}</div>` : ''}
     </footer>` : ''}
-    <div class="sns-brand-foot">SnS POS · snspos</div>
   </div>`;
   }
 
   return `
   <div class="${classes} sns-receipt-80" dir="${lang === 'ar' ? 'rtl' : 'ltr'}">
-    <div class="sns-brand-strip"><span class="sns-brand-mark">SnS</span><span class="sns-brand-name">POS</span></div>
     <div class="r-head r-logo-${logoPos}">
       ${r.show_logo && logo ? `<div class="r-logo"><img src="${esc(logo)}" alt="${esc(seller.name || '')}"></div>` : ''}
       <div class="r-name">${esc(seller.name || '')}</div>
@@ -3211,7 +3208,6 @@ function receiptHtml(sale, items, settings) {
     <div class="r-qr">${sale.qr ? qrSvg(sale.qr) : ''}</div>
     <div class="r-center r-note">${esc(thankYou)}</div>
     ${sale.status === 'voided' ? `<div class="r-center r-title" style="color:#b3362b">✕ ${esc(rt('voided'))} ✕</div>` : ''}
-    <div class="sns-brand-foot">SnS POS · snspos</div>
   </div>`;
 }
 function applyPrintPage(width, heightMm) {
@@ -3291,7 +3287,8 @@ function showReceipt(sale, items, autoPrint = false, settings = state.settings) 
       const root = $modal.querySelector('.receipt');
       const html = await standaloneReceiptHtml(settings, root);
       const widthMm = settings.receipt?.width === 'a4' ? 210 : settings.receipt?.width === '58' ? 58 : 80;
-      const res = await printing.printWithWindowsPrinter(html, { deviceName: printing.getWindowsPrinter(), widthMm });
+      const heightMm = settings.receipt?.width === 'a4' ? 0 : receiptPageHeightMm(root);
+      const res = await printing.printWithWindowsPrinter(html, { deviceName: printing.getWindowsPrinter(), widthMm, heightMm });
       if (res && res.ok) {
         toast(state.lang === 'ar' ? 'تمت الطباعة' : 'Printed');
         $modal.innerHTML = ''; state.focusScan = state.view === 'pos';

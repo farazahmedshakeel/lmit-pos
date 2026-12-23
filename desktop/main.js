@@ -96,6 +96,7 @@ function buildMenu() {
 // ---------- Windows printers ----------
 // Electron reads the printers installed in Windows Control Panel. We rank them
 // so the receipt printer is offered first and its state is shown in the list.
+const LABEL_RE = /(label|zebra|godex|argox|datamax|dymo|brother\s*ql|ql-?[0-9]{3}|tsc\b|barcode|sticker)/i;
 const RECEIPT58_RE = /(58\s*mm|58mm|rp58|xp-?58|tm-?m10|mobile\s*printer|portable)/i;
 const RECEIPT80_RE = /(80\s*mm|80mm|receipt|thermal|\bpos\b|epson|tm[- ]?[a-z]|xprinter|xp-?|rongta|rp80|gprinter|gp-?80|bixolon|srp-?|sunmi|\bstar\b|tsp\d|citizen|ct-?s|zebra|godex)/i;
 const A4_RE = /(a4|laser|office|pdf|inkjet|deskjet|pixma|laserjet|officejet|onenote|xps|fax)/i;
@@ -108,10 +109,11 @@ function rankPrinter(p) {
   const stopped = state === 'stopped' || state === '5';
   const active = accepting && !stopped;
   let kind = 'other';
-  if (RECEIPT58_RE.test(text)) kind = '58';
+  if (LABEL_RE.test(text)) kind = 'label';
+  else if (RECEIPT58_RE.test(text)) kind = '58';
   else if (RECEIPT80_RE.test(text)) kind = '80';
   else if (A4_RE.test(text)) kind = 'a4';
-  let score = kind === '80' ? 60 : kind === '58' ? 40 : kind === 'a4' ? 10 : 0;
+  let score = kind === 'label' ? 55 : kind === '80' ? 60 : kind === '58' ? 40 : kind === 'a4' ? 10 : 0;
   if (/receipt|thermal|\bpos\b/i.test(text)) score += 20;
   if (/epson|xprinter|rongta|gprinter|bixolon|sunmi|star/i.test(text)) score += 10;
   if (p.isDefault) score += 15;
@@ -148,6 +150,12 @@ function registerDesktopIpc() {
     if (!html) return { ok: false, error: 'Nothing to print.' };
     const deviceName = String(payload.deviceName || '');
     const widthMm = Number(payload.widthMm) || 80;
+    const heightMm = Number(payload.heightMm) || 0;
+    let pageSize = payload.pageSize || null;
+    if (!pageSize) {
+      if (widthMm === 210) pageSize = 'A4';
+      else if (heightMm > 0) pageSize = { width: Math.round(widthMm * 1000), height: Math.round(heightMm * 1000) };
+    }
     const win = new BrowserWindow({
       width: Math.max(360, Math.round((widthMm * 96) / 25.4) + 60),
       height: 900,
@@ -155,20 +163,32 @@ function registerDesktopIpc() {
       title: 'SnS PoS print',
       webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: false },
     });
+    const tmpFile = path.join(app.getPath('temp'), `sns-print-${Date.now()}-${Math.random().toString(36).slice(2)}.html`);
     try {
-      await win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+      // Write a temp file instead of a data URL so long label rolls also print.
+      fs.writeFileSync(tmpFile, html, 'utf8');
+      await win.loadFile(tmpFile);
       await new Promise((resolve) => setTimeout(resolve, 250));
+      const options = {
+        silent: true,
+        printBackground: true,
+        margins: { marginType: 'none' },
+        ...(deviceName ? { deviceName } : {}),
+      };
+      if (pageSize && typeof pageSize === 'object') {
+        options.pageSize = { width: Math.round(Number(pageSize.width)), height: Math.round(Number(pageSize.height)) };
+      } else if (typeof pageSize === 'string' && pageSize) {
+        options.pageSize = pageSize;
+      } else {
+        // Thermal drivers keep their own configured roll size.
+        options.usePrinterDefaultPageSize = true;
+      }
       const result = await new Promise((resolve) => {
         let settled = false;
         const finish = (value) => { if (!settled) { settled = true; resolve(value); } };
         const timer = setTimeout(() => finish({ ok: false, error: 'The printer did not respond in time.' }), 20000);
         win.webContents.print(
-          {
-            silent: true,
-            printBackground: true,
-            margins: { marginType: 'none' },
-            ...(deviceName ? { deviceName } : {}),
-          },
+          options,
           (success, failureReason) => {
             clearTimeout(timer);
             if (success) finish({ ok: true });
@@ -181,6 +201,7 @@ function registerDesktopIpc() {
       return { ok: false, error: error?.message || String(error) };
     } finally {
       if (!win.isDestroyed()) win.destroy();
+      try { fs.rmSync(tmpFile, { force: true }); } catch { /* ignore */ }
     }
   });
 }

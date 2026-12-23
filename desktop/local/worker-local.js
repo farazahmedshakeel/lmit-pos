@@ -1579,7 +1579,8 @@ export class Pos extends DurableObject {
       // Restoring over existing sales still needs provider approval so nothing is lost by mistake.
       const hasProducts = this.one('SELECT COUNT(*) AS n FROM products').n > 0;
       const hasSales = this.one('SELECT COUNT(*) AS n FROM sales').n > 0;
-      if (hasProducts || hasSales) throw APPROVAL_REQUIRED;
+      // The Windows desktop app has no platform admin to approve, so restore directly.
+      if (this.env.LOCAL_POS !== '1' && (hasProducts || hasSales)) throw APPROVAL_REQUIRED;
       const body = await this.readBody(request);
       const data = body?.backup && typeof body.backup === 'object' ? body.backup : body;
       const counts = this.restoreBackup(user, data);

@@ -24,6 +24,7 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
     if (kind === '80') return ar() ? 'إيصال 80 مم' : '80mm receipt';
     if (kind === '58') return ar() ? 'إيصال 58 مم' : '58mm receipt';
     if (kind === 'a4') return ar() ? 'A4' : 'A4';
+    if (kind === 'label') return ar() ? 'طابعة ملصقات' : 'Label printer';
     return ar() ? 'طابعة' : 'Printer';
   }
   function winListHtml() {
