@@ -33,7 +33,15 @@ jobs:
           node-version: '22'
 
       - name: Run local POS and application tests
-        run: node --test tests/*.test.js
+        shell: pwsh
+        run: |
+          & node --test tests/*.test.js *>&1 | Tee-Object -FilePath test.log
+          if ($LASTEXITCODE -ne 0) {
+            $tail = (Get-Content test.log -Tail 60 -ErrorAction SilentlyContinue) -join "`n"
+            $escaped = $tail.Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Host "::error title=TestsFailed::$escaped"
+            exit 1
+          }
 
       - name: Resolve version
         id: ver
