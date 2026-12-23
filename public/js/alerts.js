@@ -9,7 +9,7 @@ export function initAlerts({ state, api, toast, openModal, closeModal, sar, can,
   const stateKey = 'alertsData';
 
   async function load() {
-    if (!state.authed || !can('reports.view') || !navigator.onLine) { paintBadge(); return; }
+    if (!state.authed || !can('reports.view') || (!window.snsDesktop && !navigator.onLine)) { paintBadge(); return; }
     try { state[stateKey] = await api('GET', '/api/alerts'); } catch { /* keep last known */ }
     paintBadge();
   }

@@ -3303,6 +3303,11 @@ export class Platform extends DurableObject {
     if (text.length > max) throw { status: 400, code: 'invalid', message: `${field} is too long.` };
     return text;
   }
+  vInt(value, field, { min = 0, max = 10_000_000 } = {}) {
+    const n = Number(value);
+    if (!Number.isInteger(n) || n < min || n > max) throw { status: 400, code: 'invalid', message: `${field} is out of range.` };
+    return n;
+  }
   async route(request, url, path) {
     const method = request.method;
     if (method === 'GET' && path === '/api/admin/state') {

@@ -59,7 +59,10 @@ function serveStatic(publicDir, pathname) {
   });
 }
 
-export async function startLocalServer({ dataDir, publicDir, adminOnly = false, noLogin = false, onlineLock = false, port = 0 }) {
+export async function startLocalServer({ dataDir, publicDir, adminOnly = false, noLogin = false, onlineLock = false, port = 0, netFetch = null }) {
+  // The Electron main process passes Chromium's network fetch so internet checks
+  // and cloud sync use the same proxy, DNS and certificates as Chrome.
+  const internetFetch = typeof netFetch === 'function' ? netFetch : (typeof fetch === 'function' ? fetch : null);
   const dirs = {
     root: dataDir,
     database: path.join(dataDir, 'database'),
@@ -338,12 +341,26 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       } catch { finish(false); }
     });
   }
+  async function pingWithChromeFetch(url, timeoutMs = 4000) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await netFetch(url, { method: 'GET', cache: 'no-store', signal: controller.signal });
+      try { await res.arrayBuffer(); } catch { /* ignore body */ }
+      return res.status >= 200 && res.status < 400;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   async function pingInternet() {
     const urls = process.env.SNS_ONLINE_CHECK_URL
       ? [process.env.SNS_ONLINE_CHECK_URL]
       : ['https://www.google.com/generate_204', 'https://cloudflare.com/cdn-cgi/trace', 'http://www.msftconnecttest.com/connecttest.txt'];
     for (const url of urls) {
-      if (await pingOne(url)) return true;
+      const ok = typeof netFetch === 'function' ? await pingWithChromeFetch(url) : await pingOne(url);
+      if (ok) return true;
     }
     return false;
   }
@@ -438,9 +455,9 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
         base = links.apiBase;
         storeUrl = links.storeUrl;
       } catch { send(400, { error: { code: 'invalid', message: 'Enter the store link.' } }); return true; }
-      if (typeof fetch !== 'function') { send(503, { error: { code: 'offline', message: 'This computer cannot reach the internet.' } }); return true; }
+      if (!internetFetch) { send(503, { error: { code: 'offline', message: 'This computer cannot reach the internet.' } }); return true; }
       try {
-        const login = await fetch(`${base}/login`, {
+        const login = await internetFetch(`${base}/login`, {
           method: 'POST', headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ identifier: String(body.email || '').trim(), secret: String(body.secret || '') }),
         });
@@ -460,7 +477,7 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     if (url.pathname === '/local-cloud/sync' && req.method === 'POST') {
       const c = readCloud();
       if (!c.base || !c.cookie) { send(400, { error: { code: 'invalid', message: 'Connect the online store first.' } }); return true; }
-      if (typeof fetch !== 'function') { send(503, { error: { code: 'offline', message: 'This computer cannot reach the internet.' } }); return true; }
+      if (!internetFetch) { send(503, { error: { code: 'offline', message: 'This computer cannot reach the internet.' } }); return true; }
       try {
         const now = new Date();
         const p2 = (n) => String(n).padStart(2, '0');
@@ -480,7 +497,7 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
           cash: Number(row.cash) || 0, card: Number(row.card) || 0, other: Number(row.other) || 0, refunds: 0,
         };
         const links = cloudEndpoints(c.base);
-        const resp = await fetch(`${links.apiBase}/sync/summary`, {
+        const resp = await internetFetch(`${links.apiBase}/sync/summary`, {
           method: 'POST', headers: { 'content-type': 'application/json', cookie: c.cookie, 'x-csrf-token': c.csrf || '' },
           body: JSON.stringify(summary),
         });
