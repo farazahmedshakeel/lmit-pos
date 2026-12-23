@@ -1,7 +1,7 @@
 // Service worker for SnS PoS. Keeps the POS usable through internet interruptions:
 // the app shell, the printing modules and the last loaded catalogue are served
 // from cache when the network is unreachable.
-const SHELL = 'sns-shell-v5';
+const SHELL = 'sns-shell-v6';
 const API = 'sns-api-v1';
 const API_READS = /\/api\/(s\/[a-z0-9-]+\/)?(state|products|settings|customers|suppliers|permissions|printers)(\?.*)?$/;
 
