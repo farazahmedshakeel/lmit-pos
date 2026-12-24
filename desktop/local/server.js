@@ -240,17 +240,22 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     }
   }
 
+  const ADMIN_SECURITY = {
+    'x-content-type-options': 'nosniff',
+    'x-frame-options': 'DENY',
+    'referrer-policy': 'strict-origin-when-cross-origin',
+  };
   async function handleLocalAdmin(req, res, url) {
     if (url.pathname === '/' || url.pathname === '/index.html') {
       const file = path.join(__dirname, 'admin', 'local-admin.html');
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', ...ADMIN_SECURITY });
       res.end(fs.readFileSync(file));
       return true;
     }
     if (url.pathname === '/local-admin/api/status' && req.method === 'GET') {
       const summary = dbSummary();
       const backups = listBackups();
-      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...ADMIN_SECURITY });
       res.end(JSON.stringify({
         ...summary,
         edition: 'admin',
@@ -267,10 +272,10 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     if (url.pathname === '/local-admin/api/backup' && req.method === 'POST') {
       try {
         const backup = createBackup('manual');
-        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...ADMIN_SECURITY });
         res.end(JSON.stringify({ ok: true, backup, backups: listBackups() }));
       } catch (error) {
-        res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' });
+        res.writeHead(500, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...ADMIN_SECURITY });
         res.end(JSON.stringify({ ok: false, message: 'We could not create the backup. Check free disk space and try again.' }));
       }
       return true;
@@ -280,13 +285,13 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       const name = String(body.file || '');
       const source = path.join(dirs.backups, path.basename(name));
       if (!name || path.basename(name) !== name || !fs.existsSync(source)) {
-        res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
+        res.writeHead(400, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...ADMIN_SECURITY });
         res.end(JSON.stringify({ ok: false, message: 'Choose a backup file from the list.' }));
         return true;
       }
       const header = fs.readFileSync(source).subarray(0, 16).toString('binary');
       if (header !== 'SQLite format 3\0') {
-        res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
+        res.writeHead(400, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...ADMIN_SECURITY });
         res.end(JSON.stringify({ ok: false, message: 'That file is not a valid SnS backup.' }));
         return true;
       }
@@ -297,7 +302,7 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
         fs.copyFileSync(source, dbFile);
         await reopenStore();
         if (!store.sqlite.integrityCheck()) throw new Error('integrity');
-        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...ADMIN_SECURITY });
         res.end(JSON.stringify({ ok: true, backups: listBackups() }));
       } catch {
         // Put the prior data back so a failed restore never leaves the store broken.
@@ -308,7 +313,7 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
             await reopenStore();
           } catch { /* keep the original error */ }
         }
-        res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' });
+        res.writeHead(500, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...ADMIN_SECURITY });
         res.end(JSON.stringify({ ok: false, message: 'We could not restore that backup. Your current data was kept safe.' }));
       }
       return true;
@@ -706,7 +711,14 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
         const rawCookie = typeof login.headers.getSetCookie === 'function' ? login.headers.getSetCookie()[0] : login.headers.get('set-cookie');
         const cookie = String(rawCookie || '').split(';')[0];
         if (!cookie) { send(400, { error: { code: 'invalid', message: 'The online store did not return a session.' } }); return true; }
-        const c = { ...readCloud(), base, storeUrl, email: String(body.email || '').trim(), cookie, csrf: data.csrf || '', setupSynced: false, lastSyncError: '' };
+        const prev = readCloud();
+        const sameStore = prev.base === base;
+        // A different store link starts with a fresh sync history so its days are sent.
+        const c = {
+          ...prev, base, storeUrl, email: String(body.email || '').trim(), cookie, csrf: data.csrf || '',
+          setupSynced: false, lastSyncError: '',
+          ...(sameStore ? {} : { sentDays: {}, lastDay: '', lastSyncAt: 0 }),
+        };
         writeCloud(c);
         if (await pushSetupToCloud(c)) { c.setupSynced = true; writeCloud(c); }
         catchUpSync().catch(() => {});

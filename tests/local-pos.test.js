@@ -336,3 +336,62 @@ test('Windows cloud connect pushes the store setup to the online store and sends
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test('checkout counts repeated lines, keeps only the paid amount, and the register counts cash change and refunds once', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-pos-cash-'));
+  let srv;
+  try {
+    srv = await startLocalServer({ dataDir, publicDir: path.join(root, 'public'), noLogin: true });
+    const base = `http://127.0.0.1:${srv.port}`;
+    async function call(method, url, body) {
+      const res = await fetch(base + url, {
+        method,
+        headers: { 'content-type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      let data = {};
+      try { data = await res.json(); } catch { /* empty */ }
+      return { status: res.status, data };
+    }
+
+    await call('PUT', '/api/settings', { seller: { name: 'Test Market', vat: '300000000000003' }, store: { vat_enabled: false } });
+    const product = await call('POST', '/api/products', { name_ar: 'ماء', name_en: 'Water', price: 100, stock: 5 });
+    const productId = product.data.product.id;
+    const free = await call('POST', '/api/products', { name_ar: 'مجاني', name_en: 'Free', price: 0, stock: 5 });
+    let r = await call('POST', '/api/cash/open', { opening: 1000, register: 'main' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+
+    // Two lines for the same product cannot take more than the stock on hand.
+    r = await call('POST', '/api/sales', { items: [{ id: productId, qty: 3 }, { id: productId, qty: 3 }], payments: [{ method: 'cash', amount: 600 }] });
+    assert.equal(r.status, 400);
+    assert.equal(r.data.error.code, 'out_of_stock');
+    r = await call('GET', '/api/products');
+    assert.equal(r.data.products.find((p) => p.id === productId).stock, 5);
+
+    // Paid 500 for a 200 sale: only 200 is kept, 300 is change.
+    r = await call('POST', '/api/sales', { items: [{ id: productId, qty: 2 }], payments: [{ method: 'cash', amount: 500 }], client_ref: 'cash-sale-1' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.change, 300);
+    assert.equal(r.data.payments[0].amount, 200);
+    const saleId = r.data.sale.id;
+
+    r = await call('GET', '/api/cash');
+    assert.equal(r.data.session.expectedCash, 1200);
+
+    // A cash refund leaves the drawer once, not twice.
+    r = await call('POST', '/api/returns', { sale_id: saleId, items: [{ product_id: productId, qty: 1 }], refund_method: 'cash' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    r = await call('GET', '/api/cash');
+    assert.equal(r.data.session.expectedCash, 1100);
+
+    // A free cart with a discount stays free instead of gaining a halala.
+    r = await call('POST', '/api/sales', { items: [{ id: free.data.product.id, qty: 1 }], discount: 100, payments: [{ method: 'cash', amount: 1 }], client_ref: 'free-sale-1' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.sale.total, 0);
+    assert.equal(r.data.sale.discount, 0);
+    assert.equal(r.data.change, 1);
+  } finally {
+    if (srv) await srv.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
