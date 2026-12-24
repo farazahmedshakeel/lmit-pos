@@ -526,7 +526,8 @@ export class Pos extends DurableObject {
     return this.one('SELECT * FROM branches WHERE active=1 ORDER BY id LIMIT 1') || this.one('SELECT * FROM branches ORDER BY id LIMIT 1');
   }
   branchFor(user, requested) {
-    const id = Number(requested) || user?.branchId || 0;
+    // A branch employee always stays in their own branch; owners may pick a branch.
+    const id = Number(user?.branchId) || Number(requested) || 0;
     if (id) {
       const branch = this.one('SELECT * FROM branches WHERE id=?', id);
       if (branch) return branch;
@@ -684,6 +685,10 @@ export class Pos extends DurableObject {
     const has = (key) => Object.prototype.hasOwnProperty.call(data, key) && Array.isArray(data[key]);
     const counts = this.ctx.storage.transactionSync(() => {
       let restored = { products: 0, sales: 0, sale_items: 0 };
+      // Register state, held carts and alerts belong to the old sales, so they
+      // never survive a restore. A restored backup starts with no open register.
+      for (const table of ['cash_moves', 'cash_sessions', 'cash_handovers', 'held_carts', 'alerts', 'settlements'])
+        this.sql.exec(`DELETE FROM ${table}`);
       if (has('products') || products.length) {
         this.sql.exec('DELETE FROM products');
         restored.products = this.restoreRows('products', products);
@@ -1484,15 +1489,17 @@ export class Pos extends DurableObject {
     if (path === '/api/sales') {
       await this.requireUser(request);
       if (method === 'GET') {
-        await this.requireUser(request, 'reports.view');
+        const user = await this.requireUser(request, 'reports.view');
+        const branch = this.branchFor(user, url.searchParams.get('branch'));
         const limit = Math.min(Number(url.searchParams.get('limit')) || 50, 200);
         const from = Number(url.searchParams.get('from')) || 0;
         const to = Number(url.searchParams.get('to')) || 0;
-        const where = from && to ? 'WHERE s.ts BETWEEN ? AND ?' : '';
-        const params = from && to ? [from, to] : [];
+        const conds = ['s.branch_id=?'];
+        const params = [branch.id];
+        if (from && to) { conds.push('s.ts BETWEEN ? AND ?'); params.push(from, to); }
         const sales = this.all(`SELECT s.id, s.number, s.ts, s.total, s.payment, s.cashier, s.status,
           (SELECT COALESCE(SUM(r.total),0) FROM returns r WHERE r.sale_id=s.id) AS refunded
-          FROM sales s ${where} ORDER BY s.id DESC LIMIT ?`, ...params, limit);
+          FROM sales s WHERE ${conds.join(' AND ')} ORDER BY s.id DESC LIMIT ?`, ...params, limit);
         return json({ sales });
       }
       if (method === 'POST') {
@@ -1518,6 +1525,12 @@ export class Pos extends DurableObject {
       const user = await this.requireUser(request, 'sales.void');
       const sale = this.one('SELECT * FROM sales WHERE id=?', Number(voidMatch[1]));
       if (!sale) throw { status: 404, code: 'not_found', message: 'Sale not found.' };
+      // A branch user can only void sales whose register session is in that branch.
+      if (user.branchId) {
+        const saleSession = sale.session_id ? this.one('SELECT branch_id FROM cash_sessions WHERE id=?', sale.session_id) : null;
+        const saleBranch = saleSession?.branch_id || sale.branch_id || 1;
+        if (Number(saleBranch) !== Number(user.branchId)) throw { status: 403, code: 'permission', message: 'You cannot void a sale from another branch.' };
+      }
       if (sale.status === 'voided') throw { status: 409, code: 'already_void', message: 'Sale is already voided.' };
       // A refunded sale must not be voided too: stock, cash and credit would go back twice.
       if (this.one('SELECT COUNT(*) AS n FROM returns WHERE sale_id=?', sale.id).n > 0)
@@ -1984,6 +1997,8 @@ export class Pos extends DurableObject {
       const body = await this.readBody(request);
       const amount = this.vInt(body.amount, 'amount', { min: 1, max: 100_000_000 });
       const payMethod = ['cash', 'card', 'mada', 'transfer'].includes(body.method) ? body.method : 'cash';
+      const remaining = Math.max(0, Number(purchase.total) - Number(purchase.paid));
+      if (amount > remaining) throw { status: 400, code: 'overpaid', message: `The payment is more than the ${money(remaining)} still due.` };
       this.ctx.storage.transactionSync(() => {
         this.sql.exec('UPDATE purchases SET paid=paid+? WHERE id=?', amount, purchase.id);
         this.sql.exec('INSERT INTO purchase_payments(purchase_id,ts,amount,method,note) VALUES(?,?,?,?,?)',
@@ -1999,9 +2014,10 @@ export class Pos extends DurableObject {
     if (path === '/api/expenses') {
       const user = await this.requireUser(request, 'expenses.manage');
       if (method === 'GET') {
+        const branch = this.branchFor(user, url.searchParams.get('branch'));
         const from = Number(url.searchParams.get('from')) || 0;
         const to = Number(url.searchParams.get('to')) || Date.now() + 1;
-        return json({ expenses: this.all('SELECT * FROM expenses WHERE ts BETWEEN ? AND ? ORDER BY id DESC', from, to) });
+        return json({ expenses: this.all('SELECT * FROM expenses WHERE ts BETWEEN ? AND ? AND branch_id=? ORDER BY id DESC', from, to, branch.id) });
       }
       if (method === 'POST') {
         const body = await this.readBody(request);
@@ -2047,8 +2063,8 @@ export class Pos extends DurableObject {
       const session = this.openSession(branch.id);
       return json({
         session: session ? this.sessionSummary(session) : null,
-        recent: this.all('SELECT * FROM cash_sessions ORDER BY id DESC LIMIT 20'),
-        registers: this.all('SELECT DISTINCT register FROM cash_sessions'),
+        recent: this.all('SELECT * FROM cash_sessions WHERE branch_id=? ORDER BY id DESC LIMIT 20', branch.id),
+        registers: this.all('SELECT DISTINCT register FROM cash_sessions WHERE branch_id=?', branch.id),
         handovers: this.all('SELECT * FROM cash_handovers WHERE branch_id=? ORDER BY id DESC LIMIT 20', branch.id),
       });
     }
@@ -2087,6 +2103,7 @@ export class Pos extends DurableObject {
       const session = this.one('SELECT * FROM cash_sessions WHERE id=?', Number(body.session_id || 0))
         || this.openSession(this.branchFor(user, body.branch_id).id);
       if (!session) throw { status: 404, code: 'not_found', message: 'No open register.' };
+      if (user.branchId && Number(session.branch_id) !== Number(user.branchId)) throw { status: 404, code: 'not_found', message: 'No open register.' };
       if (session.status !== 'open') throw { status: 409, code: 'already_closed', message: 'Register already closed.' };
       const counted = this.vInt(body.counted, 'counted', { max: 100_000_000 });
       const summary = this.sessionSummary(session);
@@ -2111,6 +2128,7 @@ export class Pos extends DurableObject {
       const body = await this.readBody(request);
       const session = this.one('SELECT * FROM cash_sessions WHERE id=?', Number(body.session_id || 0));
       if (!session) throw { status: 404, code: 'not_found', message: 'Register not found.' };
+      if (user.branchId && Number(session.branch_id) !== Number(user.branchId)) throw { status: 404, code: 'not_found', message: 'Register not found.' };
       if (session.status === 'open') throw { status: 409, code: 'already_open', message: 'Register is open.' };
       const reason = this.vStr(body.reason ?? '', 'reason', { max: 300, req: true });
       this.sql.exec(`UPDATE cash_sessions SET status='open', closed_at=NULL, counted=NULL, expected=NULL, difference=NULL,
@@ -2129,6 +2147,11 @@ export class Pos extends DurableObject {
           ? this.one("SELECT * FROM cash_sessions WHERE status='open' AND branch_id=? AND register=?", branch.id, this.vStr(body.register, 'register', { max: 40 }) || 'main')
           : this.openSession(branch.id));
       if (!session) throw { status: 404, code: 'not_found', message: 'No open register.' };
+      // A handover can only touch a register from the same branch. A branch
+      // employee cannot use a branch query to reach another branch's register.
+      if (Number(session.branch_id) !== Number(branch.id)
+        || (user.branchId && Number(session.branch_id) !== Number(user.branchId)))
+        throw { status: 404, code: 'not_found', message: 'No open register.' };
       if (session.status !== 'open') throw { status: 409, code: 'already_closed', message: 'Register already closed.' };
       const toRaw = body.to_employee ?? body.to_employee_id ?? '';
       const target = this.one('SELECT * FROM employees WHERE active=1 AND (id=? OR name=?)', Number(toRaw) || -1, String(toRaw).trim());
@@ -2166,9 +2189,10 @@ export class Pos extends DurableObject {
     }
     const cashReportMatch = /^\/api\/cash\/(\d+)$/.exec(path);
     if (cashReportMatch && method === 'GET') {
-      await this.requireUser(request, 'reports.view');
+      const user = await this.requireUser(request, 'reports.view');
       const session = this.one('SELECT * FROM cash_sessions WHERE id=?', Number(cashReportMatch[1]));
       if (!session) throw { status: 404, code: 'not_found', message: 'Register not found.' };
+      if (user.branchId && Number(session.branch_id) !== Number(user.branchId)) throw { status: 404, code: 'not_found', message: 'Register not found.' };
       return json({ session: this.sessionSummary(session), moves: this.all('SELECT * FROM cash_moves WHERE session_id=? ORDER BY id', session.id) });
     }
 
@@ -2306,7 +2330,10 @@ export class Pos extends DurableObject {
     // ---------- held transactions ----------
     if (path === '/api/held') {
       const user = await this.requireUser(request, 'pos.use');
-      if (method === 'GET') return json({ held: this.all('SELECT * FROM held_carts ORDER BY id DESC LIMIT 50') });
+      if (method === 'GET') {
+        const branch = this.branchFor(user, url.searchParams.get('branch'));
+        return json({ held: this.all('SELECT * FROM held_carts WHERE branch_id=? ORDER BY id DESC LIMIT 50', branch.id) });
+      }
       if (method === 'POST') {
         const body = await this.readBody(request);
         const id = this.run('INSERT INTO held_carts(ts,employee,label,payload,branch_id) VALUES(?,?,?,?,?)',
@@ -2320,6 +2347,8 @@ export class Pos extends DurableObject {
       const user = await this.requireUser(request, 'pos.use');
       const held = this.one('SELECT * FROM held_carts WHERE id=?', Number(heldMatch[1]));
       if (!held) throw { status: 404, code: 'not_found', message: 'Held invoice not found.' };
+      if (Number(held.branch_id || 1) !== Number(this.branchFor(user, url.searchParams.get('branch')).id))
+        throw { status: 404, code: 'not_found', message: 'Held invoice not found.' };
       if (held.employee !== (user.name || 'owner') && !user.permissions.includes('sales.void'))
         throw { status: 403, code: 'permission', message: 'You cannot remove this held invoice.' };
       this.sql.exec('DELETE FROM held_carts WHERE id=?', held.id);
@@ -2342,8 +2371,12 @@ export class Pos extends DurableObject {
     }
     const alertReadMatch = /^\/api\/alerts\/(\d+)\/read$/.exec(path);
     if (alertReadMatch && method === 'POST') {
-      await this.requireUser(request, 'reports.view');
-      this.sql.exec("UPDATE alerts SET status='read', read_at=? WHERE id=?", Date.now(), Number(alertReadMatch[1]));
+      const user = await this.requireUser(request, 'reports.view');
+      // A branch employee always stays in their own branch, even with a branch query.
+      const branchId = Number(user.branchId) || this.branchFor(user, url.searchParams.get('branch')).id;
+      const alert = this.one('SELECT id FROM alerts WHERE id=? AND branch_id=?', Number(alertReadMatch[1]), branchId);
+      if (!alert) throw { status: 404, code: 'not_found', message: 'Alert not found.' };
+      this.sql.exec("UPDATE alerts SET status='read', read_at=? WHERE id=? AND branch_id=?", Date.now(), alert.id, branchId);
       return json({ ok: true });
     }
     if (path === '/api/alerts/read-all' && method === 'POST') {
@@ -2555,8 +2588,7 @@ export class Pos extends DurableObject {
   }
 
   openSession(branchId) {
-    return this.one("SELECT * FROM cash_sessions WHERE status='open' AND branch_id=? ORDER BY id DESC LIMIT 1", branchId)
-      || this.one("SELECT * FROM cash_sessions WHERE status='open' ORDER BY id DESC LIMIT 1");
+    return this.one("SELECT * FROM cash_sessions WHERE status='open' AND branch_id=? ORDER BY id DESC LIMIT 1", branchId);
   }
   cashMove(sessionId, kind, amount, reason, user, branchId = 1) {
     const session = sessionId ? { id: sessionId } : this.openSession(branchId);
@@ -3258,6 +3290,15 @@ export class Pos extends DurableObject {
     const lowLevels = new Map(items.map((it) => [it.product.id, Number(it.product.low_stock) || 0]));
     const lowHits = [];
     const created = this.ctx.storage.transactionSync(() => {
+      // Stock is checked again in the write transaction, so two bills saved at the
+      // same moment can never sell the same last item twice.
+      for (const [productId, needed] of neededByProduct) {
+        const left = this.stockAt(productId, branch.id);
+        if (!store.allow_negative && left < needed) {
+          const name = items.find((it) => it.product.id === productId)?.product;
+          throw { status: 400, code: 'out_of_stock', message: `${name?.name_en || name?.name_ar || 'Item'} has only ${left} left.` };
+        }
+      }
       // Check again inside the write transaction: two retries with the same
       // reference, or a crash before the reference was saved, can never make a second invoice.
       if (clientRef) {

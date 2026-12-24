@@ -2566,6 +2566,7 @@ async function holdCart(silent = false) {
       payload: {
         cart: state.cart, discount: state.cartDiscount || 0, customer_id: state.cartCustomer || null,
         note: state.cartNote || '', payment: state.cartPayment || 'cash', cashier: state.cashier || state.user?.name || '',
+        split: state.cartSplit || {},
       },
       branch_id: state.branchId,
     });
@@ -2592,7 +2593,7 @@ function togglePosSidebar() {
 
 async function pendingInvoicesModal() {
   try {
-    const res = await api('GET', '/api/held');
+    const res = await api('GET', `/api/held?branch=${state.branchId}`);
     const held = res.held || [];
     const rows = (list) => list.map((h) => {
       let payload = {};
@@ -2630,12 +2631,13 @@ async function pendingInvoicesModal() {
         const ok = await holdCart(true);
         if (!ok) return;
       }
-      try { await api('DELETE', `/api/held/${row.id}`); }
+      try { await api('DELETE', `/api/held/${row.id}?branch=${state.branchId}`); }
       catch (e) { toast(e.message, true); return; }
       state.cart = Array.isArray(payload.cart) ? payload.cart : [];
       state.cartDiscount = payload.discount || 0;
       state.cartCustomer = payload.customer_id || null;
       state.cartPayment = payload.payment || 'cash';
+      state.cartSplit = payload.split && typeof payload.split === 'object' ? payload.split : {};
       state.cartNote = payload.note || '';
       state.cashier = payload.cashier || state.cashier;
       state.cartPaid = ''; state.posSel = []; state.posActive = -1;
@@ -2644,7 +2646,7 @@ async function pendingInvoicesModal() {
     }));
     document.querySelectorAll('[data-held-del]').forEach((b) => b.addEventListener('click', async () => {
       if (!confirm(t('pos_held_delete_confirm'))) return;
-      try { await api('DELETE', `/api/held/${b.dataset.heldDel}`); closeModal(); pendingInvoicesModal(); }
+      try { await api('DELETE', `/api/held/${b.dataset.heldDel}?branch=${state.branchId}`); closeModal(); pendingInvoicesModal(); }
       catch (e) { toast(e.message, true); }
     }));
   } catch (e) { toast(e.message, true); }
@@ -2896,7 +2898,7 @@ async function submitSale(extra = {}, opts = {}) {
       return saveSaleOffline(body, summary);
     }
     state.lastSale = { sale: res.sale, items: res.items };
-    state.cart = []; state.cartDiscount = 0; state.cartCustomer = null; state.cartPaid = '';
+    state.cart = []; state.cartDiscount = 0; state.cartCustomer = null; state.cartPaid = ''; state.cartSplit = {};
     state.cartPayment = 'cash'; state.cartNote = ''; state.posSel = []; state.posActive = -1;
     state.report = null; state.dashboard = null; state.loaded = {}; state.focusScan = true;
     await loadData();
@@ -2929,7 +2931,7 @@ function saveSaleOffline(body, summary) {
   }
   const paid = Number(body.paid) || 0;
   const change = body.payment === 'cash' && paid > summary.total ? paid - summary.total : 0;
-  state.cart = []; state.cartDiscount = 0; state.cartCustomer = null; state.cartPaid = '';
+  state.cart = []; state.cartDiscount = 0; state.cartCustomer = null; state.cartPaid = ''; state.cartSplit = {};
   state.cartPayment = 'cash'; state.cartNote = ''; state.posSel = []; state.posActive = -1;
   render();
   offline?.paint();
@@ -3300,7 +3302,7 @@ function showReceipt(sale, items, autoPrint = false, settings = state.settings) 
   <div class="modal-back"><div class="modal ${settings.receipt?.width === 'a4' ? 'modal-wide' : ''}">
     <div class="row no-print" style="margin-bottom:10px">
       <h2 class="grow">${t('number')} ${esc(sale.number)}</h2>
-      ${sale.status === 'completed' ? `<button class="btn danger sm" id="void-btn">${t('void')}</button>` : ''}
+      ${sale.status === 'completed' && !(Number(sale.refunded) > 0) ? `<button class="btn danger sm" id="void-btn">${t('void')}</button>` : ''}
       <button class="btn line sm" id="copy-btn">${state.lang === 'ar' ? 'نسخة مكررة' : 'Duplicate'}</button>
       <button class="btn brass" id="print-btn">${t('print')}</button>
       <button class="btn line" id="close-btn">${t('close')}</button>
@@ -3364,7 +3366,9 @@ function showReceipt(sale, items, autoPrint = false, settings = state.settings) 
     try {
       const res = await api('POST', `/api/sales/${sale.id}/void`);
       $modal.innerHTML = '';
-      await loadSales();
+      state.dashboard = null; state.report = null;
+      await loadData().catch(() => {});
+      await loadSales().catch(() => {});
       showReceipt(res.sale, items);
     } catch (e) { alert(e.message); }
   });
@@ -3848,7 +3852,7 @@ function productForm(product) {
 
 // ---------- sales ----------
 async function loadSales() {
-  const res = await api('GET', `/api/sales?from=${dayStart(state.range.from)}&to=${dayEnd(state.range.to)}&limit=200`);
+  const res = await api('GET', `/api/sales?from=${dayStart(state.range.from)}&to=${dayEnd(state.range.to)}&limit=200&branch=${state.branchId}`);
   state.sales = res.sales;
 }
 function viewSales() {
@@ -5169,7 +5173,7 @@ async function purchaseDetail(id) {
 
 // ---------- expenses ----------
 async function loadExpenses() {
-  const res = await api('GET', `/api/expenses?from=${dayStart(state.range.from)}&to=${dayEnd(state.range.to)}`);
+  const res = await api('GET', `/api/expenses?from=${dayStart(state.range.from)}&to=${dayEnd(state.range.to)}&branch=${state.branchId}`);
   state.expenses = res.expenses;
   state.loaded.expenses = true;
 }

@@ -207,6 +207,98 @@ test('approving an account reset clears sales, products and cloud summaries', as
   }
 });
 
+test('restore clears the register, alert read and handover stay in branch, and void checks the sale register branch', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-branch-scope-'));
+  let sqlite;
+  try {
+    sqlite = await openSqlite(path.join(dir, 'store.sqlite'));
+    const ctx = {
+      storage: { sql: sqlite, transactionSync: (fn) => sqlite.transactionSync(fn), deleteAll: async () => {} },
+      blockConcurrencyWhile(fn) { return fn(); },
+    };
+    const pos = new Pos(ctx, {});
+    await pos.adminInit({ password: 'secret123', email: 'owner@store.local', name: 'Test Market', category: 'cafe' });
+    const call = async (method, urlPath, body, auth = {}) => {
+      const headers = { ...(auth.cookie ? { cookie: auth.cookie } : {}), ...(auth.csrf ? { 'x-csrf-token': auth.csrf } : {}) };
+      if (body !== undefined) headers['content-type'] = 'application/json';
+      const res = await pos.fetch(new Request(`https://store.test${urlPath}`, {
+        method, headers, body: body === undefined ? undefined : JSON.stringify(body),
+      }));
+      const set = res.headers.getSetCookie?.() || [];
+      return { status: res.status, data: await res.json().catch(() => ({})), cookie: set[0] ? set[0].split(';')[0] : '' };
+    };
+
+    const ownerLogin = await call('POST', '/api/login', { identifier: 'owner@store.local', secret: 'secret123' });
+    const owner = { cookie: ownerLogin.cookie, csrf: ownerLogin.data.csrf };
+    let r = await call('POST', '/api/branches', { name: 'Branch Two' }, owner);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const branch2 = r.data.branch.id;
+    sqlite.exec("INSERT INTO employees(name,role,pin_hash,permissions,branch_id,active,created_at) VALUES('Mona','manager',?,'',?,1,?)",
+      await pos.hashPassword('1234'), branch2, Date.now());
+    r = await call('POST', '/api/employees', { name: 'Cashier One', role: 'cashier', pin: '5678', branch_id: 1 }, owner);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const empLogin = await call('POST', '/api/login', { identifier: 'Mona', secret: '1234' });
+    const emp = { cookie: empLogin.cookie, csrf: empLogin.data.csrf };
+
+    // A branch 1 sale inside a branch 1 register session.
+    sqlite.exec("INSERT INTO cash_sessions(register,branch_id,employee,opened_at,opening,status) VALUES('main',1,'owner',?,1000,'open')", Date.now());
+    const sessionId = sqlite.exec('SELECT last_insert_rowid() AS id').toArray()[0].id;
+    sqlite.exec("INSERT INTO cash_moves(session_id,ts,kind,amount,reason,employee,ref,branch_id) VALUES(?,?,'deposit',500,'Change','owner','',1)", sessionId, Date.now());
+    r = await call('PUT', '/api/settings', { seller: { name: 'Test Market', vat: '300000000000003' }, store: { vat_enabled: true } }, owner);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    r = await call('POST', '/api/products', { name_ar: 'ماء', name_en: 'Water', price: 100, stock: 5, branch_id: 1 }, owner);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const productId = r.data.product.id;
+    r = await call('POST', '/api/sales', { items: [{ id: productId, qty: 1 }], payments: [{ method: 'cash', amount: 100 }], client_ref: 'branch-sale-1' }, owner);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const saleId = r.data.sale.id;
+
+    // Branch 2 employee sees only branch 2 sales and register history, even with ?branch=1.
+    r = await call('GET', '/api/sales?branch=1', undefined, emp);
+    assert.equal(r.status, 200);
+    assert.equal(r.data.sales.length, 0);
+    r = await call('GET', '/api/cash?branch=1', undefined, emp);
+    assert.equal(r.status, 200);
+    assert.equal(r.data.recent.length, 0);
+
+    // Branch 2 employee cannot void a branch 1 sale.
+    r = await call('POST', `/api/sales/${saleId}/void`, {}, emp);
+    assert.equal(r.status, 403);
+    assert.equal(sqlite.exec('SELECT status FROM sales WHERE id=?', saleId).toArray()[0].status, 'completed');
+
+    // Branch 2 employee cannot hand over a branch 1 register, even with branch_id=1.
+    r = await call('POST', '/api/cash/handover', { session_id: sessionId, to_employee: 'Cashier One', counted: 1600, branch_id: 1 }, emp);
+    assert.equal(r.status, 404);
+    assert.equal(sqlite.exec('SELECT employee FROM cash_sessions WHERE id=?', sessionId).toArray()[0].employee, 'owner');
+    // The owner can still hand over the same branch register.
+    r = await call('POST', '/api/cash/handover', { session_id: sessionId, to_employee: 'Cashier One', counted: 1600, branch_id: 1 }, owner);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.handover.to_employee, 'Cashier One');
+
+    // Alert read stays in the employee branch, even with a branch query.
+    sqlite.exec("INSERT INTO alerts(ts,type,severity,title,detail,branch_id,ref,status) VALUES(?,'low_stock','warn','Branch 1 alert','x',1,'b1','unread')", Date.now());
+    const alert1 = sqlite.exec('SELECT last_insert_rowid() AS id').toArray()[0].id;
+    sqlite.exec("INSERT INTO alerts(ts,type,severity,title,detail,branch_id,ref,status) VALUES(?,'low_stock','warn','Branch 2 alert','x',?,'b2','unread')", Date.now(), branch2);
+    const alert2 = sqlite.exec('SELECT last_insert_rowid() AS id').toArray()[0].id;
+    r = await call('POST', `/api/alerts/${alert1}/read?branch=1`, {}, emp);
+    assert.equal(r.status, 404);
+    assert.equal(sqlite.exec('SELECT status FROM alerts WHERE id=?', alert1).toArray()[0].status, 'unread');
+    r = await call('POST', `/api/alerts/${alert2}/read`, {}, emp);
+    assert.equal(r.status, 200);
+    assert.equal(sqlite.exec('SELECT status FROM alerts WHERE id=?', alert2).toArray()[0].status, 'read');
+
+    // A restore never keeps the old register sessions or cash moves.
+    pos.restoreBackup({ name: 'platform-admin' }, { products: [], sales: [], sale_items: [], payments: [], returns: [], return_items: [], settings: {} });
+    assert.equal(sqlite.exec('SELECT COUNT(*) AS n FROM cash_sessions').toArray()[0].n, 0);
+    assert.equal(sqlite.exec('SELECT COUNT(*) AS n FROM cash_moves').toArray()[0].n, 0);
+    assert.equal(sqlite.exec('SELECT COUNT(*) AS n FROM cash_handovers').toArray()[0].n, 0);
+    assert.equal(sqlite.exec('SELECT COUNT(*) AS n FROM alerts').toArray()[0].n, 0);
+  } finally {
+    if (sqlite) sqlite.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('store login rejects other origins and employees cannot change the owner password', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-pos-sec-worker-'));
   let sqlite;

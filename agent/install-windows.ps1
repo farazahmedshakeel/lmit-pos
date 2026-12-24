@@ -30,7 +30,7 @@ if (-not (Test-Path $configPath)) {
     host = '127.0.0.1'
     port = 17890
     token = $token
-    allowedOrigins = @('https://sns-pos.obiz.workers.dev', 'http://localhost:3000', 'http://127.0.0.1:3000')
+    allowedOrigins = @('https://sns-pos.obiz.workers.dev', 'http://localhost:3000', 'http://127.0.0.1:3000', 'http://127.0.0.1:47821', 'http://localhost:47821', 'http://127.0.0.1:47823', 'http://localhost:47823')
     printerTimeoutMs = 8000
   } | ConvertTo-Json -Depth 4
   Set-Content -Path $configPath -Value $config -Encoding UTF8
