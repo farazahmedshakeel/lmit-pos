@@ -182,6 +182,18 @@ test('local server keeps a fixed port when free and still starts when that port 
   }
 });
 
+test('Windows app never sends a cloud summary after each sale', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  for (const file of ['public/js/app.js', 'desktop/public/js/app.js']) {
+    const source = fs.readFileSync(path.join(root, file), 'utf8');
+    assert.equal(/syncCloudSilently/.test(source), false, `${file} has no per-sale cloud sync`);
+    assert.equal((source.match(/\/local-cloud\/sync/g) || []).length, 1, `${file} only calls the sync endpoint from the manual button`);
+  }
+});
+
 test('No-login test edition opens the real POS without a sign-in screen and keeps working after sign out', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-pos-nologin-'));
   let srv;
@@ -301,12 +313,24 @@ test('Windows cloud connect pushes the store setup to the online store and sends
 
     r = await call('POST', '/local-cloud/sync', {});
     assert.equal(r.status, 200);
-    const summaryCall = calls.find((c) => c.method === 'POST' && c.url.endsWith('/api/s/cloud-store/sync/summary'));
+    let summaryCalls = calls.filter((c) => c.method === 'POST' && c.url.endsWith('/api/s/cloud-store/sync/summary'));
+    assert.equal(summaryCalls.length, 1, 'manual sync sends the summary once');
+    const summaryCall = summaryCalls[0];
     assert.ok(summaryCall, 'daily summary sent to online store');
     const summary = JSON.parse(summaryCall.body);
     assert.match(summary.day, /^\d{4}-\d{2}-\d{2}$/);
     assert.equal(summary.sales_count, 1);
     assert.equal(summary.total, 100);
+
+    // A sale never sends today's summary. Totals go out only at night, on
+    // startup catch-up, on retry or by the manual button above.
+    const beforeSale = calls.length;
+    r = await call('POST', '/api/sales', { items: [{ id: productId, qty: 1 }], payments: [{ method: 'cash', amount: 100 }], client_ref: 'cloud-sale-2' });
+    assert.equal(r.status, 200);
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    summaryCalls = calls.filter((c) => c.method === 'POST' && c.url.endsWith('/sync/summary'));
+    assert.equal(summaryCalls.length, 1, 'a sale does not send the summary');
+    assert.equal(calls.slice(beforeSale).filter((c) => c.url.includes('/local-cloud/sync')).length, 0);
   } finally {
     if (srv) await srv.close();
     fs.rmSync(dataDir, { recursive: true, force: true });

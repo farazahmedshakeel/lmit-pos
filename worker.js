@@ -613,6 +613,7 @@ export class Pos extends DurableObject {
       this.setSetting('account', ownerEmail
         ? { pass: await this.hashPassword(password), email: ownerEmail }
         : { pass: await this.hashPassword(password) });
+      this.sql.exec('DELETE FROM settings WHERE key=?', 'invited_email');
     }
     if (name) {
       const seller = { ...DEFAULT_SETTINGS.seller, ...this.getSetting('seller') };
@@ -631,6 +632,7 @@ export class Pos extends DurableObject {
     this.setSetting('account', email
       ? { pass: await this.hashPassword(password), email }
       : { pass: await this.hashPassword(password) });
+    this.sql.exec('DELETE FROM settings WHERE key=?', 'invited_email');
     this.sql.exec('DELETE FROM sessions');
     return { ok: true };
   }
@@ -3608,14 +3610,14 @@ export class Platform extends DurableObject {
           : this.vInt(body.amount, 'Subscription amount', { max: 100_000_000 });
         this.sql.exec('UPDATE tenants SET plan=?, subscription_ends_at=?, phone=?, amount=? WHERE id=?',
           plan, endsAt, phone, amount, tenant.id);
-        const updated = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,created_at FROM tenants WHERE id=?', tenant.id);
+        const updated = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,sub_number,created_at,category FROM tenants WHERE id=?', tenant.id);
         return json({ tenant: tenantSummary(updated) });
       }
       if (tenantAction[2] === 'active' && method === 'POST') {
         const body = await this.readBody(request);
         const active = body.active ? 1 : 0;
         this.sql.exec('UPDATE tenants SET active=? WHERE id=?', active, tenant.id);
-        const updated = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,created_at FROM tenants WHERE id=?', tenant.id);
+        const updated = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,sub_number,created_at,category FROM tenants WHERE id=?', tenant.id);
         return json({ tenant: tenantSummary(updated) });
       }
       if (tenantAction[2] === 'features' && method === 'POST') {
@@ -3623,7 +3625,7 @@ export class Platform extends DurableObject {
         if (!Array.isArray(body.features)) throw { status: 400, code: 'invalid', message: 'Send a feature list.' };
         const features = cleanFeatureList(body.features);
         this.sql.exec('UPDATE tenants SET features=? WHERE id=?', JSON.stringify(features), tenant.id);
-        const updated = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,created_at FROM tenants WHERE id=?', tenant.id);
+        const updated = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,sub_number,created_at,category FROM tenants WHERE id=?', tenant.id);
         return json({ tenant: tenantSummary({ ...updated, features }) });
       }
       if (tenantAction[2] === 'backup' && method === 'GET') {

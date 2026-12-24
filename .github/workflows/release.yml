@@ -123,5 +123,22 @@ jobs:
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag desktop/dist-user/SnS-PoS-Setup-User.exe desktop/dist-admin/SnS-PoS-Setup-Admin.exe desktop/dist-test/SnS-PoS-Setup-Test.exe --clobber
           } else {
-            gh release create $tag desktop/dist-user/SnS-PoS-Setup-User.exe desktop/dist-admin/SnS-PoS-Setup-Admin.exe desktop/dist-test/SnS-PoS-Setup-Test.exe --title "SnS PoS $tag" --notes $notes
+            gh release create $tag desktop/dist-user/SnS-PoS-Setup-User.exe desktop/dist-admin/SnS-PoS-Setup-Admin.exe desktop/dist-test/SnS-PoS-Setup-Test.exe --target $env:GITHUB_SHA --title "SnS PoS $tag" --notes $notes
+          }
+
+      - name: Remove old release files
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $current = '${{ steps.ver.outputs.tag }}'
+          $rels = gh release list --limit 100 --json tagName | ConvertFrom-Json
+          $keep = @($current)
+          $previous = $rels | Where-Object { $_.tagName -ne $current } | Select-Object -First 1 -ExpandProperty tagName
+          if ($previous) { $keep += $previous }
+          foreach ($r in $rels) {
+            if ($keep -notcontains $r.tagName) {
+              Write-Host "Deleting old release $($r.tagName)"
+              gh release delete $r.tagName --yes --cleanup-tag
+            }
           }
