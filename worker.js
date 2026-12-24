@@ -288,7 +288,9 @@ export default {
       if (!tenant) return friendlyPage("We couldn't find this store", 'Check the store link your provider gave you, or contact support.');
       if (!tenant.active || subscriptionExpired(tenant))
         return friendlyPage("We couldn't verify your subscription", 'Check your internet connection or contact support. Your existing sales stay saved on this computer.');
-      const asset = new URL('/index.html', url);
+      // Fetch the site root asset: Cloudflare Assets redirects /index.html to /,
+      // so fetching /index.html here would drop the /s/<slug>/ store path.
+      const asset = new URL('/', url);
       return secureResponse(await env.ASSETS.fetch(new Request(asset.toString(), request)));
     }
     return secureResponse(await env.ASSETS.fetch(request));
@@ -351,7 +353,7 @@ async function tenantRequest(env, request, url, slug, apiPath) {
 }
 
 const json = (data, status = 200, headers = {}) =>
-  new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', ...headers } });
+  new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers } });
 const b64ToBytes = (b64) => {
   const bin = atob(b64);
   const out = new Uint8Array(bin.length);
@@ -677,13 +679,16 @@ export class Pos extends DurableObject {
     const settings = data.settings && typeof data.settings === 'object' ? data.settings : null;
     if (!products.length && !sales.length && !settings)
       throw { status: 400, code: 'empty', message: 'This backup file is empty. Choose a backup that contains your store data.' };
+    // A backup made by the app has a key for every table. Replace each table the
+    // file carries, even when its list is empty, so old rows never stay mixed with restored data.
+    const has = (key) => Object.prototype.hasOwnProperty.call(data, key) && Array.isArray(data[key]);
     const counts = this.ctx.storage.transactionSync(() => {
       let restored = { products: 0, sales: 0, sale_items: 0 };
-      if (products.length) {
+      if (has('products') || products.length) {
         this.sql.exec('DELETE FROM products');
         restored.products = this.restoreRows('products', products);
       }
-      if (stockLevels.length) {
+      if (has('stock_levels') || stockLevels.length) {
         this.sql.exec('DELETE FROM stock_levels');
         restored.stock_levels = this.restoreRows('stock_levels', stockLevels);
       } else if (products.length) {
@@ -699,19 +704,19 @@ export class Pos extends DurableObject {
         }
         if (seeded) restored.stock_levels = seeded;
       }
-      if (stockMoves.length) {
+      if (has('stock_moves') || stockMoves.length) {
         this.sql.exec('DELETE FROM stock_moves');
         restored.stock_moves = this.restoreRows('stock_moves', stockMoves);
       }
-      if (customers.length) {
+      if (has('customers') || customers.length) {
         this.sql.exec('DELETE FROM customers');
         restored.customers = this.restoreRows('customers', customers);
       }
-      if (suppliers.length) {
+      if (has('suppliers') || suppliers.length) {
         this.sql.exec('DELETE FROM suppliers');
         restored.suppliers = this.restoreRows('suppliers', suppliers);
       }
-      if (purchases.length || purchaseItems.length || purchasePayments.length) {
+      if (has('purchases') || has('purchase_items') || has('purchase_payments') || purchases.length || purchaseItems.length || purchasePayments.length) {
         this.sql.exec('DELETE FROM purchase_items');
         this.sql.exec('DELETE FROM purchase_payments');
         this.sql.exec('DELETE FROM purchases');
@@ -719,30 +724,29 @@ export class Pos extends DurableObject {
         restored.purchase_items = this.restoreRows('purchase_items', purchaseItems);
         restored.purchase_payments = this.restoreRows('purchase_payments', purchasePayments);
       }
-      if (expenses.length) {
+      if (has('expenses') || expenses.length) {
         this.sql.exec('DELETE FROM expenses');
         restored.expenses = this.restoreRows('expenses', expenses);
       }
-      if (sales.length || saleItems.length) {
+      if (has('sales') || has('sale_items') || has('payments') || has('returns') || has('return_items')
+        || sales.length || saleItems.length || payments.length || returns.length || returnItems.length) {
+        // Sales, their items, payments and returns always move together so an old
+        // payment or refund can never attach itself to a restored invoice.
         this.sql.exec('DELETE FROM sale_items');
+        this.sql.exec('DELETE FROM payments');
+        this.sql.exec('DELETE FROM return_items');
+        this.sql.exec('DELETE FROM returns');
         this.sql.exec('DELETE FROM sales');
         restored.sales = this.restoreRows('sales', sales);
         restored.sale_items = this.restoreRows('sale_items', saleItems);
+        restored.payments = this.restoreRows('payments', payments);
+        restored.returns = this.restoreRows('returns', returns);
+        restored.return_items = this.restoreRows('return_items', returnItems);
         const maxSeq = sales.reduce((max, s) => {
           const digits = /(\d+)\s*$/.exec(String(s?.number || ''));
           return digits ? Math.max(max, Number(digits[1])) : max;
         }, 0);
         if (maxSeq) this.setSetting('sequence', maxSeq);
-      }
-      if (payments.length) {
-        this.sql.exec('DELETE FROM payments');
-        restored.payments = this.restoreRows('payments', payments);
-      }
-      if (returns.length || returnItems.length) {
-        this.sql.exec('DELETE FROM return_items');
-        this.sql.exec('DELETE FROM returns');
-        restored.returns = this.restoreRows('returns', returns);
-        restored.return_items = this.restoreRows('return_items', returnItems);
       }
       if (settings) {
         for (const key of ['seller', 'store', 'receipt']) {
@@ -790,11 +794,14 @@ export class Pos extends DurableObject {
         this.sql.exec('UPDATE employees SET active=0 WHERE id=?', target);
         this.sql.exec('DELETE FROM sessions WHERE employee_id=?', target);
       } else if (req.kind === 'delete_expense') {
+        const expense = this.one('SELECT * FROM expenses WHERE id=?', target);
         this.sql.exec('DELETE FROM expenses WHERE id=?', target);
+        // Removing a cash expense takes its cash move out too, so the register stays correct.
+        if (expense?.payment === 'cash') this.sql.exec('DELETE FROM cash_moves WHERE ref=?', `expense:${expense.id}`);
       } else if (req.kind === 'reset_account') {
         for (const table of ['sale_items', 'payments', 'sales', 'return_items', 'returns', 'purchase_items', 'purchase_payments',
           'purchases', 'expenses', 'stock_moves', 'stock_levels', 'products', 'customers', 'suppliers', 'cash_moves',
-          'cash_sessions', 'held_carts'])
+          'cash_sessions', 'cash_handovers', 'settlements', 'alerts', 'held_carts', 'cloud_summaries'])
           this.sql.exec(`DELETE FROM ${table}`);
       }
       this.sql.exec("UPDATE change_requests SET status='approved', decided_at=? WHERE id=?", Date.now(), req.id);
@@ -1512,18 +1519,16 @@ export class Pos extends DurableObject {
       const sale = this.one('SELECT * FROM sales WHERE id=?', Number(voidMatch[1]));
       if (!sale) throw { status: 404, code: 'not_found', message: 'Sale not found.' };
       if (sale.status === 'voided') throw { status: 409, code: 'already_void', message: 'Sale is already voided.' };
+      // A refunded sale must not be voided too: stock, cash and credit would go back twice.
+      if (this.one('SELECT COUNT(*) AS n FROM returns WHERE sale_id=?', sale.id).n > 0)
+        throw { status: 409, code: 'has_returns', message: 'This sale has refunds and cannot be voided.' };
       this.ctx.storage.transactionSync(() => {
         this.sql.exec("UPDATE sales SET status='voided', voided_at=? WHERE id=?", Date.now(), sale.id);
         for (const item of this.all('SELECT * FROM sale_items WHERE sale_id=?', sale.id))
           if (item.product_id) this.adjustStock(item.product_id, sale.branch_id || 1, item.qty,
             { kind: 'void', ref: sale.number, employee: user.name });
-        const cashPaid = sale.payment === 'cash'
-          ? sale.total
-          : (sale.payment === 'split'
-            ? Number(this.one("SELECT COALESCE(SUM(amount),0) AS n FROM payments WHERE sale_id=? AND method='cash'", sale.id)?.n || 0)
-            : 0);
-        const cashOut = Math.min(Math.max(0, cashPaid), sale.total);
-        if (cashOut > 0) this.cashMove(sale.session_id, 'void_refund', -cashOut, `Void ${sale.number}`, user, sale.branch_id || 1);
+        // A voided sale leaves the register summary by itself (only completed sales
+        // count), so no extra cash move is added: that would take the item out twice.
         if (sale.customer_id && sale.payment === 'credit') this.sql.exec('UPDATE customers SET balance=balance-? WHERE id=?', sale.total, sale.customer_id);
       });
       this.audit(user, 'sale.void', 'sale', sale.id, { number: sale.number, total: sale.total }, sale.branch_id || 1);
@@ -1548,7 +1553,7 @@ export class Pos extends DurableObject {
       // Refunded money leaves the method it was paid back through.
       for (const r of returns) {
         const method = ['card', 'mada'].includes(r.refund_method) ? r.refund_method
-          : (['cash', 'account'].includes(r.refund_method) ? r.refund_method : null);
+          : (r.refund_method === 'account' ? 'credit' : (r.refund_method === 'cash' ? 'cash' : null));
         if (!method) continue;
         byPayment[method] = (byPayment[method] || 0) - r.total;
       }
@@ -1594,7 +1599,10 @@ export class Pos extends DurableObject {
           throw { status: 413, code: 'busy', message: 'This backup is too large to send online. Use the Windows app to restore large backups.' };
         if (!label) label = `Restore backup (${products.length} products, ${sales.length} sales)`.slice(0, 200);
       }
-      const dup = this.one("SELECT id FROM change_requests WHERE status='pending' AND kind=? AND COALESCE(target_id,0)=?", kind, targetId || 0);
+      // A restore request is only a duplicate when it carries the same backup file.
+      const dup = kind === 'restore'
+        ? this.one("SELECT r.id FROM change_requests r JOIN pending_restores p ON p.request_id=r.id WHERE r.status='pending' AND r.kind='restore' AND p.payload=? ORDER BY r.id LIMIT 1", restorePayload)
+        : this.one("SELECT id FROM change_requests WHERE status='pending' AND kind=? AND COALESCE(target_id,0)=?", kind, targetId || 0);
       if (dup) return json({ ok: true, id: dup.id, duplicate: true });
       const id = this.run('INSERT INTO change_requests(ts,kind,target_id,label,requested_by) VALUES(?,?,?,?,?)',
         Date.now(), kind, targetId, label, user.name || 'owner');
@@ -1695,7 +1703,7 @@ export class Pos extends DurableObject {
       }
     }
     if (method === 'POST' && path === '/api/zatca/onboard') {
-      await this.requireUser(request);
+      await this.requireUser(request, 'settings.manage');
       const zatca = this.getSetting('zatca');
       if (!zatca || zatca.step !== 'prepared' || !zatca.csrB64)
         throw { status: 400, code: 'no_csr', message: 'Prepare the unit first (step 1).' };
@@ -1722,7 +1730,7 @@ export class Pos extends DurableObject {
       return json({ zatca: this.zatcaStatus(), disposition: d.dispositionMessage || 'ISSUED' });
     }
     if (method === 'POST' && path === '/api/zatca/compliance-checks') {
-      await this.requireUser(request);
+      await this.requireUser(request, 'settings.manage');
       const zatca = this.getSetting('zatca');
       if (!zatca || zatca.step !== 'ccsid')
         throw { status: 400, code: 'no_ccsid', message: 'Onboard with the OTP first (step 2).' };
@@ -1751,7 +1759,7 @@ export class Pos extends DurableObject {
       return json({ zatca: this.zatcaStatus(), results });
     }
     if (method === 'POST' && path === '/api/zatca/production') {
-      await this.requireUser(request);
+      await this.requireUser(request, 'settings.manage');
       const zatca = this.getSetting('zatca');
       if (!zatca || zatca.step !== 'checked' || !zatca.ccsid?.requestId)
         throw { status: 400, code: 'not_checked', message: 'Pass the compliance checks first (step 3).' };
@@ -1892,7 +1900,7 @@ export class Pos extends DurableObject {
       const amount = this.vInt(body.amount, 'amount', { min: 1, max: 100_000_000 });
       const method2 = ['cash', 'card', 'mada', 'transfer'].includes(body.method) ? body.method : 'cash';
       this.sql.exec('UPDATE customers SET balance=balance-? WHERE id=?', amount, id);
-      if (method2 === 'cash') this.cashMove(null, 'customer_payment', amount, `Customer payment ${customer.name}`, user);
+      if (method2 === 'cash') this.cashMove(null, 'customer_payment', amount, `Customer payment ${customer.name}`, user, user.branchId || 1);
       this.audit(user, 'customer.payment', 'customer', id, { amount, method: method2 });
       return json({ customer: this.one('SELECT * FROM customers WHERE id=?', id) });
     }
@@ -1941,8 +1949,10 @@ export class Pos extends DurableObject {
       if (!supplier) throw { status: 404, code: 'not_found', message: 'Supplier not found.' };
       const body = await this.readBody(request);
       const amount = this.vInt(body.amount, 'amount', { min: 1, max: 100_000_000 });
+      const payMethod = ['cash', 'card', 'mada', 'transfer'].includes(body.method) ? body.method : 'cash';
       this.sql.exec('UPDATE suppliers SET balance=balance-? WHERE id=?', amount, id);
-      this.audit(user, 'supplier.payment', 'supplier', id, { amount });
+      if (payMethod === 'cash') this.cashMove(null, 'supplier_payment', -amount, `Supplier payment ${supplier.name}`, user, user.branchId || 1);
+      this.audit(user, 'supplier.payment', 'supplier', id, { amount, method: payMethod });
       return json({ supplier: this.one('SELECT * FROM suppliers WHERE id=?', id) });
     }
 
@@ -1973,13 +1983,15 @@ export class Pos extends DurableObject {
       if (!purchase) throw { status: 404, code: 'not_found', message: 'Purchase not found.' };
       const body = await this.readBody(request);
       const amount = this.vInt(body.amount, 'amount', { min: 1, max: 100_000_000 });
+      const payMethod = ['cash', 'card', 'mada', 'transfer'].includes(body.method) ? body.method : 'cash';
       this.ctx.storage.transactionSync(() => {
         this.sql.exec('UPDATE purchases SET paid=paid+? WHERE id=?', amount, purchase.id);
         this.sql.exec('INSERT INTO purchase_payments(purchase_id,ts,amount,method,note) VALUES(?,?,?,?,?)',
-          purchase.id, Date.now(), amount, String(body.method || 'cash').slice(0, 20), String(body.note || '').slice(0, 200));
+          purchase.id, Date.now(), amount, payMethod, String(body.note || '').slice(0, 200));
         if (purchase.supplier_id) this.sql.exec('UPDATE suppliers SET balance=balance-? WHERE id=?', amount, purchase.supplier_id);
+        if (payMethod === 'cash') this.cashMove(null, 'purchase_payment', -amount, `Purchase payment ${purchase.number}`, user, purchase.branch_id || 1);
       });
-      this.audit(user, 'purchase.payment', 'purchase', purchase.id, { amount });
+      this.audit(user, 'purchase.payment', 'purchase', purchase.id, { amount, method: payMethod });
       return json({ purchase: this.one('SELECT * FROM purchases WHERE id=?', purchase.id) });
     }
 
@@ -2006,7 +2018,10 @@ export class Pos extends DurableObject {
         const id = this.run(`INSERT INTO expenses(ts,category,name,amount,vat,payment,branch_id,employee,note,attachment,session_id)
           VALUES(?,?,?,?,0,?,?,?,?,'',?)`, ts, expense.category, expense.name, expense.amount, expense.payment,
           branch.id, user.name || 'owner', expense.note, session?.id ?? null);
-        if (expense.payment === 'cash') this.cashMove(session?.id ?? null, 'expense', -expense.amount, expense.name, user, branch.id);
+        if (expense.payment === 'cash') {
+          const moveId = this.cashMove(session?.id ?? null, 'expense', -expense.amount, expense.name, user, branch.id);
+          this.sql.exec('UPDATE cash_moves SET ref=? WHERE id=?', `expense:${id}`, moveId);
+        }
         this.audit(user, 'expense.create', 'expense', id, { amount: expense.amount, name: expense.name }, branch.id);
         return json({ expense: this.one('SELECT * FROM expenses WHERE id=?', id) }, 201);
       }
@@ -2016,7 +2031,11 @@ export class Pos extends DurableObject {
       const user = await this.requireUser(request, 'expenses.manage');
       const expense = this.one('SELECT * FROM expenses WHERE id=?', Number(expenseMatch[1]));
       if (!expense) throw { status: 404, code: 'not_found', message: 'Expense not found.' };
-      this.sql.exec('DELETE FROM expenses WHERE id=?', expense.id);
+      this.ctx.storage.transactionSync(() => {
+        this.sql.exec('DELETE FROM expenses WHERE id=?', expense.id);
+        // Removing a cash expense takes its cash move out too, so the register stays correct.
+        if (expense.payment === 'cash') this.sql.exec('DELETE FROM cash_moves WHERE ref=?', `expense:${expense.id}`);
+      });
       this.audit(user, 'expense.delete', 'expense', expense.id, { amount: expense.amount, name: expense.name }, expense.branch_id);
       return json({ ok: true });
     }
@@ -2485,7 +2504,7 @@ export class Pos extends DurableObject {
         if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw { status: 400, code: 'invalid', message: 'Choose a valid day.' };
         const num = (v) => { const n = Number(v); if (!Number.isFinite(n) || n < 0 || n > 1e12) throw { status: 400, code: 'invalid', message: 'Summary value is out of range.' }; return Math.round(n); };
         const payload = {
-          currency: String(body.currency || 'SAR').slice(0, 8),
+          currency: String(body.currency || 'SAR').slice(0, 12),
           sales_count: num(body.sales_count), gross: num(body.gross), discount: num(body.discount ?? 0),
           net: num(body.net), vat: num(body.vat), total: num(body.total),
           cash: num(body.cash ?? 0), card: num(body.card ?? 0), other: num(body.other ?? 0),
@@ -2615,6 +2634,7 @@ export class Pos extends DurableObject {
       const vat = Math.round(net * 0.15);
       const total = net + vat;
       const paid = Math.min(this.vInt(body.paid ?? 0, 'paid', { max: 100_000_000 }), total);
+      const payMethod = ['cash', 'card', 'mada', 'transfer'].includes(body.payment) ? body.payment : 'cash';
       const id = this.ctx.storage.transactionSync(() => {
         const seq = (this.getSetting('purchase_sequence') || 0) + 1;
         this.setSetting('purchase_sequence', seq);
@@ -2633,7 +2653,8 @@ export class Pos extends DurableObject {
           }
         }
         if (paid > 0) this.sql.exec('INSERT INTO purchase_payments(purchase_id,ts,amount,method,note) VALUES(?,?,?,?,?)',
-          purchaseId, Date.now(), paid, ['cash', 'card', 'transfer'].includes(body.payment) ? body.payment : 'cash', '');
+          purchaseId, Date.now(), paid, payMethod, '');
+        if (paid > 0 && payMethod === 'cash') this.cashMove(null, 'purchase', -paid, `Purchase ${number}`, user, branch.id);
         if (supplier && total - paid > 0) this.sql.exec('UPDATE suppliers SET balance=balance+? WHERE id=?', total - paid, supplier.id);
         return purchaseId;
       });
@@ -2651,22 +2672,31 @@ export class Pos extends DurableObject {
       if (sale && sale.status !== 'completed') throw { status: 409, code: 'invalid_sale', message: 'That sale is not completed.' };
       const session = this.openSession(branch.id);
       const lines = [];
+      const rawItems = Array.isArray(body.items) ? body.items : [];
       if (sale) {
-        for (const raw of Array.isArray(body.items) ? body.items : []) {
-          const sold = this.one('SELECT * FROM sale_items WHERE sale_id=? AND product_id=?', sale.id, Number(raw.product_id));
-          if (!sold) throw { status: 400, code: 'invalid', message: 'That product is not on this sale.' };
-          const already = Number(this.one(`SELECT COALESCE(SUM(ri.qty),0) AS n FROM return_items ri JOIN returns r ON r.id=ri.return_id
-            WHERE r.sale_id=? AND ri.product_id=?`, sale.id, sold.product_id)?.n || 0);
+        // Combine repeated lines for the same product so one request cannot return more than was sold.
+        const wanted = new Map();
+        for (const raw of rawItems) {
+          const pid = Number(raw.product_id);
+          if (!Number.isInteger(pid) || pid <= 0) throw { status: 400, code: 'invalid', message: 'Choose a product from the sale.' };
           const qty = this.vInt(raw.qty, 'qty', { min: 1, max: 999 });
-          if (qty + already > sold.qty) throw { status: 400, code: 'too_many', message: `Only ${sold.qty - already} left to return for ${sold.name_en}.` };
+          wanted.set(pid, (wanted.get(pid) || 0) + qty);
+        }
+        const paidRatio = sale.gross > 0 ? sale.total / sale.gross : 1;
+        for (const [pid, qty] of wanted) {
+          const sold = this.one(`SELECT COUNT(*) AS n, COALESCE(SUM(qty),0) AS qty, COALESCE(SUM(line_total),0) AS value,
+            MAX(name_ar) AS name_ar, MAX(name_en) AS name_en FROM sale_items WHERE sale_id=? AND product_id=?`, sale.id, pid);
+          if (!sold?.n) throw { status: 400, code: 'invalid', message: 'That product is not on this sale.' };
+          const already = Number(this.one(`SELECT COALESCE(SUM(ri.qty),0) AS n FROM return_items ri JOIN returns r ON r.id=ri.return_id
+            WHERE r.sale_id=? AND ri.product_id=?`, sale.id, pid)?.n || 0);
+          if (qty + already > sold.qty) throw { status: 400, code: 'too_many', message: `Only ${sold.qty - already} left to return for ${sold.name_en || sold.name_ar}.` };
           // A sale-level discount lowers what the customer actually paid, so a
           // refund has to come back at that same paid rate, never at list price.
-          const paidRatio = sale.gross > 0 ? sale.total / sale.gross : 1;
-          const unitRefund = Math.round(sold.price * paidRatio);
-          lines.push({ product_id: sold.product_id, name_ar: sold.name_ar, name_en: sold.name_en, qty, price: unitRefund, line_total: unitRefund * qty });
+          const unitRefund = sold.qty > 0 ? Math.round((Number(sold.value) * paidRatio) / Number(sold.qty)) : 0;
+          lines.push({ product_id: pid, name_ar: sold.name_ar, name_en: sold.name_en, qty, price: unitRefund, line_total: unitRefund * qty });
         }
       } else {
-        for (const raw of Array.isArray(body.items) ? body.items : []) {
+        for (const raw of rawItems) {
           const product = this.one('SELECT * FROM products WHERE id=?', Number(raw.product_id));
           if (!product) throw { status: 400, code: 'invalid', message: 'Product not found.' };
           const qty = this.vInt(raw.qty, 'qty', { min: 1, max: 999 });
@@ -2677,8 +2707,12 @@ export class Pos extends DurableObject {
       if (!lines.length) throw { status: 400, code: 'invalid', message: 'Choose at least one item to return.' };
       const total = lines.reduce((sum, l) => sum + l.line_total, 0);
       const vat = vatOf(total);
-      const refundMethod = ['cash', 'card', 'mada', 'account'].includes(body.refund_method) ? body.refund_method : 'cash';
       const customerId = sale?.customer_id || Number(body.customer_id) || null;
+      // A credit sale is still owed by the customer: the return lowers their
+      // balance instead of paying cash out on top of clearing the debt.
+      const creditReturn = sale?.payment === 'credit' && !!customerId;
+      const refundMethod = creditReturn ? 'account'
+        : (['cash', 'card', 'mada', 'account'].includes(body.refund_method) ? body.refund_method : 'cash');
       const id = this.ctx.storage.transactionSync(() => {
         const seq = (this.getSetting('return_sequence') || 0) + 1;
         this.setSetting('return_sequence', seq);
@@ -2692,8 +2726,6 @@ export class Pos extends DurableObject {
         }
         if (refundMethod === 'cash') this.cashMove(session?.id ?? null, 'refund', -total, `Refund RET-${seq}`, user, branch.id);
         if (refundMethod === 'account' && customerId) this.sql.exec('UPDATE customers SET balance=balance-? WHERE id=?', total, customerId);
-        if (sale?.customer_id && refundMethod === 'cash' && sale.payment === 'credit')
-          this.sql.exec('UPDATE customers SET balance=balance-? WHERE id=?', total, sale.customer_id);
         return returnId;
       });
       this.audit(user, 'sale.return', 'return', id, { total, sale: sale?.id || null }, branch.id);
@@ -2780,7 +2812,8 @@ export class Pos extends DurableObject {
     const dayOf = (ts) => new Date(Number(ts) + TZ).toISOString().slice(0, 10);
     const fromDay = dayOf(from), toDay = dayOf(to);
     const rows = this.cloudSummaries().filter((r) => r.day >= fromDay && r.day <= toDay);
-    const base = { kind, from, to, branch: '', currency: 'SAR' };
+    const currency = String((this.getSetting('store') || {}).currency || 'SAR').slice(0, 12);
+    const base = { kind, from, to, branch: '', currency };
     if (kind === 'sales_daily') {
       const out = rows.map((r) => ({
         day: r.day, count: Number(r.sales_count) || 0, sales: Number(r.total) || 0, refunds: Number(r.refunds) || 0,
@@ -2981,7 +3014,7 @@ export class Pos extends DurableObject {
     const out = this.netOfReturns(kind, rows, from, to, branch.id);
     const primary = { profit: 'profit', inventory: 'retail_value' }[kind] || 'total';
     const totalKey = out.reduce((sum, r) => sum + Number(r[primary] || 0), 0);
-    return { ...base, rows: out, total: totalKey, currency: 'SAR' };
+    return { ...base, rows: out, total: totalKey, currency: String((this.getSetting('store') || {}).currency || 'SAR').slice(0, 12) };
   }
 
   // Sales reports show sales, the refunds paid back in the same range, and the net kept.
@@ -3099,7 +3132,8 @@ export class Pos extends DurableObject {
       // A sale queued while offline may be retried; the same reference never creates a second invoice.
       const dup = this.one('SELECT * FROM sales WHERE client_ref=?', clientRef);
       if (dup) return json({ sale: dup, items: this.all('SELECT * FROM sale_items WHERE sale_id=?', dup.id),
-        payments: this.all('SELECT * FROM payments WHERE sale_id=?', dup.id), change: dup.change_due || 0, customer: null, duplicate: true });
+        payments: this.all('SELECT * FROM payments WHERE sale_id=?', dup.id), change: dup.change_due || 0,
+        customer: dup.customer_id ? this.one('SELECT * FROM customers WHERE id=?', dup.customer_id) : null, duplicate: true });
     }
     const branch = this.branchFor(user, body.branch_id);
     const items = [];
@@ -3223,16 +3257,22 @@ export class Pos extends DurableObject {
     const session = this.openSession(branch.id);
     const lowLevels = new Map(items.map((it) => [it.product.id, Number(it.product.low_stock) || 0]));
     const lowHits = [];
-    const id = this.ctx.storage.transactionSync(() => {
+    const created = this.ctx.storage.transactionSync(() => {
+      // Check again inside the write transaction: two retries with the same
+      // reference, or a crash before the reference was saved, can never make a second invoice.
+      if (clientRef) {
+        const dup = this.one('SELECT id FROM sales WHERE client_ref=?', clientRef);
+        if (dup) return { duplicateId: dup.id };
+      }
       const sequence = (this.getSetting('sequence') || 0) + 1;
       this.setSetting('sequence', sequence);
       const number = invoiceNumber(sequence, this.getSetting('prefix') || 'SNS');
       const saleId = this.run(`INSERT INTO sales(number,uuid,ts,iso,hijri,cashier,payment,gross,discount,total,net,vat,prev_hash,hash,qr,status,
-        kind,customer_id,branch_id,session_id,employee,paid,change_due,note${signed ? ',zatca_icv,zatca_pih,zatca_hash,zatca_xml,zatca_status' : ''})
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'completed','sale',?,?,?,?,?,?,?${signed ? ',?,?,?,?,?' : ''})`,
+        kind,customer_id,branch_id,session_id,employee,paid,change_due,note,client_ref${signed ? ',zatca_icv,zatca_pih,zatca_hash,zatca_xml,zatca_status' : ''})
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'completed','sale',?,?,?,?,?,?,?,?${signed ? ',?,?,?,?,?' : ''})`,
         number, saleUuid, Date.now(), iso, hijriNow(), cashier, paymentLabel, gross, appliedDiscount,
         total, net, vat, prevHash, hash, qr, customerId, branch.id, session?.id ?? null, user.name || 'owner',
-        paidTotal, change, String(body.note ?? '').slice(0, 300),
+        paidTotal, change, String(body.note ?? '').slice(0, 300), clientRef,
         ...(signed ? [signed.icv, signed.pihUsed, signed.invoiceHashB64, signed.signedXml, 'pending'] : []));
       for (const item of itemsOut) {
         this.sql.exec(`INSERT INTO sale_items(sale_id,product_id,name_ar,name_en,qty,price,line_total,line_vat,line_net,cost,note)
@@ -3252,8 +3292,15 @@ export class Pos extends DurableObject {
         const z = this.getSetting('zatca');
         this.setSetting('zatca', { ...z, icv: signed.icv, pih: signed.pihNext });
       }
-      return saleId;
+      return { id: saleId };
     });
+    if (created.duplicateId) {
+      const dup = this.one('SELECT * FROM sales WHERE id=?', created.duplicateId);
+      return json({ sale: dup, items: this.all('SELECT * FROM sale_items WHERE sale_id=?', dup.id),
+        payments: this.all('SELECT * FROM payments WHERE sale_id=?', dup.id), change: dup.change_due || 0,
+        customer: dup.customer_id ? this.one('SELECT * FROM customers WHERE id=?', dup.customer_id) : null, duplicate: true });
+    }
+    const id = created.id;
     const saleCfg = this.alertSettings();
     const saleNumber = this.one('SELECT number FROM sales WHERE id=?', id)?.number || '';
     try {
@@ -3297,7 +3344,6 @@ export class Pos extends DurableObject {
         // offline: stays pending, retried from Settings > ZATCA
       }
     }
-    if (clientRef) this.sql.exec('UPDATE sales SET client_ref=? WHERE id=?', clientRef, id);
     const sale = this.one('SELECT * FROM sales WHERE id=?', id);
     if (zatcaStatus) sale.zatca_status = zatcaStatus;
     this.audit(user, 'sale.create', 'sale', id, { total, payment: paymentLabel }, branch.id);

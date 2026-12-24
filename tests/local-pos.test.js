@@ -288,7 +288,7 @@ test('Windows cloud connect pushes the store setup to the online store and sends
     assert.equal(r.status, 200);
     r = await call('POST', '/api/login', { identifier: 'cloud@store.local', secret: 'secret123' });
     csrf = r.data.csrf;
-    r = await call('PUT', '/api/settings', { seller: { name: 'Cloud Store', vat: '300000000000003' }, store: { currency: 'SAR' } });
+    r = await call('PUT', '/api/settings', { seller: { name: 'Cloud Store', vat: '300000000000003' }, store: { currency: 'USD' } });
     assert.equal(r.status, 200);
     r = await call('POST', '/api/products', { name_ar: 'ماء', name_en: 'Water', price: 100, stock: 5 });
     const productId = r.data.product.id;
@@ -321,6 +321,7 @@ test('Windows cloud connect pushes the store setup to the online store and sends
     assert.match(summary.day, /^\d{4}-\d{2}-\d{2}$/);
     assert.equal(summary.sales_count, 1);
     assert.equal(summary.total, 100);
+    assert.equal(summary.currency, 'USD', 'summary uses the store currency');
 
     // A sale never sends today's summary. Totals go out only at night, on
     // startup catch-up, on retry or by the manual button above.
@@ -333,6 +334,164 @@ test('Windows cloud connect pushes the store setup to the online store and sends
     assert.equal(calls.slice(beforeSale).filter((c) => c.url.includes('/local-cloud/sync')).length, 0);
   } finally {
     if (srv) await srv.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('Windows cloud connect accepts an uppercase store link and uses the lowercase store route', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-pos-cloud-case-'));
+  const urls = [];
+  const fakeNet = async (url, init = {}) => {
+    urls.push(String(url));
+    if (String(url).endsWith('/login')) {
+      return new Response(JSON.stringify({ ok: true, csrf: 'online-csrf' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json', 'set-cookie': 'pos_sid=online-token; Path=/; HttpOnly' },
+      });
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  let srv;
+  try {
+    srv = await startLocalServer({ dataDir, publicDir: path.join(root, 'public'), netFetch: fakeNet });
+    const base = `http://127.0.0.1:${srv.port}`;
+    const res = await fetch(base + '/local-cloud/connect', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ url: 'https://sns-pos.obiz.workers.dev/s/Cloud-Store', email: 'owner@store.local', secret: 'secret123' }),
+    });
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    assert.equal(data.url, 'https://sns-pos.obiz.workers.dev/s/cloud-store');
+    assert.ok(urls.some((u) => u === 'https://sns-pos.obiz.workers.dev/api/s/cloud-store/login'), 'login uses the lowercase store API');
+    // A plain http store link is refused so the owner password is never sent unencrypted.
+    const insecure = await fetch(base + '/local-cloud/connect', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ url: 'http://sns-pos.obiz.workers.dev/s/cloud-store', email: 'owner@store.local', secret: 'secret123' }),
+    });
+    assert.equal(insecure.status, 400);
+  } finally {
+    if (srv) await srv.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('offline 3-day lock needs an online owner sign-in and never clears by internet checks', async () => {
+  const http = await import('node:http');
+  const netServer = http.createServer((req, res) => { res.writeHead(204); res.end(); });
+  await new Promise((resolve) => netServer.listen(0, '127.0.0.1', resolve));
+  const onlineUrl = `http://127.0.0.1:${netServer.address().port}/online`;
+  const offlineUrl = 'http://127.0.0.1:1/offline';
+  const previousUrl = process.env.SNS_ONLINE_CHECK_URL;
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-pos-lock-'));
+  const licenceFile = path.join(dataDir, 'licence', 'online.json');
+  const oldTime = Date.now() - 4 * 86400_000;
+  const start = () => startLocalServer({ dataDir, publicDir: path.join(root, 'public'), onlineLock: true });
+  let srv;
+  try {
+    const post = async (base, urlPath, body) => {
+      const res = await fetch(base + urlPath, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+      });
+      return { status: res.status, data: await res.json().catch(() => ({})) };
+    };
+
+    // A fresh install without an account is not stuck on the lock screen, but its
+    // first setup needs internet and the owner still has to sign in.
+    fs.mkdirSync(path.dirname(licenceFile), { recursive: true });
+    fs.writeFileSync(licenceFile, JSON.stringify({ lastOnlineAt: oldTime }));
+    process.env.SNS_ONLINE_CHECK_URL = offlineUrl;
+    srv = await start();
+    let base = `http://127.0.0.1:${srv.port}`;
+    let res = await fetch(base + '/api/state');
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).needsSetup, true);
+    const info = await (await fetch(base + '/local-licence/status')).json();
+    assert.equal(info.online, false);
+    assert.equal(info.locked, false);
+    let r = await post(base, '/api/setup', { email: 'lock@store.local', password: 'secret123' });
+    assert.equal(r.status, 503, 'setup is refused while offline');
+    assert.equal(r.data.error.code, 'internet_required');
+    res = await fetch(base + '/api/state');
+    assert.equal((await res.json()).needsSetup, true);
+
+    // With internet the account is created and the app still asks for the first sign-in.
+    process.env.SNS_ONLINE_CHECK_URL = onlineUrl;
+    r = await post(base, '/api/setup', { email: 'lock@store.local', password: 'secret123' });
+    assert.equal(r.status, 200);
+    res = await fetch(base + '/api/state');
+    const freshState = await res.json();
+    assert.equal(freshState.needsSetup, false);
+    assert.equal(freshState.authed, false, 'no session exists after first setup');
+    await srv.close();
+    srv = null;
+
+    // Four days later the computer is online again: the lock is shown and needs a sign-in.
+    fs.writeFileSync(licenceFile, JSON.stringify({ lastOnlineAt: oldTime }));
+    process.env.SNS_ONLINE_CHECK_URL = onlineUrl;
+    srv = await start();
+    base = `http://127.0.0.1:${srv.port}`;
+    const status = await (await fetch(base + '/local-licence/status')).json();
+    assert.equal(status.online, true);
+    assert.equal(status.locked, true);
+    res = await fetch(base + '/api/state');
+    assert.equal(res.status, 423);
+
+    // Being online does not clear the lock by itself.
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    res = await fetch(base + '/api/state');
+    assert.equal(res.status, 423, 'internet checks do not reset the lock timer');
+    assert.equal((await (await fetch(base + '/local-licence/status')).json()).locked, true);
+
+    // A wrong password keeps the lock even while online.
+    r = await post(base, '/local-licence/unlock', { identifier: 'lock@store.local', password: 'wrong-password' });
+    assert.equal(r.status, 401);
+    res = await fetch(base + '/api/state');
+    assert.equal(res.status, 423, 'a wrong password must not unlock');
+
+    // The owner signs in while online, so the lock clears and the owner is signed in.
+    const unlockRes = await fetch(base + '/local-licence/unlock', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ identifier: 'lock@store.local', password: 'secret123' }),
+    });
+    r = { status: unlockRes.status, data: await unlockRes.json().catch(() => ({})) };
+    assert.equal(r.status, 200);
+    assert.equal(r.data.ok, true);
+    const unlockedCookie = (unlockRes.headers.getSetCookie?.() || [])[0]?.split(';')[0] || '';
+    assert.match(unlockedCookie, /^pos_sid=[a-f0-9]{64}$/, 'unlock returns an owner session');
+    res = await fetch(base + '/api/state', { headers: { cookie: unlockedCookie } });
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).authed, true, 'the owner is signed in after unlock');
+    res = await fetch(base + '/api/state');
+    assert.equal(res.status, 200);
+    await srv.close();
+    srv = null;
+
+    // Without internet the unlocked app keeps working right after the sign-in.
+    process.env.SNS_ONLINE_CHECK_URL = offlineUrl;
+    srv = await start();
+    base = `http://127.0.0.1:${srv.port}`;
+    const offlineInfo = await (await fetch(base + '/local-licence/status')).json();
+    assert.equal(offlineInfo.online, false);
+    assert.equal(offlineInfo.locked, false);
+    res = await fetch(base + '/api/state');
+    assert.equal(res.status, 200);
+
+    // When offline for more than three days again, unlocking needs the internet.
+    await srv.close();
+    srv = null;
+    fs.writeFileSync(licenceFile, JSON.stringify({ lastOnlineAt: oldTime }));
+    srv = await start();
+    base = `http://127.0.0.1:${srv.port}`;
+    r = await post(base, '/local-licence/unlock', { identifier: 'lock@store.local', password: 'secret123' });
+    assert.equal(r.status, 503);
+    assert.equal(r.data.error.code, 'offline');
+    res = await fetch(base + '/api/state');
+    assert.equal(res.status, 423, 'the lock stays while there is no internet');
+  } finally {
+    if (previousUrl === undefined) delete process.env.SNS_ONLINE_CHECK_URL;
+    else process.env.SNS_ONLINE_CHECK_URL = previousUrl;
+    if (srv) await srv.close();
+    await new Promise((resolve) => netServer.close(resolve));
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
@@ -384,12 +543,171 @@ test('checkout counts repeated lines, keeps only the paid amount, and the regist
     r = await call('GET', '/api/cash');
     assert.equal(r.data.session.expectedCash, 1100);
 
+    // A cash expense lowers the drawer, and deleting the expense puts the drawer back.
+    r = await call('POST', '/api/expenses', { name: 'Rent', amount: 100, payment: 'cash' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const expenseId = r.data.expense.id;
+    r = await call('GET', '/api/cash');
+    assert.equal(r.data.session.expectedCash, 1000);
+    r = await call('DELETE', `/api/expenses/${expenseId}`);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    r = await call('GET', '/api/cash');
+    assert.equal(r.data.session.expectedCash, 1100);
+
     // A free cart with a discount stays free instead of gaining a halala.
     r = await call('POST', '/api/sales', { items: [{ id: free.data.product.id, qty: 1 }], discount: 100, payments: [{ method: 'cash', amount: 1 }], client_ref: 'free-sale-1' });
     assert.equal(r.status, 200, JSON.stringify(r.data));
     assert.equal(r.data.sale.total, 0);
     assert.equal(r.data.sale.discount, 0);
     assert.equal(r.data.change, 1);
+  } finally {
+    if (srv) await srv.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('void, credit returns and restore keep stock, cash, debt and old payments correct', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-pos-returns-'));
+  let srv;
+  try {
+    srv = await startLocalServer({ dataDir, publicDir: path.join(root, 'public'), noLogin: true });
+    const base = `http://127.0.0.1:${srv.port}`;
+    const call = async (method, url, body) => {
+      const res = await fetch(base + url, {
+        method, headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      let data = {};
+      try { data = await res.json(); } catch { /* empty */ }
+      return { status: res.status, data };
+    };
+    let r = await call('PUT', '/api/settings', { seller: { name: 'Test Market', vat: '300000000000003' }, store: { vat_enabled: false } });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const product = await call('POST', '/api/products', { name_ar: 'ماء', name_en: 'Water', price: 100, stock: 10 });
+    const productId = product.data.product.id;
+    const customer = await call('POST', '/api/customers', { name: 'Ali' });
+    const customerId = customer.data.customer.id;
+    r = await call('POST', '/api/cash/open', { opening: 1000, register: 'main' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+
+    // A credit sale adds to the customer debt and does not touch the cash drawer.
+    r = await call('POST', '/api/sales', { items: [{ id: productId, qty: 2 }], payment: 'credit', customer_id: customerId, client_ref: 'credit-sale-1' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const saleId = r.data.sale.id;
+    let info = await call('GET', `/api/customers/${customerId}`);
+    assert.equal(info.data.customer.balance, 200);
+
+    // Returning part of a credit sale reduces the debt, never pays cash as well.
+    r = await call('POST', '/api/returns', { sale_id: saleId, items: [{ product_id: productId, qty: 1 }], refund_method: 'cash' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.return.refund_method, 'account');
+    assert.equal(r.data.return.total, 100);
+    info = await call('GET', `/api/customers/${customerId}`);
+    assert.equal(info.data.customer.balance, 100);
+    const cash = await call('GET', '/api/cash');
+    assert.equal(cash.data.session.expectedCash, 1000, 'a credit return takes no cash out');
+    const stock = await call('GET', '/api/products');
+    assert.equal(stock.data.products.find((p) => p.id === productId).stock, 9);
+
+    // The same product twice in one return request cannot exceed what is left.
+    r = await call('POST', '/api/returns', { sale_id: saleId, items: [{ product_id: productId, qty: 1 }, { product_id: productId, qty: 1 }] });
+    assert.equal(r.status, 400);
+    assert.equal(r.data.error.code, 'too_many');
+
+    // A sale with a refund cannot be voided, so stock and debt are never returned twice.
+    r = await call('POST', `/api/sales/${saleId}/void`);
+    assert.equal(r.status, 409);
+    assert.equal(r.data.error.code, 'has_returns');
+    info = await call('GET', `/api/customers/${customerId}`);
+    assert.equal(info.data.customer.balance, 100);
+
+    // A cash sale then a void leaves the drawer at its opening amount and restores stock.
+    r = await call('POST', '/api/sales', { items: [{ id: productId, qty: 1 }], payments: [{ method: 'cash', amount: 100 }], client_ref: 'void-sale-1' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const voidId = r.data.sale.id;
+    r = await call('POST', `/api/sales/${voidId}/void`);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const cashAfterVoid = await call('GET', '/api/cash');
+    assert.equal(cashAfterVoid.data.session.expectedCash, 1000, 'a voided sale is not removed from the drawer twice');
+    const stockAfterVoid = await call('GET', '/api/products');
+    assert.equal(stockAfterVoid.data.products.find((p) => p.id === productId).stock, 9);
+
+    // A stock purchase paid in cash takes its money out of the open drawer.
+    r = await call('POST', '/api/purchases', { items: [{ product_id: productId, qty: 1, cost: 100 }], payment: 'cash', paid: 115 });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const cashAfterPurchase = await call('GET', '/api/cash');
+    assert.equal(cashAfterPurchase.data.session.expectedCash, 885, 'a cash purchase lowers expected cash');
+
+    // Restoring a backup that has a credit sale but no payments clears old payment rows.
+    const backup = {
+      products: [{ id: 1, name_ar: 'سلعة', name_en: 'Item', price: 100, cost: 0, stock: 5, low_stock: 5, active: 1, tax: 15 }],
+      sales: [{ id: 1, number: 'SNS-000001', uuid: 'u-1', ts: Date.now(), iso: new Date().toISOString(), hijri: '',
+        total: 100, gross: 100, net: 87, vat: 13, discount: 0, prev_hash: '', hash: 'h1', qr: '',
+        payment: 'credit', status: 'completed', kind: 'sale', branch_id: 1, cashier: 'owner' }],
+      sale_items: [{ sale_id: 1, product_id: 1, name_ar: 'سلعة', name_en: 'Item', qty: 1, price: 100, line_total: 100, line_vat: 13, line_net: 87, cost: 0 }],
+      payments: [], returns: [], return_items: [],
+      settings: { seller: { name: 'Restored Market', vat: '300000000000003' }, store: { vat_enabled: false } },
+    };
+    r = await call('POST', '/api/backup', { backup });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const restoredSale = await call('GET', '/api/sales/1');
+    assert.equal(restoredSale.data.payments.length, 0, 'old payments do not stay on the restored sale');
+    const products = await call('GET', '/api/products');
+    assert.equal(products.data.products.length, 1);
+  } finally {
+    if (srv) await srv.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('cloud summary counts split payments under the methods that were paid', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-pos-cloud-split-'));
+  const calls = [];
+  const fakeNet = async (url, init = {}) => {
+    const target = String(url);
+    calls.push({ url: target, method: init.method || 'GET', body: typeof init.body === 'string' ? init.body : '' });
+    if (target.endsWith('/login')) {
+      return new Response(JSON.stringify({ ok: true, csrf: 'online-csrf' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json', 'set-cookie': 'pos_sid=online-token; Path=/; HttpOnly' },
+      });
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  let srv;
+  try {
+    srv = await startLocalServer({ dataDir, publicDir: path.join(root, 'public'), netFetch: fakeNet, noLogin: true });
+    const base = `http://127.0.0.1:${srv.port}`;
+    const call = async (method, url, body) => {
+      const res = await fetch(base + url, {
+        method, headers: { 'content-type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      let data = {};
+      try { data = await res.json(); } catch { /* empty */ }
+      return { status: res.status, data };
+    };
+    let r = await call('PUT', '/api/settings', { seller: { name: 'Split Market', vat: '300000000000003' } });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    r = await call('POST', '/api/products', { name_ar: 'ماء', name_en: 'Water', price: 150, stock: 5 });
+    const productId = r.data.product.id;
+    r = await call('POST', '/api/sales', {
+      items: [{ id: productId, qty: 1 }],
+      payments: [{ method: 'cash', amount: 60 }, { method: 'card', amount: 90 }],
+      client_ref: 'split-sale-1',
+    });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.sale.payment, 'split');
+    r = await call('POST', '/local-cloud/connect', { url: 'https://sns-pos.obiz.workers.dev/s/split-store', email: 'split@store.local', secret: 'secret123' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    r = await call('POST', '/local-cloud/sync', {});
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const summaryCall = calls.find((c) => c.method === 'POST' && c.url.endsWith('/api/s/split-store/sync/summary'));
+    assert.ok(summaryCall, 'summary sent');
+    const summary = JSON.parse(summaryCall.body);
+    assert.equal(summary.total, 150);
+    assert.equal(summary.cash, 60);
+    assert.equal(summary.card, 90);
+    assert.equal(summary.other, 0);
   } finally {
     if (srv) await srv.close();
     fs.rmSync(dataDir, { recursive: true, force: true });
