@@ -658,13 +658,22 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
   // Send the store setup from this computer to the online store so the online
   // dashboard knows the store is already set up and does not ask onboarding again.
   async function pushSetupToCloud(c) {
+    if (!(await pushSettingsToCloud(c))) return false;
+    return await markCloudOnboardingDone(c);
+  }
+  // Copies the current app settings to the online store. While an internet
+  // connection is present this runs after a settings change and on every sync,
+  // so the worker dashboard and a new computer get the same values.
+  async function pushSettingsToCloud(c) {
     if (!c.base || !c.cookie || typeof internetFetch !== 'function') return false;
     const links = cloudEndpoints(c.base);
     const get = (key) => { try { return store.pos.getSetting(key); } catch { return null; } };
     const seller = get('seller') || {};
     const storeSettings = get('store') || {};
     const receipt = get('receipt') || {};
+    const alerts = get('alerts');
     const body = { prefix: get('prefix') || 'SNS' };
+    if (alerts && typeof alerts === 'object' && !Array.isArray(alerts)) body.alerts = alerts;
     if (seller.name) {
       const out = {};
       for (const key of ['name', 'vat', 'crn', 'branch_name', 'website', 'address', 'street', 'building', 'district', 'city', 'postal'])
@@ -679,8 +688,7 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     try {
       const saved = await fetchCloud(`${links.apiBase}/settings`, { method: 'PUT', headers, body: JSON.stringify(body) });
       try { await saved.arrayBuffer(); } catch { /* ignore */ }
-      if (!saved.ok) return false;
-      return await markCloudOnboardingDone(c);
+      return saved.ok;
     } catch { return false; }
   }
   // ---------- end-of-day cloud sync ----------
@@ -815,7 +823,9 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     const c = readCloud();
     if (!c.base || !c.cookie || typeof internetFetch !== 'function') return false;
     try {
-      if (!c.setupSynced && await pushSetupToCloud(c)) { c.setupSynced = true; writeCloud(c); }
+      if (!c.setupSynced) {
+        if (await pushSetupToCloud(c)) { c.setupSynced = true; c.settingsPush = true; writeCloud(c); }
+      } else if (c.settingsPush) await pushSettingsToCloud(c);
       const today = localDay();
       const oldest = localDay(Date.now() - SYNC_LOOKBACK_DAYS * 86400_000);
       const rows = saleDaysWithCounts(Date.now() - (SYNC_LOOKBACK_DAYS + 1) * 86400_000);
@@ -911,13 +921,16 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     const prev = readCloud();
     const sameStore = prev.base === base;
     // A different store link starts with a fresh sync history so its days are sent.
+    // A fresh computer that signs in to an existing online store first reads the
+    // online settings; it only starts sending settings after the owner saves a
+    // settings change on this computer.
     const c = {
       ...prev, base, storeUrl, email: String(email || '').trim(), cookie, csrf: csrf || '',
-      setupSynced: !!setupSynced, lastSyncError: '',
+      setupSynced: !!setupSynced, settingsPush: false, lastSyncError: '',
       ...(sameStore ? {} : { sentDays: {}, lastDay: '', lastSyncAt: 0 }),
     };
     writeCloud(c);
-    if (pushSetup && await pushSetupToCloud(c)) { c.setupSynced = true; writeCloud(c); }
+    if (pushSetup && await pushSetupToCloud(c)) { c.setupSynced = true; c.settingsPush = true; writeCloud(c); }
     try { await syncBasicData(c); } catch { /* keep connect working */ }
     catchUpSync().catch(() => {});
     return c;
@@ -1035,7 +1048,9 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       const body = await readBody(req).then((b) => { try { return JSON.parse(b || '{}'); } catch { return {}; } });
       const day = /^\d{4}-\d{2}-\d{2}$/.test(String(body.day || '')) ? String(body.day) : localDay();
       try {
-        if (!c.setupSynced && await pushSetupToCloud(c)) { c.setupSynced = true; writeCloud(c); }
+        if (!c.setupSynced) {
+          if (await pushSetupToCloud(c)) { c.setupSynced = true; c.settingsPush = true; writeCloud(c); }
+        } else if (c.settingsPush) await pushSettingsToCloud(c);
         const result = await sendDayToCloud(c, day);
         if (!result.ok) {
           const code = result.data?.error?.code || 'invalid';
@@ -1146,6 +1161,18 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
           if ((code === 'bad_credentials' || code === 'email_required') && await onlineOwnerLogin(identifier, secret)) {
             response = await worker.default.fetch(new Request(origin + (req.url || '/'), init), store.env);
           }
+        }
+      }
+      // A settings change in the Windows app also updates the online store so the
+      // worker keeps the same store name, VAT, address, receipt and alerts.
+      if (req.method === 'PUT' && url.pathname === '/api/settings' && response.ok) {
+        const cloud = readCloud();
+        if (cloud.base && cloud.cookie) {
+          pushSettingsToCloud(cloud).then((ok) => {
+            if (!ok) return;
+            const latest = readCloud();
+            if (!latest.settingsPush) { latest.settingsPush = true; writeCloud(latest); }
+          }).catch(() => {});
         }
       }
       const outHeaders = {};
