@@ -1045,12 +1045,17 @@ export class Pos extends DurableObject {
       };
       const token = [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, '0')).join('');
       const csrf = [...crypto.getRandomValues(new Uint8Array(24))].map((b) => b.toString(16).padStart(2, '0')).join('');
+      // The Windows app connects as the owner of a read-only store and sends the
+      // end-of-day totals without a person at the keyboard. Give that connection
+      // a long session so the nightly sync does not stop after 12 hours.
+      const desktopSync = body.desktop === true && !employee && readOnlyOnline;
+      const sessionMs = desktopSync ? 365 * 24 * 3600_000 : 12 * 3600_000;
       this.sql.exec('INSERT INTO sessions(token_hash,csrf,expires_at,employee_id,role) VALUES(?,?,?,?,?)',
-        await sha(token), csrf, Date.now() + 12 * 3600_000, employee?.id || null, employee?.role || 'owner');
+        await sha(token), csrf, Date.now() + sessionMs, employee?.id || null, employee?.role || 'owner');
       this.sql.exec('DELETE FROM sessions WHERE expires_at<?', Date.now());
       const secure = url.protocol === 'https:' ? ' Secure;' : '';
       return json({ ok: true, csrf, employee: employee ? { id: employee.id, name: employee.name, role: employee.role } : null },
-        200, { 'set-cookie': `pos_sid=${token}; Path=/; HttpOnly;${secure} SameSite=Lax; Max-Age=43200` });
+        200, { 'set-cookie': `pos_sid=${token}; Path=/; HttpOnly;${secure} SameSite=Lax; Max-Age=${Math.floor(sessionMs / 1000)}` });
     }
     if (method === 'POST' && path === '/api/logout') {
       const cookie = request.headers.get('cookie') || '';

@@ -189,14 +189,19 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
   }
 
   function createBackup(reason = 'manual') {
-    const name = `pos-${stamp()}-${String(reason).replace(/[^a-z0-9-]/gi, '') || 'manual'}.sqlite`;
-    const file = path.join(dirs.backups, name);
+    const label = String(reason).replace(/[^a-z0-9-]/gi, '') || 'manual';
+    let name = `pos-${stamp()}-${label}.sqlite`;
+    let file = path.join(dirs.backups, name);
+    for (let n = 2; fs.existsSync(file); n++) {
+      name = `pos-${stamp()}-${label}-${n}.sqlite`;
+      file = path.join(dirs.backups, name);
+    }
     store.sqlite.backupTo(file);
     pruneBackups();
     return { name, size: fs.statSync(file).size, createdAt: Date.now() };
   }
 
-  // First backup on launch when none exists in the last 12 hours.
+  // First backup on launch when none exists in the last 24 hours.
   const recent = listBackups()[0];
   if (!recent || Date.now() - recent.createdAt > AUTO_BACKUP_HOURS * 3600_000) {
     try { createBackup('auto'); } catch { /* does not block startup */ }
@@ -427,6 +432,21 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
   const cloudFile = path.join(dirs.config, 'cloud.json');
   function readCloud() { try { return JSON.parse(fs.readFileSync(cloudFile, 'utf8')); } catch { return {}; } }
   function writeCloud(data) { try { fs.writeFileSync(cloudFile, JSON.stringify(data)); } catch { /* keep */ } }
+  async function fetchCloud(url, init = {}, ms = 15000) {
+    if (typeof internetFetch !== 'function') throw new Error('offline');
+    const controller = new AbortController();
+    const abortTimer = setTimeout(() => controller.abort(), ms);
+    let timeoutTimer;
+    try {
+      return await Promise.race([
+        Promise.resolve(internetFetch(url, { ...init, signal: controller.signal })),
+        new Promise((_, reject) => { timeoutTimer = setTimeout(() => reject(new Error('timeout')), ms + 1000); }),
+      ]);
+    } finally {
+      clearTimeout(abortTimer);
+      clearTimeout(timeoutTimer);
+    }
+  }
   function cloudEndpoints(input) {
     const u = new URL(String(input || '').trim());
     if (!/^https?:$/.test(u.protocol)) throw new Error('bad');
@@ -461,10 +481,10 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     if (Object.keys(receipt).length) body.receipt = receipt;
     const headers = { 'content-type': 'application/json', cookie: c.cookie, 'x-csrf-token': c.csrf || '' };
     try {
-      const saved = await internetFetch(`${links.apiBase}/settings`, { method: 'PUT', headers, body: JSON.stringify(body) });
+      const saved = await fetchCloud(`${links.apiBase}/settings`, { method: 'PUT', headers, body: JSON.stringify(body) });
       try { await saved.arrayBuffer(); } catch { /* ignore */ }
       if (!saved.ok) return false;
-      const done = await internetFetch(`${links.apiBase}/onboarding`, { method: 'POST', headers, body: '{}' });
+      const done = await fetchCloud(`${links.apiBase}/onboarding`, { method: 'POST', headers, body: '{}' });
       try { await done.arrayBuffer(); } catch { /* ignore */ }
       return done.ok;
     } catch { return false; }
@@ -523,13 +543,26 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     if (!c.base || !c.cookie || typeof internetFetch !== 'function') return { ok: false, offline: true };
     const links = cloudEndpoints(c.base);
     const summary = summarizeDay(day);
-    const resp = await internetFetch(`${links.apiBase}/sync/summary`, {
+    const resp = await fetchCloud(`${links.apiBase}/sync/summary`, {
       method: 'POST', headers: { 'content-type': 'application/json', cookie: c.cookie, 'x-csrf-token': c.csrf || '' },
       body: JSON.stringify(summary),
     });
     const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) return { ok: false, status: resp.status, data };
+    if (!resp.ok) {
+      const code = data?.error?.code || '';
+      // An expired or removed session must not retry forever. Keep the store link
+      // so the owner can connect again with the password.
+      if (resp.status === 401 || code === 'owner_only') {
+        const latest = readCloud();
+        latest.cookie = '';
+        latest.csrf = '';
+        latest.lastSyncError = code === 'owner_only' ? 'owner_only' : 'session_expired';
+        writeCloud(latest);
+      }
+      return { ok: false, status: resp.status, data };
+    }
     c.lastSyncAt = Date.now();
+    c.lastSyncError = '';
     if (!c.lastDay || day > c.lastDay) c.lastDay = day;
     markDaySent(c, day);
     writeCloud(c);
@@ -583,14 +616,14 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     const c = readCloud();
     if (!c.base || !c.cookie || typeof internetFetch !== 'function') return;
     const ok = await syncCloudDays({ includeToday: false });
-    if (!ok) scheduleCloudRetry();
+    if (!ok && readCloud().cookie) scheduleCloudRetry();
   }
   async function runNightlySync() {
     const c = readCloud();
     if (!c.base || !c.cookie || typeof internetFetch !== 'function') return;
     const ok = await syncCloudDays({ includeToday: true });
-    if (!ok) scheduleCloudRetry();
-    else clearCloudRetry();
+    if (ok || !readCloud().cookie) clearCloudRetry();
+    else scheduleCloudRetry();
   }
   function scheduleDailySync() {
     const now = new Date();
@@ -610,7 +643,7 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     const send = (status, data) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(data)); };
     if (url.pathname === '/local-cloud/status' && req.method === 'GET') {
       const c = readCloud();
-      send(200, { connected: !!c.base, url: c.storeUrl || c.base || '', email: c.email || '', lastSyncAt: c.lastSyncAt || 0, lastDay: c.lastDay || '' });
+      send(200, { connected: !!(c.base && c.cookie), url: c.storeUrl || c.base || '', email: c.email || '', lastSyncAt: c.lastSyncAt || 0, lastDay: c.lastDay || '', error: c.lastSyncError || '' });
       return true;
     }
     if (url.pathname === '/local-cloud/connect' && req.method === 'POST') {
@@ -624,16 +657,20 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       } catch { send(400, { error: { code: 'invalid', message: 'Enter the store link.' } }); return true; }
       if (!internetFetch) { send(503, { error: { code: 'offline', message: 'This computer cannot reach the internet.' } }); return true; }
       try {
-        const login = await internetFetch(`${base}/login`, {
+        const login = await fetchCloud(`${base}/login`, {
           method: 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ identifier: String(body.email || '').trim(), secret: String(body.secret || '') }),
+          body: JSON.stringify({ identifier: String(body.email || '').trim(), secret: String(body.secret || ''), desktop: true }),
         });
         const data = await login.json().catch(() => ({}));
         if (!login.ok) { send(login.status === 401 ? 401 : 400, { error: { code: data.error?.code || 'invalid', message: data.error?.message || 'Could not sign in to the online store.' } }); return true; }
+        if (data.employee) {
+          send(403, { error: { code: 'owner_only', message: 'Sign in with the store owner account.' } });
+          return true;
+        }
         const rawCookie = typeof login.headers.getSetCookie === 'function' ? login.headers.getSetCookie()[0] : login.headers.get('set-cookie');
         const cookie = String(rawCookie || '').split(';')[0];
         if (!cookie) { send(400, { error: { code: 'invalid', message: 'The online store did not return a session.' } }); return true; }
-        const c = { ...readCloud(), base, storeUrl, email: String(body.email || '').trim(), cookie, csrf: data.csrf || '', setupSynced: false };
+        const c = { ...readCloud(), base, storeUrl, email: String(body.email || '').trim(), cookie, csrf: data.csrf || '', setupSynced: false, lastSyncError: '' };
         writeCloud(c);
         if (await pushSetupToCloud(c)) { c.setupSynced = true; writeCloud(c); }
         catchUpSync().catch(() => {});
@@ -653,7 +690,9 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
         if (!c.setupSynced && await pushSetupToCloud(c)) { c.setupSynced = true; writeCloud(c); }
         const result = await sendDayToCloud(c, day);
         if (!result.ok) {
-          send(result.status || 400, { error: { code: result.data?.error?.code || 'invalid', message: result.data?.error?.message || 'Could not send the summary.' } });
+          const code = result.data?.error?.code || 'invalid';
+          const expired = code === 'unauthorized' || code === 'owner_only';
+          send(result.status || 400, { error: { code, message: expired ? 'The online store session ended. Connect the store again with the owner account.' : (result.data?.error?.message || 'Could not send the summary.') } });
           return true;
         }
         send(200, { ok: true, summary: result.summary, lastSyncAt: result.lastSyncAt, lastDay: result.lastDay });
@@ -737,10 +776,20 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     }
   });
 
-  await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(port, '127.0.0.1', resolve);
+  const listen = (p) => new Promise((resolve, reject) => {
+    const onError = (error) => { server.off('listening', onListening); reject(error); };
+    const onListening = () => { server.off('error', onError); resolve(); };
+    server.once('error', onError);
+    server.once('listening', onListening);
+    server.listen(p, '127.0.0.1');
   });
+  try {
+    await listen(port);
+  } catch (error) {
+    // Keep the app usable even if another program already uses the fixed port.
+    if (!port || error?.code !== 'EADDRINUSE') throw error;
+    await listen(0);
+  }
   const actualPort = server.address().port;
   console.log(`SnS PoS local server: http://127.0.0.1:${actualPort} (SQLite driver: ${store.sqlite.driver})`);
 

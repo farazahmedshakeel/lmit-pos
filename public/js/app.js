@@ -3310,16 +3310,21 @@ function showReceipt(sale, items, autoPrint = false, settings = state.settings) 
   let busy = false;
   const browserPrint = async () => {
     if (printing && printing.isDesktop && printing.isDesktop() && window.snsDesktop?.printHtml) {
-      const root = $modal.querySelector('.receipt');
-      const html = await standaloneReceiptHtml(settings, root);
-      const widthMm = settings.receipt?.width === 'a4' ? 210 : settings.receipt?.width === '58' ? 58 : 80;
-      const heightMm = settings.receipt?.width === 'a4' ? 0 : receiptPageHeightMm(root);
-      const res = await printing.printWithWindowsPrinter(html, { deviceName: printing.getWindowsPrinter(), widthMm, heightMm });
-      if (res && res.ok) {
-        toast(state.lang === 'ar' ? 'تمت الطباعة' : 'Printed');
-        $modal.innerHTML = ''; state.focusScan = state.view === 'pos';
-      } else {
-        toast((res && res.error) || (state.lang === 'ar' ? 'تعذرت الطباعة. راجع الطابعة في الإعدادات.' : 'The print did not start. Check the printer in Settings.'), true);
+      try {
+        const root = $modal.querySelector('.receipt');
+        const html = await standaloneReceiptHtml(settings, root);
+        if (!html) throw new Error(state.lang === 'ar' ? 'لا يوجد إيصال للطباعة.' : 'There is no receipt to print.');
+        const widthMm = settings.receipt?.width === 'a4' ? 210 : settings.receipt?.width === '58' ? 58 : 80;
+        const heightMm = settings.receipt?.width === 'a4' ? 0 : receiptPageHeightMm(root);
+        const res = await printing.printWithWindowsPrinter(html, { deviceName: printing.getWindowsPrinter(), widthMm, heightMm });
+        if (res && res.ok) {
+          toast(state.lang === 'ar' ? 'تمت الطباعة' : 'Printed');
+          $modal.innerHTML = ''; state.focusScan = state.view === 'pos';
+        } else {
+          toast((res && res.error) || (state.lang === 'ar' ? 'تعذرت الطباعة. راجع الطابعة في الإعدادات.' : 'The print did not start. Check the printer in Settings.'), true);
+        }
+      } catch (e) {
+        toast(e?.message || (state.lang === 'ar' ? 'تعذرت الطباعة. راجع الطابعة في الإعدادات.' : 'The print did not start. Check the printer in Settings.'), true);
       }
       return;
     }
@@ -6079,8 +6084,15 @@ async function wireCloudSync() {
   const showErr = (msg) => { if (err) { err.textContent = msg; err.hidden = !msg; } };
   const paintStatus = (info) => {
     if (!statusEl) return;
-    if (!info || !info.connected) { statusEl.textContent = setupText('غير مربوط بعد.', 'Not connected yet.'); return; }
-    urlEl.value = info.url || ''; emailEl.value = info.email || '';
+    if (info?.url) urlEl.value = info.url;
+    if (info?.email) emailEl.value = info.email;
+    if (!info || !info.connected) {
+      const ended = info?.error === 'session_expired' || info?.error === 'owner_only';
+      statusEl.textContent = ended
+        ? setupText('انتهت جلسة المتجر الإلكتروني. أعد الربط بحساب المالك.', 'The online store session ended. Connect again with the owner account.')
+        : setupText('غير مربوط بعد.', 'Not connected yet.');
+      return;
+    }
     const when = info.lastSyncAt ? new Date(info.lastSyncAt).toLocaleString(state.lang === 'ar' ? 'ar-SA' : 'en-GB', { dateStyle: 'medium', timeStyle: 'short' }) : '';
     statusEl.textContent = when
       ? setupText(`مربوط. آخر إرسال: ${when}`, `Connected. Last sent: ${when}`)
@@ -6105,7 +6117,11 @@ async function wireCloudSync() {
     showErr('');
     const res = await fetch('/local-cloud/sync', { method: 'POST', headers: { 'content-type': 'application/json' } }).catch(() => null);
     const data = res ? await res.json().catch(() => ({})) : {};
-    if (!res || !res.ok) { showErr(data.error?.message || setupText('تعذر إرسال الملخص الآن. حاول مرة أخرى.', 'Could not send the summary now. Try again.')); return; }
+    if (!res || !res.ok) {
+      showErr(data.error?.message || setupText('تعذر إرسال الملخص الآن. حاول مرة أخرى.', 'Could not send the summary now. Try again.'));
+      try { const status = await fetch('/local-cloud/status'); if (status.ok) paintStatus(await status.json()); } catch { /* keep the message */ }
+      return;
+    }
     paintStatus({ connected: true, url: urlEl.value.trim(), email: emailEl.value.trim(), lastSyncAt: data.lastSyncAt });
     toast(setupText('تم إرسال ملخص اليوم', 'Today summary sent'));
   });

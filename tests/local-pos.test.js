@@ -162,6 +162,26 @@ test('Windows local POS completes setup, sale, stock, report, backup and restore
   }
 });
 
+test('local server keeps a fixed port when free and still starts when that port is busy', async () => {
+  const dirA = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-pos-port-a-'));
+  const dirB = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-pos-port-b-'));
+  let first;
+  let second;
+  try {
+    first = await startLocalServer({ dataDir: dirA, publicDir: path.join(root, 'public'), port: 0 });
+    const busyPort = first.port;
+    second = await startLocalServer({ dataDir: dirB, publicDir: path.join(root, 'public'), port: busyPort });
+    assert.notEqual(second.port, busyPort, 'falls back to another free port when the fixed port is in use');
+    const page = await fetch(`http://127.0.0.1:${second.port}/`);
+    assert.equal(page.status, 200);
+  } finally {
+    if (second) await second.close();
+    if (first) await first.close();
+    fs.rmSync(dirA, { recursive: true, force: true });
+    fs.rmSync(dirB, { recursive: true, force: true });
+  }
+});
+
 test('No-login test edition opens the real POS without a sign-in screen and keeps working after sign out', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-pos-nologin-'));
   let srv;
