@@ -237,13 +237,13 @@ function createWindow(baseUrl) {
   });
   win.on('closed', () => { mainWindow = null; });
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//i.test(url) && !url.startsWith(baseUrl)) shell.openExternal(url);
+    if (/^(https?:\/\/|mailto:)/i.test(url) && !url.startsWith(baseUrl)) shell.openExternal(url);
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (event, url) => {
     if (!url.startsWith(baseUrl)) {
       event.preventDefault();
-      if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+      if (/^(https?:\/\/|mailto:)/i.test(url)) shell.openExternal(url);
     }
   });
   win.loadURL(baseUrl);
