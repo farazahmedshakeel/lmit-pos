@@ -1140,11 +1140,20 @@ export class Pos extends DurableObject {
             ok = true;
           }
         }
-      } else if (text(account?.email)) {
-        // Once an email is on file it is part of the sign-in, not optional.
-        throw { status: 401, code: 'email_required', message: 'Enter the email registered for this store.' };
       } else {
-        ok = await ownerPasswordOk();
+        // PIN only: an employee can sign in with only their PIN on a shared
+        // computer. Owner password-only login still works when no email is set.
+        const staff = this.all("SELECT * FROM employees WHERE active=1 AND pin_hash<>'' ORDER BY id");
+        for (const row of staff) {
+          if (await this.verifyPassword(secret, row.pin_hash)) { employee = row; ok = true; break; }
+        }
+        if (!ok) {
+          if (text(account?.email)) {
+            // Once an email is on file it is part of the owner sign-in.
+            throw { status: 401, code: 'bad_credentials', message: 'PIN or password is not correct.' };
+          }
+          ok = await ownerPasswordOk();
+        }
       }
       if (!ok) throw {
         status: 401, code: 'bad_credentials',
