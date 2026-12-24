@@ -459,11 +459,18 @@ test('offline 3-day lock needs an online owner sign-in and never clears by inter
     r = { status: unlockRes.status, data: await unlockRes.json().catch(() => ({})) };
     assert.equal(r.status, 200);
     assert.equal(r.data.ok, true);
+    assert.ok(r.data.csrf, 'unlock returns the session check token');
     const unlockedCookie = (unlockRes.headers.getSetCookie?.() || [])[0]?.split(';')[0] || '';
     assert.match(unlockedCookie, /^pos_sid=[a-f0-9]{64}$/, 'unlock returns an owner session');
     res = await fetch(base + '/api/state', { headers: { cookie: unlockedCookie } });
     assert.equal(res.status, 200);
     assert.equal((await res.json()).authed, true, 'the owner is signed in after unlock');
+    res = await fetch(base + '/api/settings', {
+      method: 'PUT', headers: { cookie: unlockedCookie, 'x-csrf-token': r.data.csrf, 'content-type': 'application/json' },
+      body: JSON.stringify({ store: { phone: '0500000000' } }),
+    });
+    assert.equal(res.status, 200, 'the unlocked owner can save without a session check error');
+    res = await fetch(base + '/api/state');
     res = await fetch(base + '/api/state');
     assert.equal(res.status, 200);
     await srv.close();
@@ -603,6 +610,7 @@ test('fresh Windows install signs in with an existing online store account and n
     r = await post(base, '/local-cloud/enrol', { url: 'https://sns-pos.obiz.workers.dev/s/first-store', email: 'first@store.local', secret: 'secret123' });
     assert.equal(r.status, 200, JSON.stringify(r.data));
     assert.equal(r.data.connected, true);
+    assert.ok(r.data.csrf, 'enrol returns the session check token');
     assert.match(r.cookie, /^pos_sid=/);
     assert.ok(cloudCalls.some((c) => c.url.endsWith('/api/s/first-store/login') && c.data.desktop === true), 'first sign-in uses the online owner login');
     assert.ok(cloudCalls.some((c) => c.url.endsWith('/api/s/first-store/settings') && c.method === 'GET'), 'the fresh app reads the online store settings');
@@ -618,6 +626,12 @@ test('fresh Windows install signs in with an existing online store account and n
     assert.equal(data.authed, true, 'the first sign-in opens the app');
     assert.equal(data.needsSetup, false);
     assert.equal(data.needsEnrolment, false);
+    assert.equal(data.needsOnboarding, false, 'a store that already exists online does not start setup again');
+    const savedSettings = await fetch(base + '/api/settings', {
+      method: 'PUT', headers: { cookie: r.cookie, 'x-csrf-token': r.data.csrf, 'content-type': 'application/json' },
+      body: JSON.stringify({ seller: { name: 'First Store', city: 'Riyadh' } }),
+    });
+    assert.equal(savedSettings.status, 200, 'the enrolled owner can save settings without a permission error');
     const info = await (await fetch(base + '/local-licence/status')).json();
     assert.equal(info.online, true);
     assert.equal(info.locked, false, 'the first sign-in starts a new online window');

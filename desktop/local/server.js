@@ -492,7 +492,7 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
         'content-type': 'application/json; charset=utf-8',
         'set-cookie': `pos_sid=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200`,
       });
-      res.end(JSON.stringify({ ok: true, ...licenceInfo() }));
+      res.end(JSON.stringify({ ok: true, csrf, ...licenceInfo() }));
       return true;
     }
     return false;
@@ -777,6 +777,13 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
   scheduleDailySync();
   const catchUpTimer = setTimeout(() => { catchUpSync(); }, cloudCatchUpDelayMs);
   if (typeof catchUpTimer.unref === 'function') catchUpTimer.unref();
+  // An earlier build enrolled computers without marking local onboarding done,
+  // so they opened the setup wizard for a store that already exists online.
+  try {
+    const linked = readCloud();
+    if (linked.base && linked.cookie && store.pos.hasAccount() && !store.pos.getSetting('onboarding_done'))
+      store.pos.setSetting('onboarding_done', true);
+  } catch { /* keep */ }
 
   // Verify the owner against the linked online store and copy the new password
   // and session onto this computer. Returns false when offline or not linked.
@@ -864,6 +871,9 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
         const c = await saveCloudConnection({ base, storeUrl, email, cookie, csrf: data.csrf || '', pushSetup: false, setupSynced: true });
         await pullSettingsFromCloud(c);
         await markCloudOnboardingDone(c);
+        // The store already exists online. Do not show the 6-step setup wizard
+        // again on a new computer.
+        store.pos.setSetting('onboarding_done', true);
         lastOnlineAt = Date.now();
         saveOnline();
         const token = crypto.randomBytes(32).toString('hex');
@@ -873,7 +883,7 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
           "INSERT INTO sessions(token_hash, csrf, expires_at, employee_id, role) VALUES(?,?,?,NULL,'owner')",
           tokenHash, csrf, Date.now() + 12 * 3600_000,
         );
-        send(200, { ok: true, connected: true, url: storeUrl, email: c.email, lastSyncAt: c.lastSyncAt || 0, lastDay: c.lastDay || '' },
+        send(200, { ok: true, connected: true, csrf, url: storeUrl, email: c.email, lastSyncAt: c.lastSyncAt || 0, lastDay: c.lastDay || '' },
           { 'set-cookie': `pos_sid=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200` });
       } catch {
         send(503, { error: { code: 'offline', message: 'Could not reach the online store. Check the internet connection and the store link.' } });

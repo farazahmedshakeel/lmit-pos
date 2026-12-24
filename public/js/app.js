@@ -1624,6 +1624,7 @@ function renderLicenceLock(force = false) {
         button.disabled = false;
         return;
       }
+      if (data.csrf) { state.csrf = data.csrf; localStorage.setItem(csrfKey, data.csrf); }
       location.reload();
     } catch {
       err.textContent = ar ? 'لا يوجد اتصال بالإنترنت. اتصل بالإنترنت ثم حاول مرة أخرى.' : 'No internet connection. Connect to the internet and try again.';
@@ -1667,6 +1668,8 @@ function renderAuth() {
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(friendlyMessage({ code: data.error?.code, message: data.error?.message, status: res.status }, state.lang));
+        if (data.csrf) { state.csrf = data.csrf; localStorage.setItem(csrfKey, data.csrf); }
+        localStorage.removeItem(logoKey);
         location.reload();
       } catch (e) { err.textContent = e.message; err.hidden = false; button.disabled = false; }
       return;
