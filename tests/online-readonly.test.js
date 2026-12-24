@@ -151,6 +151,58 @@ test('supermarket store online view is read-only and shows the daily synced tota
   }
 });
 
+test('an invited store owner creates the account on first visit and can log in later', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-invite-'));
+  let sqlite;
+  try {
+    sqlite = await openSqlite(path.join(dir, 'invite.sqlite'));
+    const ctx = {
+      storage: { sql: sqlite, transactionSync: (fn) => sqlite.transactionSync(fn), deleteAll: async () => {} },
+      blockConcurrencyWhile(fn) { return fn(); },
+    };
+    const pos = new Pos(ctx, {});
+    await pos.adminInit({ email: 'Owner@Store.local', name: 'Invited Market', category: 'supermarket' });
+    let cookie = '';
+    const call = async (method, url, body) => {
+      const headers = { ...(cookie ? { cookie } : {}) };
+      if (body !== undefined) headers['content-type'] = 'application/json';
+      const res = await pos.fetch(new Request(`https://store.test${url}`, {
+        method, headers, body: body === undefined ? undefined : JSON.stringify(body),
+      }));
+      const set = res.headers.getSetCookie?.() || [];
+      if (set[0]) cookie = set[0].split(';')[0];
+      return { status: res.status, data: await res.json().catch(() => ({})) };
+    };
+    let r = await call('GET', '/api/state');
+    assert.equal(r.status, 200);
+    assert.equal(r.data.needsSetup, true);
+    assert.equal(r.data.invitedEmail, 'owner@store.local');
+    assert.equal(r.data.onlineReadOnly, true);
+
+    // The invited owner must use the email the platform admin registered.
+    r = await call('POST', '/api/setup', { email: 'other@store.local', password: 'secret123' });
+    assert.equal(r.status, 403);
+    assert.equal(r.data.error.code, 'wrong_email');
+
+    r = await call('POST', '/api/setup', { email: 'OWNER@store.local', password: 'secret123' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    r = await call('POST', '/api/login', { identifier: 'owner@store.local', secret: 'secret123' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    cookie = '';
+    r = await call('GET', '/api/state');
+    assert.equal(r.data.authed, false);
+    assert.equal(r.data.needsSetup, false);
+
+    // Later sign-in with the same email and password works.
+    r = await call('POST', '/api/login', { identifier: 'owner@store.local', secret: 'secret123' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.employee, null);
+  } finally {
+    if (sqlite) sqlite.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('a cafe store keeps the normal online selling screens', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-online-cafe-'));
   let store;

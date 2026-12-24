@@ -87,7 +87,7 @@ export function initOffline({ state, api, toast, render, loadData, openModal, cl
   window.addEventListener('online', () => { paint(); flush(); });
   window.addEventListener('offline', paint);
   setInterval(() => { if (pendingCount()) flush(); }, 20000);
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').then((reg) => reg.update()).catch(() => {});
   paint();
   return { flush, paint };
 }
