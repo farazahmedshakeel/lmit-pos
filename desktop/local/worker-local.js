@@ -174,6 +174,11 @@ CREATE TABLE IF NOT EXISTS print_jobs(
 CREATE TABLE IF NOT EXISTS cloud_summaries(
   day TEXT PRIMARY KEY, updated_at INTEGER NOT NULL, payload TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS devices(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, device_id TEXT NOT NULL UNIQUE, name TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending', requested_at INTEGER NOT NULL, approved_at INTEGER,
+  last_seen INTEGER, note TEXT NOT NULL DEFAULT ''
+);
 `;
 
 const DEFAULT_SETTINGS = {
@@ -322,10 +327,11 @@ function apiFeature(method, path) {
 // Stores that run on the Windows app only get a read-only online view.
 // The online page reads the daily totals sent at the end of each day.
 const READONLY_GET = [/^\/api\/state$/, /^\/api\/dashboard$/, /^\/api\/report$/, /^\/api\/reports$/,
-  /^\/api\/sales$/, /^\/api\/sales\/\d+$/, /^\/api\/sync\/summary$/, /^\/api\/settings$/, /^\/api\/permissions$/];
+  /^\/api\/sales$/, /^\/api\/sales\/\d+$/, /^\/api\/sync\/summary$/, /^\/api\/settings$/, /^\/api\/permissions$/,
+  /^\/api\/devices\/status$/];
 function onlineReadOnlyAllowed(method, path) {
   if (method === 'GET') return READONLY_GET.some((re) => re.test(path));
-  if (method === 'POST') return ['/api/login', '/api/logout', '/api/setup', '/api/reset', '/api/onboarding', '/api/sync/summary'].includes(path);
+  if (method === 'POST') return ['/api/login', '/api/logout', '/api/setup', '/api/reset', '/api/onboarding', '/api/sync/summary', '/api/devices/request'].includes(path);
   if (method === 'PUT') return path === '/api/settings';
   return false;
 }
@@ -659,6 +665,62 @@ export class Pos extends DurableObject {
     this.sql.exec('DELETE FROM sessions');
     return { ok: true };
   }
+  async adminSetAccount({ name, email } = {}) {
+    const current = this.getSetting('account') || {};
+    const nextEmail = email === undefined ? (current.email || '') : this.cleanEmail(email);
+    if (nextEmail && !nextEmail.includes('@')) throw { status: 400, code: 'invalid', message: 'Enter a valid owner email.' };
+    if (nextEmail !== (current.email || '')) this.setSetting('account', { ...current, email: nextEmail });
+    if (name !== undefined) {
+      const seller = { ...DEFAULT_SETTINGS.seller, ...this.getSetting('seller') };
+      const oldName = seller.name;
+      const storeName = this.vStr(name, 'Store name', { max: 120, req: true });
+      this.setSetting('seller', { ...seller, name: storeName });
+      const only = this.all('SELECT id,name FROM branches');
+      if (only.length === 1 && [oldName, 'SnS POS', 'Main branch'].includes(only[0].name))
+        this.sql.exec('UPDATE branches SET name=? WHERE id=?', storeName, only[0].id);
+    }
+    return { ok: true };
+  }
+  // A new Windows computer asks the platform admin for access. Only an approved
+  // computer can finish enrolment, and the admin can see every pending request.
+  requestDevice({ device_id, name } = {}) {
+    const deviceId = String(device_id || '').trim();
+    if (!/^[A-Za-z0-9-]{8,64}$/.test(deviceId)) throw { status: 400, code: 'invalid', message: 'Invalid device id.' };
+    const label = this.vStr(name || 'Windows PC', 'Computer name', { max: 80 }) || 'Windows PC';
+    let row = this.one('SELECT * FROM devices WHERE device_id=?', deviceId);
+    if (row) {
+      const now = Date.now();
+      if (row.status === 'rejected') {
+        // A refused computer may ask again after the owner talks to the admin.
+        this.sql.exec("UPDATE devices SET status='pending', name=?, requested_at=?, last_seen=? WHERE id=?", label, now, now, row.id);
+        row = this.one('SELECT * FROM devices WHERE id=?', row.id);
+      } else {
+        this.sql.exec('UPDATE devices SET last_seen=? WHERE id=?', now, row.id);
+      }
+      if (row.status === 'pending') {
+        const pending = this.one("SELECT id FROM change_requests WHERE kind='device_add' AND target_id=? AND status='pending'", row.id);
+        if (!pending) {
+          this.sql.exec("INSERT INTO change_requests(ts,kind,target_id,label,requested_by,status) VALUES(?,?,?,?,?,'pending')",
+            now, 'device_add', row.id, label, deviceId);
+        }
+      }
+      return { ok: true, status: row.status, device: row };
+    }
+    const now = Date.now();
+    const id = this.run('INSERT INTO devices(device_id,name,status,requested_at,last_seen) VALUES(?,?,?,?,?)',
+      deviceId, label, 'pending', now, now);
+    this.sql.exec("INSERT INTO change_requests(ts,kind,target_id,label,requested_by,status) VALUES(?,?,?,?,?,'pending')",
+      now, 'device_add', id, label, deviceId);
+    row = this.one('SELECT * FROM devices WHERE id=?', id);
+    return { ok: true, status: 'pending', device: row };
+  }
+  deviceStatus(deviceId) {
+    const id = String(deviceId || '').trim();
+    if (!/^[A-Za-z0-9-]{8,64}$/.test(id)) throw { status: 400, code: 'invalid', message: 'Invalid device id.' };
+    const row = this.one('SELECT * FROM devices WHERE device_id=?', id);
+    if (!row) throw { status: 404, code: 'not_found', message: 'This computer has not asked for access yet.' };
+    return { ok: true, status: row.status, device: row };
+  }
   adminRequests() {
     return this.all("SELECT * FROM change_requests WHERE status='pending' ORDER BY id");
   }
@@ -773,6 +835,7 @@ export class Pos extends DurableObject {
     if (!req) throw { status: 404, code: 'not_found', message: 'Request not found or already decided.' };
     if (!approve) {
       if (req.kind === 'restore') this.sql.exec('DELETE FROM pending_restores WHERE request_id=?', req.id);
+      if (req.kind === 'device_add') this.sql.exec("UPDATE devices SET status='rejected', note=? WHERE id=?", 'rejected by platform admin', req.target_id);
       this.sql.exec("UPDATE change_requests SET status='rejected', decided_at=? WHERE id=?", Date.now(), req.id);
       return { ok: true, status: 'rejected' };
     }
@@ -808,8 +871,10 @@ export class Pos extends DurableObject {
       } else if (req.kind === 'reset_account') {
         for (const table of ['sale_items', 'payments', 'sales', 'return_items', 'returns', 'purchase_items', 'purchase_payments',
           'purchases', 'expenses', 'stock_moves', 'stock_levels', 'products', 'customers', 'suppliers', 'cash_moves',
-          'cash_sessions', 'cash_handovers', 'settlements', 'alerts', 'held_carts', 'cloud_summaries'])
+          'cash_sessions', 'cash_handovers', 'settlements', 'alerts', 'held_carts', 'cloud_summaries', 'devices'])
           this.sql.exec(`DELETE FROM ${table}`);
+      } else if (req.kind === 'device_add') {
+        this.sql.exec("UPDATE devices SET status='approved', approved_at=?, note=? WHERE id=?", Date.now(), 'approved by platform admin', target);
       }
       this.sql.exec("UPDATE change_requests SET status='approved', decided_at=? WHERE id=?", Date.now(), req.id);
     });
@@ -1082,6 +1147,17 @@ export class Pos extends DurableObject {
       const secure = url.protocol === 'https:' ? ' Secure;' : '';
       return json({ ok: true, csrf, employee: employee ? { id: employee.id, name: employee.name, role: employee.role } : null },
         200, { 'set-cookie': `pos_sid=${token}; Path=/; HttpOnly;${secure} SameSite=Lax; Max-Age=${Math.floor(sessionMs / 1000)}` });
+    }
+    if (method === 'POST' && path === '/api/devices/request') {
+      const user = await this.requireUser(request);
+      if (user.employeeId) throw { status: 403, code: 'owner_only', message: 'Only the store owner can add a computer.' };
+      const body = await this.readBody(request);
+      return json(this.requestDevice({ device_id: body.device_id, name: body.name }));
+    }
+    if (method === 'GET' && path === '/api/devices/status') {
+      const user = await this.requireUser(request);
+      if (user.employeeId) throw { status: 403, code: 'owner_only', message: 'Only the store owner can view computers.' };
+      return json(this.deviceStatus(url.searchParams.get('device_id')));
     }
     if (method === 'POST' && path === '/api/logout') {
       assertSameOrigin(request);
@@ -2528,12 +2604,16 @@ export class Pos extends DurableObject {
         const day = String(body.day || '');
         if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw { status: 400, code: 'invalid', message: 'Choose a valid day.' };
         const num = (v) => { const n = Number(v); if (!Number.isFinite(n) || n < 0 || n > 1e12) throw { status: 400, code: 'invalid', message: 'Summary value is out of range.' }; return Math.round(n); };
+        const hours = Array.isArray(body.hours) ? body.hours.slice(0, 24).map(num) : [];
         const payload = {
           currency: String(body.currency || 'SAR').slice(0, 12),
           sales_count: num(body.sales_count), gross: num(body.gross), discount: num(body.discount ?? 0),
           net: num(body.net), vat: num(body.vat), total: num(body.total),
           cash: num(body.cash ?? 0), card: num(body.card ?? 0), other: num(body.other ?? 0),
-          refunds: num(body.refunds ?? 0),
+          refunds: num(body.refunds ?? 0), returns_count: num(body.returns_count ?? 0),
+          expenses: num(body.expenses ?? 0), items_sold: num(body.items_sold ?? 0),
+          avg_sale: num(body.avg_sale ?? 0), cashiers: num(body.cashiers ?? 0),
+          ...(hours.length === 24 ? { hours } : {}),
         };
         this.sql.exec('INSERT INTO cloud_summaries(day,updated_at,payload) VALUES(?,?,?) ON CONFLICT(day) DO UPDATE SET updated_at=excluded.updated_at,payload=excluded.payload',
           day, Date.now(), JSON.stringify(payload));
@@ -2799,7 +2879,7 @@ export class Pos extends DurableObject {
     const list = this.cloudSummaries();
     const byDay = new Map(list.map((r) => [r.day, r]));
     const totals = { count: 0, gross: 0, discount: 0, total: 0, net: 0, vat: 0, cash: 0, card: 0, other: 0,
-      returns: 0, returnCount: 0, expenses: 0, profit: 0, refundsCash: 0, refundsCard: 0, refundsAccount: 0 };
+      returns: 0, returnCount: 0, expenses: 0, itemsSold: 0, profit: 0, refundsCash: 0, refundsCard: 0, refundsAccount: 0 };
     for (const r of list) {
       if (r.day < fromDay || r.day > toDay) continue;
       totals.count += Number(r.sales_count) || 0;
@@ -2812,6 +2892,9 @@ export class Pos extends DurableObject {
       totals.card += Number(r.card) || 0;
       totals.other += Number(r.other) || 0;
       totals.returns += Number(r.refunds) || 0;
+      totals.returnCount += Number(r.returns_count) || 0;
+      totals.expenses += Number(r.expenses) || 0;
+      totals.itemsSold += Number(r.items_sold) || 0;
     }
     totals.netSales = totals.total - totals.returns;
     totals.grossNet = totals.gross;
@@ -2820,7 +2903,8 @@ export class Pos extends DurableObject {
     for (let i = 6; i >= 0; i--) {
       const key = new Date(todayStart - i * DAY).toISOString().slice(0, 10);
       const row = byDay.get(key);
-      days.push({ date: key, count: Number(row?.sales_count) || 0, total: (Number(row?.total) || 0) - (Number(row?.refunds) || 0) });
+      days.push({ date: key, count: Number(row?.sales_count) || 0, total: (Number(row?.total) || 0) - (Number(row?.refunds) || 0),
+        items: Number(row?.items_sold) || 0, expenses: Number(row?.expenses) || 0 });
     }
     const branch = this.defaultBranch() || { id: 1, name: '' };
     return {
@@ -2842,7 +2926,8 @@ export class Pos extends DurableObject {
       const out = rows.map((r) => ({
         day: r.day, count: Number(r.sales_count) || 0, sales: Number(r.total) || 0, refunds: Number(r.refunds) || 0,
         total: (Number(r.total) || 0) - (Number(r.refunds) || 0), net: Number(r.net) || 0,
-        vat: Number(r.vat) || 0, discount: Number(r.discount) || 0,
+        vat: Number(r.vat) || 0, discount: Number(r.discount) || 0, returns_count: Number(r.returns_count) || 0,
+        expenses: Number(r.expenses) || 0, items_sold: Number(r.items_sold) || 0, avg_sale: Number(r.avg_sale) || 0,
       }));
       return { ...base, rows: out, total: out.reduce((sum, r) => sum + r.total, 0) };
     }
@@ -3712,11 +3797,24 @@ export class Platform extends DurableObject {
       const result = await stub.adminClearProducts();
       return json({ ok: true, ...result });
     }
-    const tenantAction = /^\/api\/admin\/tenants\/(\d+)\/(password|active|backup|features|subscription)$/.exec(path);
+    const tenantAction = /^\/api\/admin\/tenants\/(\d+)\/(password|active|backup|features|subscription|account)$/.exec(path);
     if (tenantAction) {
       const tenant = this.one('SELECT * FROM tenants WHERE id=?', Number(tenantAction[1]));
       if (!tenant) throw { status: 404, code: 'not_found', message: 'Store not found.' };
       const stub = this.env.POS.get(this.env.POS.idFromName(tenant.do_name));
+      if (tenantAction[2] === 'account' && method === 'POST') {
+        const body = await this.readBody(request);
+        const name = body.name === undefined ? tenant.name : this.vStr(body.name, 'Store name', { max: 120, req: true });
+        const owner = body.owner === undefined ? (tenant.owner || '') : this.vStr(body.owner, 'Owner', { max: 120 });
+        const email = body.email === undefined ? (tenant.email || '') : this.vStr(body.email, 'Owner email', { max: 120, req: true }).toLowerCase();
+        if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))
+          throw { status: 400, code: 'invalid_email', message: 'Enter a valid owner email.' };
+        const phone = body.phone === undefined ? (tenant.phone || '') : this.vStr(body.phone, 'Phone', { max: 30 });
+        await stub.adminSetAccount({ name, email });
+        this.sql.exec('UPDATE tenants SET name=?, owner=?, email=?, phone=? WHERE id=?', name, owner, email, phone, tenant.id);
+        const updated = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,sub_number,created_at,category FROM tenants WHERE id=?', tenant.id);
+        return json({ tenant: tenantSummary(updated) });
+      }
       if (tenantAction[2] === 'password' && method === 'POST') {
         const body = await this.readBody(request);
         const password = body.password ? this.vStr(body.password, 'Password', { max: 200 }) : newPassword();

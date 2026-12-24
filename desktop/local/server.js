@@ -5,6 +5,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import os from 'node:os';
 import https from 'node:https';
 import { fileURLToPath } from 'node:url';
 import { openSqlite } from './sqlite.js';
@@ -519,6 +520,34 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       clearTimeout(timeoutTimer);
     }
   }
+  // Stable id for this Windows computer. The platform admin sees it when this
+  // computer asks for access to a store.
+  function deviceId() {
+    const file = path.join(dirs.config, 'device.json');
+    try {
+      const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (/^[A-Za-z0-9-]{8,64}$/.test(saved?.id || '')) return saved.id;
+    } catch { /* first run */ }
+    const id = `pc-${crypto.randomUUID()}`;
+    try { fs.writeFileSync(file, JSON.stringify({ id })); } catch { /* keep in memory */ }
+    return id;
+  }
+  // Ask the online store to register this computer. The store owner login must
+  // already be valid. An older cloud that has no computer list returns 404 and
+  // the computer is allowed, so an app update never locks a store out.
+  async function requestCloudDevice(base, cookie, csrf) {
+    const id = deviceId();
+    let name = 'Windows PC';
+    try { name = os.hostname() || name; } catch { /* keep */ }
+    const res = await fetchCloud(`${base}/devices/request`, {
+      method: 'POST', headers: { 'content-type': 'application/json', cookie, 'x-csrf-token': csrf || '' },
+      body: JSON.stringify({ device_id: id, name }),
+    }, 8000);
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 404 || res.status === 405) return { status: 'approved', legacy: true };
+    if (!res.ok) throw new Error(data?.error?.message || 'Could not send the computer request to the platform admin.');
+    return { status: data.status || data.device?.status || 'pending', deviceId: id };
+  }
   function cloudEndpoints(input) {
     const u = new URL(String(input || '').trim());
     if (!/^https?:$/.test(u.protocol)) throw new Error('bad');
@@ -667,15 +696,31 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       else if (s.payment === 'card' || s.payment === 'mada') card += amount;
       else other += amount;
     }
-    const refunds = store.sqlite.exec('SELECT COALESCE(SUM(total),0) AS n FROM returns WHERE ts>=? AND ts<?', start, end).toArray()[0]?.n || 0;
+    const refundRows = store.sqlite.exec('SELECT COUNT(*) AS n, COALESCE(SUM(total),0) AS total FROM returns WHERE ts>=? AND ts<?', start, end).toArray()[0] || {};
+    const refunds = Number(refundRows.total) || 0;
+    const expenses = Number(store.sqlite.exec('SELECT COALESCE(SUM(amount),0) AS n FROM expenses WHERE ts>=? AND ts<?', start, end).toArray()[0]?.n) || 0;
+    const itemsSold = Number(store.sqlite.exec(`SELECT COALESCE(SUM(si.qty),0) AS n FROM sale_items si JOIN sales s ON s.id=si.sale_id
+      WHERE s.status='completed' AND s.kind='sale' AND s.ts>=? AND s.ts<?`, start, end).toArray()[0]?.n) || 0;
+    const cashiers = Number(store.sqlite.exec(`SELECT COUNT(DISTINCT COALESCE(NULLIF(cashier,''), employee)) AS n FROM sales
+      WHERE status='completed' AND kind='sale' AND ts>=? AND ts<?`, start, end).toArray()[0]?.n) || 0;
+    const hours = Array.from({ length: 24 }, () => 0);
+    for (const h of store.sqlite.exec(`SELECT CAST(strftime('%H', ts/1000, 'unixepoch', 'localtime') AS INTEGER) AS hr,
+      COALESCE(SUM(total),0) AS total FROM sales WHERE status='completed' AND kind='sale' AND ts>=? AND ts<? GROUP BY hr`, start, end).toArray()) {
+      if (Number(h.hr) >= 0 && Number(h.hr) < 24) hours[Number(h.hr)] = Math.round(Number(h.total) || 0);
+    }
     let currency = 'SAR';
     try { currency = String(store.pos.getSetting('store')?.currency || 'SAR').slice(0, 12); } catch { /* keep SAR */ }
+    const salesCount = Number(row.n) || 0;
+    const total = Number(row.total) || 0;
     return {
       day, currency,
-      sales_count: Number(row.n) || 0, gross: Number(row.gross) || 0, discount: Number(row.discount) || 0,
-      net: Number(row.net) || 0, vat: Number(row.vat) || 0, total: Number(row.total) || 0,
+      sales_count: salesCount, gross: Number(row.gross) || 0, discount: Number(row.discount) || 0,
+      net: Number(row.net) || 0, vat: Number(row.vat) || 0, total,
       cash, card, other,
-      refunds: Number(refunds) || 0,
+      refunds, returns_count: Number(refundRows.n) || 0,
+      expenses, items_sold: Math.round(itemsSold), cashiers,
+      avg_sale: salesCount ? Math.round(total / salesCount) : 0,
+      hours,
     };
   }
   async function sendDayToCloud(c, day) {
@@ -863,6 +908,14 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
         const rawCookie = typeof login.headers.getSetCookie === 'function' ? login.headers.getSetCookie()[0] : login.headers.get('set-cookie');
         const cookie = String(rawCookie || '').split(';')[0];
         if (!cookie) { send(400, { error: { code: 'invalid', message: 'The online store did not return a session.' } }); return true; }
+        const device = await requestCloudDevice(base, cookie, data.csrf || '');
+        if (device.status !== 'approved') {
+          send(202, {
+            pending: true, code: 'device_pending', deviceId: device.deviceId || deviceId(),
+            message: 'This new computer was sent to the platform admin for approval. After the admin accepts it, sign in again.',
+          });
+          return true;
+        }
         store.pos.setSetting('account', { pass: await store.pos.hashPassword(secret), email: email.toLowerCase() });
         store.sqlite.exec('DELETE FROM settings WHERE key=?', 'invited_email');
         store.sqlite.exec('DELETE FROM sessions');
@@ -1094,10 +1147,10 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       if (cloudSyncTimer) clearTimeout(cloudSyncTimer);
       clearCloudRetry();
       clearTimeout(catchUpTimer);
-      // Keep one fresh backup when the machine is shut down during the day.
+      // Always keep a fresh backup when the app closes or the computer shuts down.
       try {
         const last = listBackups()[0];
-        if (!last || Date.now() - last.createdAt > 3600_000) createBackup('shutdown');
+        if (!last || Date.now() - last.createdAt > 60_000) createBackup('shutdown');
       } catch { /* never block shutdown */ }
       try { store.sqlite.close(); } catch { /* ignore */ }
       server.close(() => resolve());

@@ -1667,6 +1667,7 @@ function renderAuth() {
           body: JSON.stringify({ url, email: ident, secret }),
         });
         const data = await res.json().catch(() => ({}));
+        if (data.pending) { err.textContent = data.message || 'This new computer was sent to the platform admin for approval. After the admin accepts it, sign in again.'; err.hidden = false; button.disabled = false; return; }
         if (!res.ok) throw new Error(friendlyMessage({ code: data.error?.code, message: data.error?.message, status: res.status }, state.lang));
         if (data.csrf) { state.csrf = data.csrf; localStorage.setItem(csrfKey, data.csrf); }
         localStorage.removeItem(logoKey);
@@ -4810,21 +4811,27 @@ function cloudSummaryRows() {
 function cloudSalesTable(rows) {
   const sum = (key) => rows.reduce((acc, r) => acc + (Number(r[key]) || 0), 0);
   const body = rows.length ? rows.map((r) => `<tr>
-      <td>${esc(r.day)}</td><td>${Number(r.sales_count) || 0}</td>
+      <td>${esc(r.day)}</td><td>${Number(r.sales_count) || 0}</td><td>${Number(r.items_sold) || 0}</td>
+      <td>${money(r.avg_sale || 0)}</td>
       <td>${money(r.gross)}</td><td>${money(r.discount || 0)}</td><td>${money(r.net)}</td>
       <td>${money(r.vat)}</td><td>${money(r.total)}</td><td>${money(r.refunds || 0)}</td>
+      <td>${Number(r.returns_count) || 0}</td><td>${money(r.expenses || 0)}</td>
       <td>${money(r.cash || 0)}</td><td>${money(r.card || 0)}</td><td>${money(r.other || 0)}</td>
     </tr>`).join('')
-    : `<tr><td colspan="11" class="muted" style="text-align:center;padding:26px">${t('no_data')}</td></tr>`;
+    : `<tr><td colspan="15" class="muted" style="text-align:center;padding:26px">${t('no_data')}</td></tr>`;
   const foot = rows.length ? `<tfoot><tr class="rep-total">
-      <td><b>${esc(t('total'))}</b></td><td><b>${sum('sales_count')}</b></td>
+      <td><b>${esc(t('total'))}</b></td><td><b>${sum('sales_count')}</b></td><td><b>${sum('items_sold')}</b></td>
+      <td><b>${money(sum('sales_count') ? sum('total') / sum('sales_count') : 0)}</b></td>
       <td><b>${money(sum('gross'))}</b></td><td><b>${money(sum('discount'))}</b></td><td><b>${money(sum('net'))}</b></td>
       <td><b>${money(sum('vat'))}</b></td><td><b>${money(sum('total'))}</b></td><td><b>${money(sum('refunds'))}</b></td>
+      <td><b>${sum('returns_count')}</b></td><td><b>${money(sum('expenses'))}</b></td>
       <td><b>${money(sum('cash'))}</b></td><td><b>${money(sum('card'))}</b></td><td><b>${money(sum('other'))}</b></td>
     </tr></tfoot>` : '';
   return `<div style="overflow:auto"><table class="list">
-    <thead><tr><th>${setupText('اليوم', 'Day')}</th><th>${t('sales_count')}</th><th>${t('gross_t')}</th><th>${t('discount_l')}</th>
+    <thead><tr><th>${setupText('اليوم', 'Day')}</th><th>${t('sales_count')}</th><th>${setupText('القطع', 'Items')}</th>
+      <th>${setupText('متوسط الفاتورة', 'Avg sale')}</th><th>${t('gross_t')}</th><th>${t('discount_l')}</th>
       <th>${t('net_t')}</th><th>${t('vat_t')}</th><th>${t('total')}</th><th>${t('returns_t')}</th>
+      <th>${setupText('عدد المرتجعات', 'Returns #')}</th><th>${setupText('المصروفات', 'Expenses')}</th>
       <th>${t('cash')}</th><th>${t('card')}</th><th>${t('other')}</th></tr></thead>
     <tbody>${body}</tbody>${foot}</table></div>`;
 }
@@ -4854,6 +4861,8 @@ function viewCloudDashboard() {
       ${kpi(t('cash_t'), signedSar(T2.cash || 0))}
       ${kpi(t('card_t'), signedSar(T2.card || 0))}
       ${kpi(t('vat_t'), sar(T2.vat || 0))}
+      ${kpi(setupText('القطع المباعة', 'Items sold'), String(T2.itemsSold || 0), setupText('عدد المرتجعات', 'Return count') + ': ' + String(T2.returnCount || 0))}
+      ${kpi(setupText('المصروفات', 'Expenses'), signedSar(T2.expenses || 0), setupText('صافي المبيعات', 'Net sales') + ': ' + signedSar(T2.netSales ?? T2.total ?? 0))}
     </div>
     <section class="card" style="margin-bottom:12px">
       <h2>${t('sales')} · 7</h2>
