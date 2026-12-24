@@ -74,6 +74,7 @@ function render() {
       <td>${tenantBadge(tenant)}</td>
       <td><div class="actions">
         <a class="btn line sm" href="${esc(url)}" target="_blank" rel="noopener">Open</a>
+        <button class="btn line sm" data-edit-account="${tenant.id}">Edit account</button>
         <button class="btn line sm" data-subscription="${tenant.id}">Subscription</button>
         <button class="btn line sm" data-access="${tenant.id}">Access</button>
         <button class="btn line sm" data-reset="${tenant.id}">Password</button>
@@ -126,12 +127,12 @@ function render() {
           <h2 style="margin:0">Approval requests (${(state.requests || []).length})</h2>
           <a class="btn line sm" href="/api/admin/backup-all">Download all stores backup</a>
         </div>
-        <p class="muted">Stores cannot delete or reset their own data. Approving a request carries it out immediately.</p>
+        <p class="muted">Stores cannot delete or reset their own data. A new Windows computer sends a request here and can open the store only after you approve it. Approving a request carries it out immediately.</p>
         <div style="overflow:auto"><table class="list">
           <thead><tr><th>Store</th><th>Request</th><th>Requested by</th><th>When</th><th></th></tr></thead>
           <tbody>${(state.requests || []).map((r) => `<tr>
             <td><b>${esc(r.tenant_name)}</b><div class="store-link">s/${esc(r.tenant_slug)}</div></td>
-            <td>${r.kind === 'reset_account' ? '<b>Reset all account data</b>' : r.kind === 'restore' ? '<b>Restore backup</b>' : esc(r.kind.replace('_', ' '))}<div class="store-link">${esc(r.label)}</div></td>
+            <td>${r.kind === 'reset_account' ? '<b>Reset all account data</b>' : r.kind === 'restore' ? '<b>Restore backup</b>' : r.kind === 'device_add' ? '<b>Add a new computer</b>' : esc(r.kind.replace('_', ' '))}<div class="store-link">${esc(r.label)}</div>${r.kind === 'device_add' ? `<div class="store-link" dir="ltr">PC id: ${esc(String(r.requested_by || '').slice(0, 18))}...</div>` : ''}</td>
             <td>${esc(r.requested_by)}</td><td>${fmtDateTime(r.ts)}</td>
             <td><div class="actions"><button class="btn danger sm" data-approve="${r.tenant_id}:${r.id}">Approve</button>
               <button class="btn line sm" data-reject="${r.tenant_id}:${r.id}">Reject</button></div></td>
@@ -200,13 +201,16 @@ function render() {
       if (verb === 'approve') {
         const msg = row?.kind === 'restore'
           ? 'Approve this restore? Current products, sales and settings will be replaced by the backup, and the store opens with the restored data.'
-          : 'Approve this request? The data is deleted right away.';
+          : row?.kind === 'device_add'
+            ? 'Approve this computer? The new Windows computer can then sign in to the store.'
+            : 'Approve this request? The data is deleted right away.';
         if (!confirm(msg)) return;
       }
       try { await api('POST', `/api/admin/tenants/${tid}/requests/${rid}/${verb}`, {}); await loadTenants(); render(); }
       catch (e) { alert(e.message); }
     }));
   }
+  $app.querySelectorAll('[data-edit-account]').forEach((b) => b.addEventListener('click', () => editAccount(Number(b.dataset.editAccount))));
   $app.querySelectorAll('[data-reset]').forEach((b) => b.addEventListener('click', () => resetPassword(Number(b.dataset.reset))));
   $app.querySelectorAll('[data-toggle]').forEach((b) => b.addEventListener('click', () => toggleStore(Number(b.dataset.toggle))));
   $app.querySelectorAll('[data-access]').forEach((b) => b.addEventListener('click', () => editAccess(Number(b.dataset.access))));
@@ -300,6 +304,43 @@ async function createStore(event) {
     }
     showSecret('Subscription created', `${res.tenant.name} · ${res.tenant.email}`, res.password, `${location.origin}/s/${res.tenant.slug}/`);
   } catch (e) { err.textContent = e.message; err.hidden = false; }
+}
+
+function editAccount(id) {
+  const tenant = state.tenants.find((x) => x.id === id);
+  if (!tenant) return;
+  $modal.innerHTML = `<div class="modal-back"><div class="modal">
+    <h2>Edit account</h2>
+    <p class="muted">Change the store name, owner name, owner email or phone. The store link s/${esc(tenant.slug)} stays the same.</p>
+    <form id="account-edit-form">
+      <label class="field"><span>Store name</span><input name="name" required maxlength="120" value="${esc(tenant.name || '')}"></label>
+      <label class="field"><span>Owner name</span><input name="owner" maxlength="120" value="${esc(tenant.owner || '')}"></label>
+      <label class="field"><span>Owner email (used to sign in)</span><input name="email" type="email" required maxlength="120" dir="ltr" value="${esc(tenant.email || '')}"></label>
+      <label class="field"><span>Owner phone</span><input name="phone" type="tel" maxlength="30" dir="ltr" value="${esc(tenant.phone || '')}"></label>
+      <p class="admin-note">The owner signs in with this email and the current password. The Windows app also accepts the new email on the next online sign-in.</p>
+      <div class="err" id="account-edit-err" hidden></div>
+      <div class="row" style="margin-top:12px">
+        <button class="btn" type="submit">Save account</button>
+        <button class="btn line" type="button" id="close-account-edit">Cancel</button>
+      </div>
+    </form>
+  </div></div>`;
+  document.getElementById('close-account-edit').addEventListener('click', () => { $modal.innerHTML = ''; });
+  document.getElementById('account-edit-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const values = new FormData(event.currentTarget);
+    try {
+      await api('POST', `/api/admin/tenants/${id}/account`, {
+        name: values.get('name'), owner: values.get('owner'), email: values.get('email'), phone: values.get('phone'),
+      });
+      $modal.innerHTML = '';
+      await loadTenants();
+      render();
+    } catch (e) {
+      const err = document.getElementById('account-edit-err');
+      err.textContent = e.message; err.hidden = false;
+    }
+  });
 }
 
 function resetPassword(id) {

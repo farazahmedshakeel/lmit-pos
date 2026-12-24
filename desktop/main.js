@@ -236,6 +236,10 @@ function createWindow(baseUrl) {
     win.show();
   });
   win.on('closed', () => { mainWindow = null; });
+  // Windows shutdown/logoff does not always reach will-quit. Save a backup now.
+  win.on('session-end', () => {
+    try { localServer?.createBackup('shutdown'); } catch { /* never block shutdown */ }
+  });
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^(https?:\/\/|mailto:)/i.test(url) && !url.startsWith(baseUrl)) shell.openExternal(url);
     return { action: 'deny' };
