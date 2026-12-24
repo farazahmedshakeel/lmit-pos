@@ -84,6 +84,63 @@ test('Windows app sends a missed day total when it starts again after the night'
   }
 });
 
+test('Windows app rejects employee online login and asks to reconnect after the owner session ends', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-pos-cloud-auth-'));
+  let loginEmployee = true;
+  let summaryUnauthorized = false;
+  const fakeNet = async (url, init = {}) => {
+    const target = String(url);
+    if (target.endsWith('/login')) {
+      const body = JSON.parse(init.body || '{}');
+      assert.equal(body.desktop, true, 'desktop connection flag is sent');
+      return new Response(JSON.stringify({
+        ok: true, csrf: 'online-csrf',
+        employee: loginEmployee ? { id: 1, name: 'Cashier', role: 'cashier' } : null,
+      }), {
+        status: 200,
+        headers: { 'content-type': 'application/json', 'set-cookie': 'pos_sid=online-token; Path=/; HttpOnly' },
+      });
+    }
+    if (target.endsWith('/settings')) return new Response(JSON.stringify({ settings: {} }), { status: 200, headers: { 'content-type': 'application/json' } });
+    if (target.endsWith('/onboarding')) return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+    if (target.endsWith('/sync/summary')) {
+      if (summaryUnauthorized) return new Response(JSON.stringify({ error: { code: 'unauthorized', message: 'Sign in first.' } }), { status: 401, headers: { 'content-type': 'application/json' } });
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return new Response('{}', { status: 404, headers: { 'content-type': 'application/json' } });
+  };
+  let srv;
+  try {
+    srv = await startLocalServer({ dataDir, publicDir: path.join(root, 'public'), netFetch: fakeNet });
+    const base = `http://127.0.0.1:${srv.port}`;
+    const post = async (url, body) => {
+      const res = await fetch(base + url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+      return { status: res.status, data: await res.json().catch(() => ({})) };
+    };
+    let r = await post('/local-cloud/connect', { url: 'https://sns-pos.obiz.workers.dev/s/auth-store', email: 'owner@store.local', secret: 'secret123' });
+    assert.equal(r.status, 403);
+    assert.equal(r.data.error.code, 'owner_only');
+
+    loginEmployee = false;
+    summaryUnauthorized = true;
+    r = await post('/local-cloud/connect', { url: 'https://sns-pos.obiz.workers.dev/s/auth-store', email: 'owner@store.local', secret: 'secret123' });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.connected, true);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    r = await post('/local-cloud/sync', {});
+    assert.equal(r.status, 401);
+    assert.match(r.data.error.message, /Connect the store again/);
+    const status = await (await fetch(base + '/local-cloud/status')).json();
+    assert.equal(status.connected, false);
+    assert.equal(status.error, 'session_expired');
+    assert.equal(status.url, 'https://sns-pos.obiz.workers.dev/s/auth-store');
+    assert.equal(status.email, 'owner@store.local');
+  } finally {
+    if (srv) await srv.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
 test('Windows app sends a failed day again after the internet comes back', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-pos-retry-'));
   const calls = [];

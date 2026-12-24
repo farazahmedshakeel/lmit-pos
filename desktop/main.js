@@ -168,7 +168,12 @@ function registerDesktopIpc() {
       // Write a temp file instead of a data URL so long label rolls also print.
       fs.writeFileSync(tmpFile, html, 'utf8');
       await win.loadFile(tmpFile);
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      // Wait for the receipt font and images so the printout does not use a fallback box.
+      await Promise.race([
+        win.webContents.executeJavaScript("(async () => { const images = Array.from(document.images); await Promise.all(images.map((img) => img.complete ? Promise.resolve() : new Promise((done) => { img.addEventListener('load', done, { once: true }); img.addEventListener('error', done, { once: true }); }))); if (document.fonts && document.fonts.ready) await document.fonts.ready; return true; })()").catch(() => true),
+        new Promise((resolve) => setTimeout(resolve, 3000)),
+      ]);
+      await new Promise((resolve) => setTimeout(resolve, 150));
       const options = {
         silent: true,
         printBackground: true,
@@ -261,9 +266,13 @@ if (!gotLock) {
     registerDesktopIpc();
     try {
       const dataDir = resolveDataDir();
+      // A fixed local port keeps the browser storage (chosen printer, print mode,
+      // language and saved layout) after the app is closed and opened again.
+      const preferredPort = Number(process.env.SNS_PORT) || (isAdmin ? 47822 : isTest ? 47823 : 47821);
       localServer = await startLocalServer({
         dataDir,
         publicDir: path.join(__dirname, 'public'),
+        port: preferredPort,
         adminOnly: isAdmin,
         noLogin: isTest || process.env.SNS_NO_LOGIN === '1',
         onlineLock: !isTest && !isAdmin && process.env.SNS_NO_LOGIN !== '1',

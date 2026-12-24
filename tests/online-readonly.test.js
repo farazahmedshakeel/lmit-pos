@@ -44,6 +44,22 @@ test('supermarket store online view is read-only and shows the daily synced tota
     store = await makeStore(dir, 'market', 'supermarket');
     const { call } = store;
 
+    // The Windows app signs in as the owner and needs a long session for nightly sync.
+    const normalExpiry = store.sqlite.exec('SELECT expires_at FROM sessions ORDER BY expires_at DESC LIMIT 1').toArray()[0].expires_at;
+    assert.ok(normalExpiry < Date.now() + 2 * 24 * 3600_000, 'normal owner login stays short');
+    const desktopLogin = await store.pos.fetch(new Request('https://store.test/api/login', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ identifier: 'owner@store.local', secret: 'secret123', desktop: true }),
+    }));
+    assert.equal(desktopLogin.status, 200, await desktopLogin.clone().text());
+    const desktopCookie = desktopLogin.headers.getSetCookie()[0].split(';')[0];
+    assert.match(desktopLogin.headers.getSetCookie()[0], /Max-Age=31536000/);
+    const desktopExpiry = store.sqlite.exec('SELECT expires_at FROM sessions ORDER BY expires_at DESC LIMIT 1').toArray()[0].expires_at;
+    assert.ok(desktopExpiry > Date.now() + 300 * 24 * 3600_000, 'desktop owner session lasts long enough for nightly sync');
+    // Keep the desktop owner session for the rest of this test.
+    const desktopState = await store.pos.fetch(new Request('https://store.test/api/state', { headers: { cookie: desktopCookie } }));
+    assert.equal(desktopState.status, 200);
+
     let r = await call('GET', '/api/state');
     assert.equal(r.status, 200);
     assert.equal(r.data.onlineReadOnly, true);
