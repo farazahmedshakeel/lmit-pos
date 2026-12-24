@@ -680,6 +680,12 @@ async function boot() {
     if (e && e.code === 'licence_locked') { renderLicenceLock(); return; }
     state.authed = false;
   }
+  if (window.snsDesktop && !state.authed) {
+    try {
+      const info = await fetch('/local-cloud/status', { cache: 'no-store' });
+      if (info.ok) state.cloudInfo = await info.json();
+    } catch { /* keep */ }
+  }
   if (state.authed && state.needsOnboarding) { await renderOnboarding(); return; }
   let draftRestored = false;
   if (state.authed) {
@@ -1647,6 +1653,8 @@ function renderLicenceLock(force = false) {
 // ---------- auth ----------
 function renderAuth() {
   const enrol = state.needsEnrolment;
+  const desktop = !!window.snsDesktop;
+  const savedLink = (state.cloudInfo && (state.cloudInfo.url || '')) || '';
   const L = setupText;
   $app.innerHTML = `
     <div class="login-wrap"><div class="login-box">
@@ -1656,6 +1664,7 @@ function renderAuth() {
       <div class="err" id="auth-err" hidden></div>
       <form id="auth-form">
         ${enrol ? `<input type="url" id="enrol-url" dir="ltr" placeholder="${L('رابط المتجر (https://.../s/store)', 'Store link (https://.../s/store)')}" required>` : ''}
+        ${!enrol && desktop ? `<input type="url" id="auth-url" dir="ltr" placeholder="${L('رابط المتجر (مطلوب إذا لم يكن الجهاز مربوطاً)', 'Store link (needed if this computer is not linked)')}" value="${esc(savedLink)}">` : ''}
         <input type="${enrol ? 'email' : 'text'}" id="auth-ident" autocomplete="${enrol ? 'email' : 'username'}" dir="ltr" placeholder="${enrol ? t('email') : t('login_ident')}"${enrol ? ' required' : ''}>
         <input type="password" id="auth-pass" autocomplete="current-password" placeholder="${enrol ? t('password') : t('password_or_pin')}" required>
         <button class="btn brass" style="width:100%">${enrol ? L('تسجيل الدخول ومتابعة', 'Sign in and continue') : t('login_title')}</button>
@@ -1709,7 +1718,33 @@ function renderAuth() {
       await loadData();
       state.dataReady = true;
       render();
-    } catch (e) { err.textContent = e.message; err.hidden = false; }
+    } catch (e) {
+      const link = desktop ? String(document.getElementById('auth-url')?.value || '').trim() : '';
+      if (e && e.code === 'bad_credentials' && ident.includes('@') && link) {
+        try {
+          const res = await fetch('/local-cloud/relink', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ url: link, email: ident, secret }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (data.pending) {
+            err.textContent = data.message || 'This computer was sent to the platform admin for approval. After the admin accepts it, sign in again.';
+            err.hidden = false;
+            return;
+          }
+          if (!res.ok) throw new Error(friendlyMessage({ code: data.error?.code, message: data.error?.message, status: res.status }, state.lang));
+          if (data.csrf) { state.csrf = data.csrf; localStorage.setItem(csrfKey, data.csrf); }
+          localStorage.removeItem(logoKey);
+          location.reload();
+          return;
+        } catch (relinkError) {
+          err.textContent = relinkError.message;
+          err.hidden = false;
+          return;
+        }
+      }
+      err.textContent = e.message; err.hidden = false;
+    }
   });
 }
 
