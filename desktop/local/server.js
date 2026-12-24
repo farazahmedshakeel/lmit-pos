@@ -1010,6 +1010,68 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       }
       return true;
     }
+    // An existing computer can have an old local account or a link to an old
+    // store. Verify the owner with the store link and copy that account onto
+    // this computer, so the email and password set by the platform admin work.
+    if (url.pathname === '/local-cloud/relink' && req.method === 'POST') {
+      const body = await readBody(req).then((b) => { try { return JSON.parse(b || '{}'); } catch { return {}; } });
+      let base = '';
+      let storeUrl = '';
+      try {
+        const links = cloudEndpoints(body.url);
+        base = links.apiBase;
+        storeUrl = links.storeUrl;
+      } catch { send(400, { error: { code: 'invalid', message: 'Enter the store link.' } }); return true; }
+      const email = String(body.email || '').trim().toLowerCase();
+      const secret = String(body.secret || '');
+      if (!email || !email.includes('@') || !secret) { send(400, { error: { code: 'invalid', message: 'Enter the owner email and password.' } }); return true; }
+      if (!internetFetch) { send(503, { error: { code: 'offline', message: 'Connect to the internet to sign in to your store.' } }); return true; }
+      try {
+        const login = await fetchCloud(`${base}/login`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ identifier: email, secret, desktop: true }),
+        });
+        const data = await login.json().catch(() => ({}));
+        if (!login.ok) {
+          send(login.status === 401 ? 401 : 400, { error: { code: data.error?.code || 'invalid', message: data.error?.message || 'Could not sign in to the online store.' } });
+          return true;
+        }
+        if (data.employee) { send(403, { error: { code: 'owner_only', message: 'Sign in with the store owner account.' } }); return true; }
+        const rawCookie = typeof login.headers.getSetCookie === 'function' ? login.headers.getSetCookie()[0] : login.headers.get('set-cookie');
+        const cookie = String(rawCookie || '').split(';')[0];
+        if (!cookie) { send(400, { error: { code: 'invalid', message: 'The online store did not return a session.' } }); return true; }
+        const device = await requestCloudDevice(base, cookie, data.csrf || '');
+        if (device.status !== 'approved') {
+          send(202, {
+            pending: true, code: 'device_pending', deviceId: device.deviceId || deviceId(),
+            message: 'This computer was sent to the platform admin for approval. After the admin accepts it, sign in again.',
+          });
+          return true;
+        }
+        store.pos.setSetting('account', { pass: await store.pos.hashPassword(secret), email });
+        store.sqlite.exec('DELETE FROM settings WHERE key=?', 'invited_email');
+        store.sqlite.exec('DELETE FROM sessions');
+        const c = await saveCloudConnection({ base, storeUrl, email, cookie, csrf: data.csrf || '', pushSetup: false, setupSynced: true });
+        await pullSettingsFromCloud(c);
+        if (localSalesCount() === 0) await pullBasicDataFromCloud(c);
+        await markCloudOnboardingDone(c);
+        store.pos.setSetting('onboarding_done', true);
+        lastOnlineAt = Date.now();
+        saveOnline();
+        const token = crypto.randomBytes(32).toString('hex');
+        const csrf = crypto.randomBytes(24).toString('hex');
+        const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+        store.sqlite.exec(
+          "INSERT INTO sessions(token_hash, csrf, expires_at, employee_id, role) VALUES(?,?,?,NULL,'owner')",
+          tokenHash, csrf, Date.now() + 12 * 3600_000,
+        );
+        send(200, { ok: true, connected: true, csrf, url: storeUrl, email: c.email },
+          { 'set-cookie': `pos_sid=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200` });
+      } catch {
+        send(503, { error: { code: 'offline', message: 'Could not reach the online store. Check the internet connection and the store link.' } });
+      }
+      return true;
+    }
     if (url.pathname === '/local-cloud/connect' && req.method === 'POST') {
       const body = await readBody(req).then((b) => { try { return JSON.parse(b || '{}'); } catch { return {}; } });
       let base = '';
