@@ -1074,7 +1074,7 @@ export class Pos extends DurableObject {
       // The Windows app connects as the owner of a read-only store and sends the
       // end-of-day totals without a person at the keyboard. Give that connection
       // a long session so the nightly sync does not stop after 12 hours.
-      const desktopSync = body.desktop === true && !employee && readOnlyOnline;
+      const desktopSync = body.desktop === true && !employee;
       const sessionMs = desktopSync ? 365 * 24 * 3600_000 : 12 * 3600_000;
       this.sql.exec('INSERT INTO sessions(token_hash,csrf,expires_at,employee_id,role) VALUES(?,?,?,?,?)',
         await sha(token), csrf, Date.now() + sessionMs, employee?.id || null, employee?.role || 'owner');
@@ -1480,6 +1480,7 @@ export class Pos extends DurableObject {
     if (path === '/api/sales') {
       await this.requireUser(request);
       if (method === 'GET') {
+        await this.requireUser(request, 'reports.view');
         const limit = Math.min(Number(url.searchParams.get('limit')) || 50, 200);
         const from = Number(url.searchParams.get('from')) || 0;
         const to = Number(url.searchParams.get('to')) || 0;
@@ -1497,7 +1498,7 @@ export class Pos extends DurableObject {
     }
     const saleMatch = /^\/api\/sales\/(\d+)$/.exec(path);
     if (saleMatch && method === 'GET') {
-      await this.requireUser(request);
+      await this.requireUser(request, 'reports.view');
       const sale = this.one('SELECT * FROM sales WHERE id=?', Number(saleMatch[1]));
       if (!sale) throw { status: 404, code: 'not_found', message: 'Sale not found.' };
       return json({
@@ -1519,7 +1520,13 @@ export class Pos extends DurableObject {
         for (const item of this.all('SELECT * FROM sale_items WHERE sale_id=?', sale.id))
           if (item.product_id) this.adjustStock(item.product_id, sale.branch_id || 1, item.qty,
             { kind: 'void', ref: sale.number, employee: user.name });
-        if (sale.payment === 'cash') this.cashMove(sale.session_id, 'void_refund', -sale.total, `Void ${sale.number}`, user, sale.branch_id || 1);
+        const cashPaid = sale.payment === 'cash'
+          ? sale.total
+          : (sale.payment === 'split'
+            ? Number(this.one("SELECT COALESCE(SUM(amount),0) AS n FROM payments WHERE sale_id=? AND method='cash'", sale.id)?.n || 0)
+            : 0);
+        const cashOut = Math.min(Math.max(0, cashPaid), sale.total);
+        if (cashOut > 0) this.cashMove(sale.session_id, 'void_refund', -cashOut, `Void ${sale.number}`, user, sale.branch_id || 1);
         if (sale.customer_id && sale.payment === 'credit') this.sql.exec('UPDATE customers SET balance=balance-? WHERE id=?', sale.total, sale.customer_id);
       });
       this.audit(user, 'sale.void', 'sale', sale.id, { number: sale.number, total: sale.total }, sale.branch_id || 1);
@@ -2547,13 +2554,18 @@ export class Pos extends DurableObject {
     let cashFromPayments = 0, cardFromPayments = 0, otherFromPayments = 0;
     const byMethod = {};
     for (const sale of sales) {
-      const rows = this.all('SELECT method, SUM(amount) AS amount FROM payments WHERE sale_id=? GROUP BY method', sale.id);
+      const rows = this.all('SELECT method, amount FROM payments WHERE sale_id=? ORDER BY id', sale.id);
       if (rows.length) {
+        // Only the money kept for the sale counts. Overpaid cash is change handed back.
+        let left = Math.max(0, Number(sale.total) || 0);
         for (const p of rows) {
-          byMethod[p.method] = (byMethod[p.method] || 0) + p.amount;
-          if (p.method === 'cash') cashFromPayments += p.amount;
-          else if (['card', 'mada'].includes(p.method)) cardFromPayments += p.amount;
-          else otherFromPayments += p.amount;
+          const amount = Math.min(Math.max(0, Number(p.amount) || 0), left);
+          left -= amount;
+          if (!amount) continue;
+          byMethod[p.method] = (byMethod[p.method] || 0) + amount;
+          if (p.method === 'cash') cashFromPayments += amount;
+          else if (['card', 'mada'].includes(p.method)) cardFromPayments += amount;
+          else otherFromPayments += amount;
         }
       } else {
         byMethod[sale.payment] = (byMethod[sale.payment] || 0) + sale.total;
@@ -2569,7 +2581,8 @@ export class Pos extends DurableObject {
     const refunds = returns.reduce((sum, r) => sum + r.total, 0);
     const cashRefunds = returns.filter((r) => r.refund_method === 'cash').reduce((sum, r) => sum + r.total, 0);
     const moves = this.all('SELECT * FROM cash_moves WHERE session_id=? ORDER BY id', session.id);
-    const moveTotal = moves.reduce((sum, m) => sum + m.amount, 0);
+    // Cash refunds are counted from the returns table below, so skip their matching cash moves.
+    const moveTotal = moves.filter((m) => m.kind !== 'refund').reduce((sum, m) => sum + m.amount, 0);
     const expenses = this.all('SELECT * FROM expenses WHERE session_id=?', session.id);
     const expenseTotal = expenses.reduce((sum, e) => sum + e.amount, 0);
     const expectedCash = session.opening + cashFromPayments - cashRefunds + moveTotal;
@@ -3094,6 +3107,7 @@ export class Pos extends DurableObject {
     const branch = this.branchFor(user, body.branch_id);
     const items = [];
     const priceOverrides = [];
+    const neededByProduct = new Map();
     for (const line of body.items) {
       const product = this.one('SELECT * FROM products WHERE id=? AND active=1 AND stop_sale=0', Number(line.id));
       if (!product) throw { status: 400, code: 'invalid', message: 'A product in the cart is unavailable.' };
@@ -3101,9 +3115,12 @@ export class Pos extends DurableObject {
       if (!Number.isFinite(rawQty) || rawQty <= 0 || rawQty > 999 || Math.abs(rawQty * 1000 - Math.round(rawQty * 1000)) > 1e-6)
         throw { status: 400, code: 'invalid', message: 'Quantity is out of range.' };
       const qty = Math.round(rawQty * 1000) / 1000;
+      // Count every line for the same product together, so two lines cannot oversell the stock.
+      const needed = (neededByProduct.get(product.id) || 0) + qty;
       const available = this.stockAt(product.id, branch.id);
-      if (!store.allow_negative && available < qty)
-        throw { status: 400, code: 'out_of_stock', message: `${product.name_en} has only ${available} left.` };
+      if (!store.allow_negative && available < needed)
+        throw { status: 400, code: 'out_of_stock', message: `${product.name_en || product.name_ar} has only ${available} left.` };
+      neededByProduct.set(product.id, needed);
       const wholesale = body.price_type === 'wholesale' && product.wholesale > 0;
       const listPrice = wholesale ? product.wholesale : product.price;
       let basePrice = listPrice;
@@ -3116,7 +3133,8 @@ export class Pos extends DurableObject {
           priceOverrides.push({ product_id: product.id, name: product.name_en || product.name_ar, from: listPrice, to: requested });
         }
       }
-      const pct = Math.max(0, Math.min(100, Number(line.discount ?? product.discount ?? 0)));
+      const pctRaw = Number(line.discount ?? product.discount ?? 0);
+      const pct = Number.isFinite(pctRaw) ? Math.max(0, Math.min(100, pctRaw)) : 0;
       const price = Math.round(basePrice * (100 - pct) / 100);
       const note = this.vStr(line.note ?? '', 'note', { max: 200 });
       items.push({ product, qty, price, cost: product.cost, tax: vatEnabled ? (Number(product.tax) || 0) : 0, note, lineTotal: Math.round(price * qty) });
@@ -3127,7 +3145,7 @@ export class Pos extends DurableObject {
       const pct = Math.max(0, Math.min(100, Number(body.discount_pct) || 0));
       discount = Math.round(gross * pct / 100);
     }
-    if (gross - discount <= 0 && discount > 0) discount = gross - 1;
+    if (gross > 0 && gross - discount <= 0) discount = gross - 1;
     if (discount > 0 && !user.permissions.includes('sales.discount'))
       throw { status: 403, code: 'permission', message: 'You cannot apply discounts.' };
     const appliedDiscount = Math.min(discount, gross);
@@ -3157,7 +3175,16 @@ export class Pos extends DurableObject {
       throw { status: 400, code: 'underpaid', message: `Payment is short by ${money(total - paidTotal)}.` };
     }
     const change = creditSale ? 0 : Math.max(0, paidTotal - total);
-    const paymentLabel = creditSale ? 'credit' : payments.length > 1 ? 'split' : (payments[0]?.method || 'cash');
+    // Store only the money kept for the sale. Extra cash handed over is change.
+    let unpaid = total;
+    const appliedPayments = creditSale ? [] : payments.map((p) => {
+      const amount = Math.min(p.amount, Math.max(0, unpaid));
+      unpaid -= amount;
+      return { ...p, amount };
+    }).filter((p) => p.amount > 0);
+    const paymentLabel = creditSale ? 'credit'
+      : appliedPayments.length > 1 ? 'split'
+        : (appliedPayments[0]?.method || payments[0]?.method || 'cash');
     const iso = riyadhIso();
     const saleUuid = uuid();
     const itemsOut = items.map(({ product, qty, price, cost, tax, note }) => {
@@ -3220,7 +3247,7 @@ export class Pos extends DurableObject {
       if (priceOverrides.length)
         this.audit(user, 'sale.price_override', 'sale', saleId, { number, changes: priceOverrides }, branch.id);
       if (!creditSale) {
-        for (const p of payments) this.sql.exec('INSERT INTO payments(sale_id,method,amount,ref) VALUES(?,?,?,?)',
+        for (const p of appliedPayments) this.sql.exec('INSERT INTO payments(sale_id,method,amount,ref) VALUES(?,?,?,?)',
           saleId, p.method, p.amount, p.ref);
       }
       if (customer && creditSale) this.sql.exec('UPDATE customers SET balance=balance+? WHERE id=?', total, customer.id);
@@ -3277,7 +3304,7 @@ export class Pos extends DurableObject {
     const sale = this.one('SELECT * FROM sales WHERE id=?', id);
     if (zatcaStatus) sale.zatca_status = zatcaStatus;
     this.audit(user, 'sale.create', 'sale', id, { total, payment: paymentLabel }, branch.id);
-    return json({ sale, items: itemsOut, payments: creditSale ? [] : payments, change, customer });
+    return json({ sale, items: itemsOut, payments: appliedPayments, change, customer });
   }
 }
 
