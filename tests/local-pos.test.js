@@ -132,7 +132,7 @@ test('Windows local POS completes setup, sale, stock, report, backup and restore
       assert.equal(status.databaseHealthy, true);
       assert.ok(status.backups.length >= 1);
 
-      const made = await (await fetch(adminBase + '/local-admin/api/backup', { method: 'POST' })).json();
+      const made = await (await fetch(adminBase + '/local-admin/api/backup', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).json();
       assert.equal(made.ok, true);
 
       // Simulate data loss, then restore from the backup.

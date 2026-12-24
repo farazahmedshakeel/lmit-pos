@@ -14,8 +14,8 @@ source = source.replace(
 );
 source = source.replaceAll("from './lib/", "from '../lib/");
 source = source.replace(
-  'return stub.fetch(new Request(target.toString(), { method: request.method, headers, body: request.body }));',
-  "return stub.fetch(new Request(target.toString(), { method: request.method, headers, body: request.body, duplex: 'half' }));",
+  'body: request.body })));',
+  "body: request.body, duplex: 'half' })));",
 );
 fs.mkdirSync(path.join(desktopDir, 'local'), { recursive: true });
 fs.writeFileSync(path.join(desktopDir, 'local', 'worker-local.js'), source, 'utf8');

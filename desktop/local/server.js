@@ -14,6 +14,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BACKUP_KEEP = 30;
 const AUTO_BACKUP_HOURS = 24;
 
+const MAX_BODY_BYTES = 32 * 1024 * 1024;
+
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -38,10 +40,15 @@ const stamp = (d = new Date()) => {
 };
 
 function serveStatic(publicDir, pathname) {
-  let rel = decodeURIComponent(pathname.split('?')[0]);
+  let rel;
+  try { rel = decodeURIComponent(pathname.split('?')[0]); } catch { return new Response('Not found', { status: 404 }); }
+  if (rel.includes('\0')) return new Response('Not found', { status: 404 });
   if (rel === '/' || /^\/s\/[a-z0-9-]+\/?$/.test(rel)) rel = '/index.html';
   else if (rel === '/admin' || rel === '/admin/') rel = '/admin.html';
   else if (rel === '/download' || rel === '/download/') rel = '/download.html';
+  // Platform admin and public download pages do not belong to the local POS.
+  const baseName = path.basename(rel).toLowerCase();
+  if (baseName === 'admin.html' || baseName === 'download.html') return new Response('Not found', { status: 404 });
   const target = path.resolve(publicDir, '.' + rel);
   if (!target.startsWith(path.resolve(publicDir) + path.sep)) {
     return new Response('Not found', { status: 404 });
@@ -55,6 +62,9 @@ function serveStatic(publicDir, pathname) {
     headers: {
       'content-type': MIME[path.extname(target).toLowerCase()] || 'application/octet-stream',
       'cache-control': pathname.startsWith('/api/') ? 'no-store' : 'no-cache',
+      'x-content-type-options': 'nosniff',
+      'x-frame-options': 'DENY',
+      'referrer-policy': 'strict-origin-when-cross-origin',
     },
   });
 }
@@ -308,10 +318,25 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
 
   function readBody(req) {
     return new Promise((resolve, reject) => {
+      const declared = Number(req.headers['content-length'] || 0);
+      if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+        const error = new Error('The request is too large.'); error.status = 413; reject(error); return;
+      }
       const chunks = [];
-      req.on('data', (c) => chunks.push(c));
-      req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-      req.on('error', reject);
+      let total = 0;
+      let done = false;
+      req.on('data', (c) => {
+        if (done) return;
+        total += c.length;
+        if (total > MAX_BODY_BYTES) {
+          done = true;
+          const error = new Error('The request is too large.'); error.status = 413; reject(error);
+          return;
+        }
+        chunks.push(c);
+      });
+      req.on('end', () => { if (done) return; done = true; resolve(Buffer.concat(chunks).toString('utf8')); });
+      req.on('error', (error) => { if (done) return; done = true; reject(error); });
     });
   }
 
@@ -387,6 +412,8 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
   }
   if (onlineLock) checkInternet(true).catch(() => {});
 
+  let unlockFails = 0;
+  let unlockReset = 0;
   async function handleLicence(req, res, url) {
     if (url.pathname === '/local-licence/status' && req.method === 'GET') {
       await checkInternet(false).catch(() => {});
@@ -407,16 +434,25 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
         res.end(JSON.stringify({ error: { code: 'offline', message: 'No internet connection. Connect to the internet and try again.' } }));
         return true;
       }
+      const now = Date.now();
+      if (now > unlockReset) { unlockFails = 0; unlockReset = now + 15 * 60_000; }
+      if (unlockFails >= 8) {
+        res.writeHead(429, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: { code: 'slow_down', message: 'Too many tries. Wait a few minutes and try again.' } }));
+        return true;
+      }
       const account = store.pos.getSetting('account');
       const identifier = String(body.identifier || '').trim().toLowerCase();
       const password = String(body.password || '');
       const emailOk = !account?.email || !identifier || identifier === String(account.email).toLowerCase();
       const ok = !!account?.pass && emailOk && password && await store.pos.verifyPassword(password, account.pass);
       if (!ok) {
+        unlockFails++;
         res.writeHead(401, { 'content-type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: { code: 'bad_credentials', message: 'Email or password is not correct.' } }));
         return true;
       }
+      unlockFails = 0;
       lastOnlineAt = Date.now();
       saveOnline();
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
@@ -707,6 +743,36 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
   const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url || '/', 'http://127.0.0.1');
+      // Only local pages may call this server. Reject DNS rebinding hosts and
+      // cross-site browser calls so no website can reach the POS or its backups.
+      const hostHeader = String(req.headers.host || '');
+      let hostName = '';
+      try { hostName = new URL(`http://${hostHeader}`).hostname.toLowerCase(); } catch { hostName = ''; }
+      if (!['127.0.0.1', 'localhost', '[::1]', '::1'].includes(hostName)) {
+        res.writeHead(403, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: { code: 'forbidden', message: 'Bad host.' } }));
+        return;
+      }
+      const originHeader = req.headers.origin;
+      if (originHeader !== undefined) {
+        let originHost = '';
+        try { originHost = new URL(String(originHeader)).host.toLowerCase(); } catch { originHost = ''; }
+        if (!originHost || originHost !== hostHeader.toLowerCase()) {
+          res.writeHead(403, { 'content-type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ error: { code: 'forbidden', message: 'Bad origin.' } }));
+          return;
+        }
+      }
+      const isLocalControl = url.pathname.startsWith('/local-cloud/') || url.pathname.startsWith('/local-licence/') || url.pathname.startsWith('/local-admin/');
+      const isWrite = !['GET', 'HEAD', 'OPTIONS'].includes(req.method || 'GET');
+      if (isLocalControl && isWrite) {
+        const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+        if (type !== 'application/json') {
+          res.writeHead(415, { 'content-type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ error: { code: 'invalid', message: 'Send JSON.' } }));
+          return;
+        }
+      }
       if (adminOnly) {
         const hand = await handleLocalAdmin(req, res, url);
         if (!hand && url.pathname.startsWith('/local-admin/api/')) {
@@ -760,6 +826,9 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
         if (key.toLowerCase() === 'set-cookie') continue;
         outHeaders[key] = value;
       }
+      if (!outHeaders['x-content-type-options']) outHeaders['x-content-type-options'] = 'nosniff';
+      if (!outHeaders['x-frame-options']) outHeaders['x-frame-options'] = 'DENY';
+      if (!outHeaders['referrer-policy']) outHeaders['referrer-policy'] = 'strict-origin-when-cross-origin';
       const cookies = typeof response.headers.getSetCookie === 'function' ? response.headers.getSetCookie() : [];
       if (cookies.length) outHeaders['set-cookie'] = cookies;
       res.writeHead(response.status, outHeaders);
@@ -768,8 +837,9 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     } catch (error) {
       try { console.error('Local POS request failed:', error?.message || error); } catch { /* ignore */ }
       if (!res.headersSent) {
-        res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ error: { code: 'server_error', message: 'Something went wrong. Please try again.' } }));
+        const tooLarge = error?.status === 413;
+        res.writeHead(tooLarge ? 413 : 500, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: { code: tooLarge ? 'too_large' : 'server_error', message: tooLarge ? 'The request is too large.' : 'Something went wrong. Please try again.' } }));
       } else {
         res.end();
       }
