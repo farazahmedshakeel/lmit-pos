@@ -623,19 +623,14 @@ export class Pos extends DurableObject {
   // Platform-owned administration calls. These are Durable Object RPC methods,
   // reachable only from inside this Worker, never from a public route.
   async adminInit({ password, name, email, category }) {
+    // The platform admin creates every store account with an owner password.
+    // There is no public account setup and no self-chosen password.
     const ownerEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
-    if (password === undefined || password === null || password === '') {
-      // No password yet: remember the owner email and let them create their own
-      // password on first sign in.
-      if (!ownerEmail) throw new Error('Email is required.');
-      this.setSetting('invited_email', ownerEmail);
-    } else {
-      if (typeof password !== 'string' || password.length < 8) throw new Error('Password too short.');
-      this.setSetting('account', ownerEmail
-        ? { pass: await this.hashPassword(password), email: ownerEmail }
-        : { pass: await this.hashPassword(password) });
-      this.sql.exec('DELETE FROM settings WHERE key=?', 'invited_email');
-    }
+    if (typeof password !== 'string' || password.length < 8) throw new Error('Password too short.');
+    this.setSetting('account', ownerEmail
+      ? { pass: await this.hashPassword(password), email: ownerEmail }
+      : { pass: await this.hashPassword(password) });
+    this.sql.exec('DELETE FROM settings WHERE key=?', 'invited_email');
     if (name) {
       const seller = { ...DEFAULT_SETTINGS.seller, ...this.getSetting('seller') };
       this.setSetting('seller', { ...seller, name: String(name).slice(0, 120) });
@@ -1002,20 +997,9 @@ export class Pos extends DurableObject {
       if (user.employeeId)
         throw { status: 403, code: 'owner_only', message: 'Only the store owner can see sales on the online page.' };
     }
+    // Accounts are created only by the platform admin. Public setup is closed.
     if (method === 'POST' && path === '/api/setup') {
-      assertSameOrigin(request);
-      if (this.hasAccount()) throw { status: 409, code: 'already_setup', message: 'An account exists. Sign in.' };
-      if (!this.rateLimit(`setup:${this.clientIp(request)}`, 5, 15 * 60000)) throw { status: 429, code: 'slow_down', message: 'Too many tries. Wait a bit.' };
-      const body = await this.readBody(request);
-      const password = this.vStr(body.password, 'password', { max: 200, req: true });
-      if (password.length < 6) throw { status: 400, code: 'weak_password', message: 'Use at least 6 characters.' };
-      const email = this.cleanEmail(this.vStr(body.email, 'email', { max: 160, req: true }));
-      const invited = String(this.getSetting('invited_email') || '').toLowerCase();
-      if (invited && email !== invited)
-        throw { status: 403, code: 'wrong_email', message: 'Use the email address your provider registered for this store.' };
-      this.setSetting('account', { pass: await this.hashPassword(password), email });
-      this.sql.exec('DELETE FROM settings WHERE key=?', 'invited_email');
-      return json({ ok: true });
+      throw { status: 403, code: 'setup_disabled', message: 'Account creation is disabled. Sign in with the account the platform admin created.' };
     }
     // Break-glass password reset. Only exists while a RESET_KEY secret is set on the Worker.
     if (method === 'POST' && path === '/api/reset') {
@@ -1121,8 +1105,9 @@ export class Pos extends DurableObject {
       try { businessCategory = decodeURIComponent(request.headers.get('x-tenant-category') || ''); } catch { businessCategory = ''; }
       if (!businessCategory) businessCategory = (this.getSetting('tenant_meta') || {}).category || '';
       return json({
-        needsSetup: !this.hasAccount(),
-        invitedEmail: this.hasAccount() ? '' : (this.getSetting('invited_email') || ''),
+        needsSetup: false,
+        needsEnrolment: this.env.LOCAL_POS === '1' && !this.hasAccount(),
+        invitedEmail: '',
         needsOnboarding: fresh,
         authed: !!user,
         businessCategory,
@@ -3582,25 +3567,16 @@ export class Platform extends DurableObject {
       const account = this.getSetting('account');
       const user = await this.sessionUser(request);
       return json({
-        needsSetup: !account,
+        needsSetup: false,
         authed: !!user,
         username: user ? String(account?.username || '') : '',
         featureDefs: FEATURE_DEFS,
       });
     }
 
+    // The first platform admin is not created from the public cloud worker.
     if (method === 'POST' && path === '/api/admin/setup') {
-      if (this.getSetting('account')) throw { status: 409, code: 'already_setup', message: 'Admin exists. Sign in.' };
-      if (!this.rateLimit(`setup:${request.headers.get('cf-connecting-ip') || 'local'}`, 5, 15 * 60000))
-        throw { status: 429, code: 'slow_down', message: 'Too many tries. Wait a bit.' };
-      const body = await this.readBody(request);
-      const username = this.vStr(body.username, 'Username', { max: 40, req: true });
-      if (!/^[a-zA-Z0-9._-]{3,40}$/.test(username))
-        throw { status: 400, code: 'invalid_username', message: 'Use 3-40 letters, numbers, dots, dashes or underscores.' };
-      const password = this.vStr(body.password, 'password', { max: 200, req: true });
-      if (password.length < 8) throw { status: 400, code: 'weak_password', message: 'Use at least 8 characters.' };
-      this.setSetting('account', { username, pass: await this.hashPassword(password) });
-      return json({ ok: true });
+      throw { status: 403, code: 'setup_disabled', message: 'Admin setup is disabled.' };
     }
     if (method === 'POST' && path === '/api/admin/login') {
       if (!this.rateLimit(`login:${request.headers.get('cf-connecting-ip') || 'local'}`, 10, 15 * 60000))
@@ -3670,16 +3646,17 @@ export class Platform extends DurableObject {
       const endsAt = subscriptionEnd(body.subscription_ends_at);
       if (!endsAt) throw { status: 400, code: 'invalid_subscription', message: 'Choose a valid subscription end date.' };
       const features = cleanFeatureList(body.features);
-      const password = body.password ? this.vStr(body.password, 'Password', { max: 200 }) : '';
+      let password = body.password ? this.vStr(body.password, 'Password', { max: 200 }) : '';
       if (password && password.length < 8) throw { status: 400, code: 'weak_password', message: 'Use at least 8 characters.' };
+      if (!password) password = newPassword();
       const doName = `tenant-${crypto.randomUUID()}`;
       const stub = this.env.POS.get(this.env.POS.idFromName(doName));
-      await stub.adminInit({ ...(password ? { password } : {}), name, email, category });
+      await stub.adminInit({ password, name, email, category });
       const id = this.run('INSERT INTO tenants(slug,name,owner,email,phone,plan,amount,subscription_ends_at,do_name,active,features,sub_number,created_at,category) VALUES(?,?,?,?,?,?,?,?,?,1,?,?,?,?)',
         slug, name, owner, email, phone, plan, amount, endsAt, doName, JSON.stringify(features), subscriptionNumber(0), Date.now(), category);
       this.sql.exec('UPDATE tenants SET sub_number=? WHERE id=?', subscriptionNumber(id), id);
       const tenant = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,sub_number,created_at,category FROM tenants WHERE id=?', id);
-      return json({ tenant: tenantSummary({ ...tenant, features }), password: password || null, invited: !password }, 201);
+      return json({ tenant: tenantSummary({ ...tenant, features }), password }, 201);
     }
 
     if (method === 'GET' && path === '/api/admin/requests') {

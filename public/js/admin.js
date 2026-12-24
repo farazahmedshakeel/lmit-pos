@@ -161,11 +161,11 @@ function render() {
             <div class="field"><span>Modules this store can use</span><div class="modules">
               ${state.featureDefs.map((f) => `<label><input type="checkbox" name="features" value="${esc(f.key)}" ${f.defaultOff ? '' : 'checked'}> ${esc(f.label)}</label>`).join('')}
             </div></div>
-            <label class="field"><span>Store password</span><input name="password" minlength="8" autocomplete="new-password" placeholder="Leave blank and the owner sets their own"></label>
+            <label class="field"><span>Store password</span><input name="password" minlength="8" autocomplete="new-password" placeholder="Leave blank to generate a secure password"></label>
             <div class="err" id="create-err" hidden></div>
             <button class="btn" style="width:100%">Create subscription</button>
           </form>
-          <p class="admin-note">The customer signs in at the store link with this email and password. Access stops when the subscription end date passes.</p>
+          <p class="admin-note">The customer signs in at the store link with this email and password. Access stops when the subscription end date passes. Accounts are created here only, never from the store page or the desktop app.</p>
           <p class="admin-note">Grocery, supermarket, pharmacy and wholesale stores get the Windows app prompt after sign-in. Cafés, restaurants and other small businesses can use the browser or the Windows app.</p>
         </div>
       </div>
@@ -233,17 +233,16 @@ function render() {
 }
 
 function renderAuth() {
-  const setup = state.needsSetup;
   $app.innerHTML = `
     <div class="login-wrap"><div class="login-box">
       <img class="admin-logo" src="/brand/social/sns-pos-primary-horizontal-1700x780.png" alt="SnS POS" width="230" height="106">
-      <h1>${setup ? 'Create the platform admin' : 'Platform sign in'}</h1>
-      <p class="muted">${setup ? 'Choose the owner username and password for this console.' : 'Enter your platform admin username and password.'}</p>
+      <h1>Platform sign in</h1>
+      <p class="muted">Enter your platform admin username and password.</p>
       <div class="err" id="auth-err" hidden></div>
       <form id="auth-form">
-        <input type="text" id="auth-user" minlength="3" maxlength="40" autocomplete="username" placeholder="Username" value="${esc(setup ? '' : state.username)}" required>
-        <input type="password" id="auth-pass" minlength="${setup ? 8 : 1}" autocomplete="${setup ? 'new-password' : 'current-password'}" placeholder="Password" required>
-        <button class="btn brass" style="width:100%">${setup ? 'Create admin' : 'Sign in'}</button>
+        <input type="text" id="auth-user" minlength="3" maxlength="40" autocomplete="username" placeholder="Username" value="${esc(state.username)}" required>
+        <input type="password" id="auth-pass" autocomplete="current-password" placeholder="Password" required>
+        <button class="btn brass" style="width:100%">Sign in</button>
       </form>
     </div></div>`;
   document.getElementById('auth-form').addEventListener('submit', async (event) => {
@@ -252,7 +251,6 @@ function renderAuth() {
     const password = document.getElementById('auth-pass').value;
     const err = document.getElementById('auth-err');
     try {
-      if (setup) await api('POST', '/api/admin/setup', { username, password });
       const res = await api('POST', '/api/admin/login', { username, password });
       state.csrf = res.csrf;
       state.username = username;
@@ -300,8 +298,7 @@ async function createStore(event) {
       const status = document.getElementById('installer-status');
       if (status) status.textContent = `${res.tenant.name} uses the Windows app. The owner will see the download prompt after sign-in.`;
     }
-    if (res.invited) showInvite(`${res.tenant.name} · ${res.tenant.email}`, `${location.origin}/s/${res.tenant.slug}/`, res.tenant.email);
-    else showSecret('Subscription created', `${res.tenant.name} · ${res.tenant.email}`, res.password, `${location.origin}/s/${res.tenant.slug}/`);
+    showSecret('Subscription created', `${res.tenant.name} · ${res.tenant.email}`, res.password, `${location.origin}/s/${res.tenant.slug}/`);
   } catch (e) { err.textContent = e.message; err.hidden = false; }
 }
 
@@ -450,20 +447,6 @@ function editAccess(id) {
       render();
     } catch (e) { alert(e.message); }
   });
-}
-
-function showInvite(name, url, email) {
-  $modal.innerHTML = `<div class="modal-back"><div class="modal">
-    <h2>Invitation created</h2>
-    <p class="muted">${esc(name)}</p>
-    <div class="secret"><div class="muted">Store link</div><div><a href="${esc(url)}" target="_blank" rel="noopener">${esc(url)}</a></div></div>
-    <div class="secret"><div class="muted">Owner email</div><code>${esc(email)}</code></div>
-    <p class="admin-note">No password is set yet. The owner opens the store link, enters this email, and creates their own password. You can set a password for them at any time from the store row.</p>
-    <div class="row" style="margin-top:12px">
-      <button class="btn line" id="close-secret">Close</button>
-    </div>
-  </div></div>`;
-  document.getElementById('close-secret').addEventListener('click', () => { $modal.innerHTML = ''; });
 }
 
 function showSecret(title, name, password, url) {

@@ -13,7 +13,7 @@ import { friendlyMessage, isTechnicalText } from './friendly.js';
 // ---------- state ----------
 const state = {
   lang: localStorage.getItem('pos_lang') || 'ar',
-  csrf: null, authed: false, needsSetup: false, needsOnboarding: false, dataReady: false, permList: null, features: null, user: null,
+  csrf: null, authed: false, needsSetup: false, needsEnrolment: false, needsOnboarding: false, dataReady: false, permList: null, features: null, user: null,
   products: [], settings: { seller: {}, store: {}, receipt: {}, prefix: 'SNS' }, zatca: null, zatcaBusy: false,
   branches: [], branchId: 0,
   cart: [], cartDiscount: 0, cartCustomer: null, cartNote: '', cartPayment: 'cash', cartPaid: '',
@@ -651,8 +651,9 @@ async function boot() {
   if (firstLoad) splash();
   try {
     const s = await api('GET', '/api/state');
-    state.needsSetup = s.needsSetup;
-    state.invitedEmail = s.invitedEmail || '';
+    state.needsSetup = false;
+    state.needsEnrolment = !!s.needsEnrolment;
+    state.invitedEmail = '';
     state.needsOnboarding = !!s.needsOnboarding;
     state.businessCategory = s.businessCategory || '';
     state.needsDesktop = !!s.needsDesktop;
@@ -1609,23 +1610,21 @@ function renderLicenceLock() {
 
 // ---------- auth ----------
 function renderAuth() {
-  const setup = state.needsSetup;
+  const enrol = state.needsEnrolment;
+  const L = setupText;
   $app.innerHTML = `
     <div class="login-wrap"><div class="login-box">
       <img class="login-logo" src="/brand/social/sns-pos-primary-horizontal-trim.png" alt="SnS POS" width="938" height="585">
-      <h1>${setup ? t('setup_title') : t('login_title')}</h1>
-      <p class="muted">${setup ? t('setup_sub') : t('login_sub')}</p>
-      ${setup ? `<p class="muted auth-hint">${setupText('أول تشغيل لجهاز جديد يحتاج اتصالاً بالإنترنت لإكمال إنشاء الحساب.', 'The first setup on a new install needs an internet connection to create the account.')}</p>` : ''}
+      <h1>${enrol ? L('تسجيل الدخول إلى المتجر', 'Sign in to your store') : t('login_title')}</h1>
+      <p class="muted">${enrol ? L('استخدم حساب المتجر الذي أنشأه مسؤول المنصة. لا يوجد إنشاء حساب هنا.', 'Use the store account created by the platform admin. Accounts are not created here.') : t('login_sub')}</p>
       <div class="err" id="auth-err" hidden></div>
       <form id="auth-form">
-        ${setup
-          ? `<input type="email" id="auth-ident" autocomplete="email" dir="ltr" placeholder="${t('email')}" required value="${esc(state.invitedEmail || '')}">`
-          : `<input type="text" id="auth-ident" autocomplete="username" dir="ltr" placeholder="${t('login_ident')}">`}
-        <input type="password" id="auth-pass" autocomplete="${setup ? 'new-password' : 'current-password'}"
-          placeholder="${setup ? t('password') : t('password_or_pin')}" required>
-        <button class="btn brass" style="width:100%">${setup ? t('setup_title') : t('login_title')}</button>
+        ${enrol ? `<input type="url" id="enrol-url" dir="ltr" placeholder="${L('رابط المتجر (https://.../s/store)', 'Store link (https://.../s/store)')}" required>` : ''}
+        <input type="${enrol ? 'email' : 'text'}" id="auth-ident" autocomplete="${enrol ? 'email' : 'username'}" dir="ltr" placeholder="${enrol ? t('email') : t('login_ident')}"${enrol ? ' required' : ''}>
+        <input type="password" id="auth-pass" autocomplete="current-password" placeholder="${enrol ? t('password') : t('password_or_pin')}" required>
+        <button class="btn brass" style="width:100%">${enrol ? L('تسجيل الدخول ومتابعة', 'Sign in and continue') : t('login_title')}</button>
       </form>
-      <p class="muted auth-hint">${setup ? t('email_required_hint') : t('login_hint')}</p>
+      <p class="muted auth-hint">${enrol ? L('يحتاج هذا الجهاز إلى الإنترنت أول مرة. تُنشأ الحسابات من لوحة مسؤول المنصة فقط.', 'This computer needs the internet the first time. Only the platform admin creates accounts.') : t('login_hint')}</p>
       ${contactCard()}
     </div></div>`;
   document.getElementById('auth-form').addEventListener('submit', async (event) => {
@@ -1633,13 +1632,26 @@ function renderAuth() {
     const ident = document.getElementById('auth-ident').value.trim();
     const secret = document.getElementById('auth-pass').value;
     const err = document.getElementById('auth-err');
+    if (enrol) {
+      const url = document.getElementById('enrol-url').value.trim();
+      try {
+        const res = await fetch('/local-cloud/enrol', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ url, email: ident, secret }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(friendlyMessage({ code: data.error?.code, message: data.error?.message, status: res.status }, state.lang));
+        location.reload();
+      } catch (e) { err.textContent = e.message; err.hidden = false; }
+      return;
+    }
     try {
-      if (setup) await api('POST', '/api/setup', { password: secret, email: ident });
       const body = ident ? { identifier: ident, secret } : { password: secret };
       const res = await api('POST', '/api/login', body);
       state.csrf = res.csrf;
       localStorage.setItem(csrfKey, res.csrf); localStorage.removeItem(logoKey);
       state.authed = true;
+      state.needsEnrolment = false;
       const session = await api('GET', '/api/state');
       state.needsOnboarding = !!session.needsOnboarding;
       state.onlineReadOnly = !!session.onlineReadOnly;

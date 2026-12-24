@@ -4,15 +4,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { seedLocalAccount } from './helpers.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { startLocalServer } = await import('../desktop/local/server.js');
 const { openSqlite } = await import('../desktop/local/sqlite.js');
 
-test('Windows local POS completes setup, sale, stock, report, backup and restore without any network service', async () => {
+test('Windows local POS completes sign-in, sale, stock, report, backup and restore without any network service', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-pos-local-'));
   let srv;
   try {
+    await seedLocalAccount(dataDir, { email: 'owner@store.local', password: 'secret123' });
     srv = await startLocalServer({ dataDir, publicDir: path.join(root, 'public') });
     const base = `http://127.0.0.1:${srv.port}`;
     let cookie = '';
@@ -36,10 +38,12 @@ test('Windows local POS completes setup, sale, stock, report, backup and restore
 
     let r = await call('GET', '/api/state');
     assert.equal(r.status, 200);
-    assert.equal(r.data.needsSetup, true);
+    assert.equal(r.data.needsSetup, false);
+    assert.equal(r.data.needsEnrolment, false, 'the device already has the owner account');
 
-    r = await call('POST', '/api/setup', { email: 'owner@store.local', password: 'secret123' });
-    assert.equal(r.status, 200);
+    r = await call('POST', '/api/setup', { email: 'attacker@store.local', password: 'secret123' });
+    assert.equal(r.status, 403);
+    assert.equal(r.data.error.code, 'setup_disabled');
 
     r = await call('POST', '/api/login', { identifier: 'owner@store.local', secret: 'secret123' });
     assert.equal(r.status, 200);
@@ -251,6 +255,7 @@ test('No-login test edition opens the real POS without a sign-in screen and keep
 
 test('Windows cloud connect pushes the store setup to the online store and sends the daily summary', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-pos-cloud-'));
+  await seedLocalAccount(dataDir, { email: 'cloud@store.local', password: 'secret123' });
   let srv;
   const calls = [];
   const fakeNet = async (url, init = {}) => {
@@ -285,7 +290,8 @@ test('Windows cloud connect pushes the store setup to the online store and sends
       return { status: res.status, data };
     }
     let r = await call('POST', '/api/setup', { email: 'cloud@store.local', password: 'secret123' });
-    assert.equal(r.status, 200);
+    assert.equal(r.status, 403);
+    assert.equal(r.data.error.code, 'setup_disabled');
     r = await call('POST', '/api/login', { identifier: 'cloud@store.local', secret: 'secret123' });
     csrf = r.data.csrf;
     r = await call('PUT', '/api/settings', { seller: { name: 'Cloud Store', vat: '300000000000003' }, store: { currency: 'USD' } });
@@ -395,8 +401,8 @@ test('offline 3-day lock needs an online owner sign-in and never clears by inter
       return { status: res.status, data: await res.json().catch(() => ({})) };
     };
 
-    // A fresh install without an account is not stuck on the lock screen, but its
-    // first setup needs internet and the owner still has to sign in.
+    // A fresh install without an account is not stuck on the lock screen. It asks
+    // for an existing online account; account creation is closed.
     fs.mkdirSync(path.dirname(licenceFile), { recursive: true });
     fs.writeFileSync(licenceFile, JSON.stringify({ lastOnlineAt: oldTime }));
     process.env.SNS_ONLINE_CHECK_URL = offlineUrl;
@@ -404,26 +410,21 @@ test('offline 3-day lock needs an online owner sign-in and never clears by inter
     let base = `http://127.0.0.1:${srv.port}`;
     let res = await fetch(base + '/api/state');
     assert.equal(res.status, 200);
-    assert.equal((await res.json()).needsSetup, true);
+    const freshState = await res.json();
+    assert.equal(freshState.needsSetup, false);
+    assert.equal(freshState.needsEnrolment, true);
     const info = await (await fetch(base + '/local-licence/status')).json();
     assert.equal(info.online, false);
     assert.equal(info.locked, false);
     let r = await post(base, '/api/setup', { email: 'lock@store.local', password: 'secret123' });
-    assert.equal(r.status, 503, 'setup is refused while offline');
-    assert.equal(r.data.error.code, 'internet_required');
-    res = await fetch(base + '/api/state');
-    assert.equal((await res.json()).needsSetup, true);
-
-    // With internet the account is created and the app still asks for the first sign-in.
-    process.env.SNS_ONLINE_CHECK_URL = onlineUrl;
-    r = await post(base, '/api/setup', { email: 'lock@store.local', password: 'secret123' });
-    assert.equal(r.status, 200);
-    res = await fetch(base + '/api/state');
-    const freshState = await res.json();
-    assert.equal(freshState.needsSetup, false);
-    assert.equal(freshState.authed, false, 'no session exists after first setup');
+    assert.equal(r.status, 403);
+    assert.equal(r.data.error.code, 'setup_disabled');
     await srv.close();
     srv = null;
+
+    // The platform admin created the owner account online. This computer only
+    // receives it, then works offline with the same credentials.
+    await seedLocalAccount(dataDir, { email: 'lock@store.local', password: 'secret123' });
 
     // Four days later the computer is online again: the lock is shown and needs a sign-in.
     fs.writeFileSync(licenceFile, JSON.stringify({ lastOnlineAt: oldTime }));
@@ -436,11 +437,13 @@ test('offline 3-day lock needs an online owner sign-in and never clears by inter
     res = await fetch(base + '/api/state');
     assert.equal(res.status, 423);
 
-    // Being online does not clear the lock by itself.
+    // Being online does not clear the lock or extend the 3-day timer.
     await new Promise((resolve) => setTimeout(resolve, 80));
     res = await fetch(base + '/api/state');
     assert.equal(res.status, 423, 'internet checks do not reset the lock timer');
-    assert.equal((await (await fetch(base + '/local-licence/status')).json()).locked, true);
+    const stillLocked = await (await fetch(base + '/local-licence/status')).json();
+    assert.equal(stillLocked.locked, true);
+    assert.equal(stillLocked.lastOnlineAt, status.lastOnlineAt, 'online checks do not extend the 3-day online sign-in timer');
 
     // A wrong password keeps the lock even while online.
     r = await post(base, '/local-licence/unlock', { identifier: 'lock@store.local', password: 'wrong-password' });
@@ -496,7 +499,7 @@ test('offline 3-day lock needs an online owner sign-in and never clears by inter
   }
 });
 
-test('first-run setup needs internet, then owner login works online and the app keeps working offline', async () => {
+test('fresh Windows install signs in with an existing online store account and never creates a new account', async () => {
   const http = await import('node:http');
   const netServer = http.createServer((req, res) => { res.writeHead(204); res.end(); });
   await new Promise((resolve) => netServer.listen(0, '127.0.0.1', resolve));
@@ -505,7 +508,35 @@ test('first-run setup needs internet, then owner login works online and the app 
   const previousUrl = process.env.SNS_ONLINE_CHECK_URL;
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-pos-first-run-'));
   const licenceFile = path.join(dataDir, 'licence', 'online.json');
-  const start = () => startLocalServer({ dataDir, publicDir: path.join(root, 'public'), onlineLock: true });
+  const cloudCalls = [];
+  const fakeNet = async (url, init = {}) => {
+    const target = String(url);
+    if (target === onlineUrl) return new Response(null, { status: 204 });
+    const body = typeof init.body === 'string' ? init.body : '';
+    const data = JSON.parse(body || '{}');
+    if (target.endsWith('/login')) {
+      cloudCalls.push({ url: target, data });
+      if (data.identifier === 'employee' && data.secret === '1234') {
+        return new Response(JSON.stringify({ ok: true, csrf: 'cloud-csrf', employee: { id: 1, name: 'Cashier', role: 'cashier' } }), {
+          status: 200, headers: { 'content-type': 'application/json', 'set-cookie': 'pos_sid=cloud-token; Path=/; HttpOnly' },
+        });
+      }
+      if (data.identifier !== 'first@store.local' || data.secret !== 'secret123') {
+        return new Response(JSON.stringify({ error: { code: 'bad_credentials', message: 'Email or password is not correct.' } }), {
+          status: 401, headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ ok: true, csrf: 'cloud-csrf' }), {
+        status: 200, headers: { 'content-type': 'application/json', 'set-cookie': 'pos_sid=cloud-token; Path=/; HttpOnly' },
+      });
+    }
+    if (target.endsWith('/settings')) return new Response(JSON.stringify({ settings: {} }), { status: 200, headers: { 'content-type': 'application/json' } });
+    if (target.endsWith('/onboarding')) return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+    if (target.endsWith('/sync/summary')) return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+    return new Response('{}', { status: 404, headers: { 'content-type': 'application/json' } });
+  };
+  const offlineNet = async () => { throw new Error('offline'); };
+  const start = (netFetch) => startLocalServer({ dataDir, publicDir: path.join(root, 'public'), onlineLock: true, netFetch });
   let srv;
   try {
     const post = async (base, urlPath, body, cookie = '') => {
@@ -518,64 +549,64 @@ test('first-run setup needs internet, then owner login works online and the app 
       return { status: res.status, data: await res.json().catch(() => ({})), cookie: set[0] ? set[0].split(';')[0] : '' };
     };
 
-    // Fresh install with no account and no internet: the setup screen is shown,
-    // and the first setup is refused until the internet is reachable.
+    // Fresh install with no account and no internet: the app asks to sign in to
+    // the store. It does not show an account creation screen.
     fs.mkdirSync(path.dirname(licenceFile), { recursive: true });
     fs.writeFileSync(licenceFile, JSON.stringify({ lastOnlineAt: Date.now() - 4 * 86400_000 }));
     process.env.SNS_ONLINE_CHECK_URL = offlineUrl;
-    srv = await start();
+    srv = await start(offlineNet);
     let base = `http://127.0.0.1:${srv.port}`;
     let res = await fetch(base + '/api/state');
-    assert.equal(res.status, 200, 'a fresh install shows setup, not the lock screen');
+    assert.equal(res.status, 200, 'a fresh install shows sign-in, not the lock screen');
     let data = await res.json();
-    assert.equal(data.needsSetup, true);
+    assert.equal(data.needsSetup, false);
+    assert.equal(data.needsEnrolment, true);
     assert.equal(data.authed, false);
     let r = await post(base, '/api/setup', { email: 'first@store.local', password: 'secret123' });
-    assert.equal(r.status, 503, 'setup is refused while offline');
-    assert.equal(r.data.error.code, 'internet_required');
+    assert.equal(r.status, 403);
+    assert.equal(r.data.error.code, 'setup_disabled');
+    r = await post(base, '/local-cloud/enrol', { url: 'https://sns-pos.obiz.workers.dev/s/first-store', email: 'first@store.local', secret: 'secret123' });
+    assert.equal(r.status, 503, 'the first sign-in needs the online store');
+    assert.equal(r.data.error.code, 'offline');
     r = await post(base, '/api/login', { identifier: 'first@store.local', secret: 'secret123' });
-    assert.equal(r.status, 401, 'no account exists after an offline setup attempt');
-
-    // Online setup creates the account and starts the 3-day clock, but the owner
-    // still has to sign in before the app opens.
-    process.env.SNS_ONLINE_CHECK_URL = onlineUrl;
-    r = await post(base, '/api/setup', { email: 'first@store.local', password: 'secret123' });
-    assert.equal(r.status, 200);
-    res = await fetch(base + '/api/state');
-    data = await res.json();
-    assert.equal(data.needsSetup, false);
-    assert.equal(data.authed, false, 'setup does not sign the owner in');
-    const info = await (await fetch(base + '/local-licence/status')).json();
-    assert.equal(info.online, true);
-    assert.equal(info.locked, false, 'first setup starts a new online window');
-
-    // A wrong password is refused, then the correct password signs the owner in.
-    r = await post(base, '/api/login', { identifier: 'first@store.local', secret: 'wrong-password' });
-    assert.equal(r.status, 401);
-    r = await post(base, '/api/login', { identifier: 'first@store.local', secret: 'secret123' });
-    assert.equal(r.status, 200);
-    assert.ok(r.data.csrf);
-    const cookie = r.cookie;
-    assert.match(cookie, /^pos_sid=/);
-    res = await fetch(base + '/api/state', { headers: { cookie } });
-    data = await res.json();
-    assert.equal(data.authed, true);
-    assert.equal(data.needsSetup, false);
+    assert.equal(r.status, 401, 'no account exists after a refused sign-in');
     await srv.close();
     srv = null;
 
-    // Without internet, the owner session still works inside the 3-day window
-    // and a fresh login on the same computer is still accepted.
+    // With the internet, only an existing store owner account is accepted.
+    process.env.SNS_ONLINE_CHECK_URL = onlineUrl;
+    srv = await start(fakeNet);
+    base = `http://127.0.0.1:${srv.port}`;
+    r = await post(base, '/local-cloud/enrol', { url: 'https://sns-pos.obiz.workers.dev/s/first-store', email: 'first@store.local', secret: 'wrong-password' });
+    assert.equal(r.status, 401);
+    r = await post(base, '/local-cloud/enrol', { url: 'https://sns-pos.obiz.workers.dev/s/first-store', email: 'employee', secret: '1234' });
+    assert.equal(r.status, 403);
+    assert.equal(r.data.error.code, 'owner_only');
+    r = await post(base, '/local-cloud/enrol', { url: 'https://sns-pos.obiz.workers.dev/s/first-store', email: 'first@store.local', secret: 'secret123' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.connected, true);
+    assert.match(r.cookie, /^pos_sid=/);
+    assert.ok(cloudCalls.some((c) => c.url.endsWith('/api/s/first-store/login') && c.data.desktop === true), 'first sign-in uses the online owner login');
+    res = await fetch(base + '/api/state', { headers: { cookie: r.cookie } });
+    data = await res.json();
+    assert.equal(data.authed, true, 'the first sign-in opens the app');
+    assert.equal(data.needsSetup, false);
+    assert.equal(data.needsEnrolment, false);
+    const info = await (await fetch(base + '/local-licence/status')).json();
+    assert.equal(info.online, true);
+    assert.equal(info.locked, false, 'the first sign-in starts a new online window');
+    r = await post(base, '/local-cloud/enrol', { url: 'https://sns-pos.obiz.workers.dev/s/first-store', email: 'first@store.local', secret: 'secret123' });
+    assert.equal(r.status, 409, 'a second sign-in cannot replace the account');
+    await srv.close();
+    srv = null;
+
+    // The copied owner account works offline inside the 3-day window.
     process.env.SNS_ONLINE_CHECK_URL = offlineUrl;
-    srv = await start();
+    srv = await start(fakeNet);
     base = `http://127.0.0.1:${srv.port}`;
     const offlineInfo = await (await fetch(base + '/local-licence/status')).json();
     assert.equal(offlineInfo.online, false);
     assert.equal(offlineInfo.locked, false);
-    res = await fetch(base + '/api/state', { headers: { cookie } });
-    assert.equal(res.status, 200);
-    data = await res.json();
-    assert.equal(data.authed, true);
     r = await post(base, '/api/login', { identifier: 'first@store.local', secret: 'secret123' });
     assert.equal(r.status, 200, 'login works offline inside the 3-day window');
   } finally {

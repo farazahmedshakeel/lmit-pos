@@ -35,7 +35,7 @@ test('deleting a store account removes SQLite tables, KV storage, products, sale
   }
 
   try {
-    assert.equal((await call('POST', '/api/setup', { email: 'owner@store.local', password: 'secret123' })).status, 200);
+    await pos.adminInit({ password: 'secret123', email: 'owner@store.local' });
     const login = await call('POST', '/api/login', { identifier: 'owner@store.local', secret: 'secret123' });
     assert.equal(login.status, 200);
     assert.equal((await call('PUT', '/api/settings', {
