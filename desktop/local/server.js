@@ -579,6 +579,57 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       return done.ok;
     } catch { return false; }
   }
+  // ---------- basic store data sync ----------
+  // Sales, returns, customers, suppliers, employees, branches and settings move
+  // between computers through the owner's online account. Products and stock
+  // are never included so each computer keeps its own catalogue.
+  function buildBasicData() {
+    const all = (table) => { try { return store.sqlite.exec(`SELECT * FROM ${table}`).toArray(); } catch { return []; } };
+    const get = (key) => { try { return store.pos.getSetting(key); } catch { return null; } };
+    return {
+      version: 2, basic: true, exported_at: new Date().toISOString(),
+      customers: all('customers'), suppliers: all('suppliers'), employees: all('employees'), branches: all('branches'),
+      sales: all('sales'), sale_items: all('sale_items'), payments: all('payments'),
+      returns: all('returns'), return_items: all('return_items'),
+      purchases: all('purchases'), purchase_items: all('purchase_items'), purchase_payments: all('purchase_payments'),
+      expenses: all('expenses'),
+      settings: { seller: get('seller'), store: get('store'), receipt: get('receipt'), alerts: get('alerts'),
+        prefix: get('prefix') || 'SNS', sequence: Number(get('sequence')) || 0 },
+    };
+  }
+  function localSalesCount() {
+    try { return Number(store.sqlite.exec('SELECT COUNT(*) AS n FROM sales').toArray()[0]?.n) || 0; } catch { return 0; }
+  }
+  async function pushBasicDataToCloud(c) {
+    if (!c.base || !c.cookie || typeof internetFetch !== 'function') return false;
+    const links = cloudEndpoints(c.base);
+    try {
+      const res = await fetchCloud(`${links.apiBase}/sync/data`, {
+        method: 'POST', headers: { 'content-type': 'application/json', cookie: c.cookie, 'x-csrf-token': c.csrf || '' },
+        body: JSON.stringify({ data: buildBasicData() }),
+      }, 20000);
+      try { await res.arrayBuffer(); } catch { /* ignore */ }
+      return res.ok;
+    } catch { return false; }
+  }
+  async function pullBasicDataFromCloud(c) {
+    if (!c.base || !c.cookie || typeof internetFetch !== 'function') return false;
+    const links = cloudEndpoints(c.base);
+    try {
+      const res = await fetchCloud(`${links.apiBase}/sync/data`, { headers: { cookie: c.cookie } }, 20000);
+      if (!res.ok) { try { await res.arrayBuffer(); } catch { /* ignore */ } return false; }
+      const body = await res.json().catch(() => ({}));
+      const data = body?.data;
+      if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+      if (!Array.isArray(data.sales) && !Array.isArray(data.customers) && !data.settings) return false;
+      store.pos.restoreBackup({ name: 'cloud-sync' }, data);
+      return true;
+    } catch { return false; }
+  }
+  async function syncBasicData(c) {
+    if (!c.base || !c.cookie || typeof internetFetch !== 'function') return false;
+    return localSalesCount() > 0 ? pushBasicDataToCloud(c) : pullBasicDataFromCloud(c);
+  }
   // Copy the online store details onto a fresh desktop install after enrolment.
   // This avoids showing the default "SnS POS" name and never overwrites the online store.
   async function pullSettingsFromCloud(c) {
@@ -779,6 +830,7 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
         const sent = await sendDayToCloud(readCloud(), today);
         if (!sent.ok) return false;
       }
+      await pushBasicDataToCloud(readCloud());
       return true;
     } catch { return false; }
   }
@@ -866,6 +918,7 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     };
     writeCloud(c);
     if (pushSetup && await pushSetupToCloud(c)) { c.setupSynced = true; writeCloud(c); }
+    try { await syncBasicData(c); } catch { /* keep connect working */ }
     catchUpSync().catch(() => {});
     return c;
   }
@@ -923,6 +976,7 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
         // computer and never push default local values back over the cloud store.
         const c = await saveCloudConnection({ base, storeUrl, email, cookie, csrf: data.csrf || '', pushSetup: false, setupSynced: true });
         await pullSettingsFromCloud(c);
+        if (localSalesCount() === 0) await pullBasicDataFromCloud(c);
         await markCloudOnboardingDone(c);
         // The store already exists online. Do not show the 6-step setup wizard
         // again on a new computer.

@@ -179,6 +179,9 @@ CREATE TABLE IF NOT EXISTS devices(
   status TEXT NOT NULL DEFAULT 'pending', requested_at INTEGER NOT NULL, approved_at INTEGER,
   last_seen INTEGER, note TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS cloud_data(
+  key TEXT PRIMARY KEY, updated_at INTEGER NOT NULL, payload TEXT NOT NULL
+);
 `;
 
 const DEFAULT_SETTINGS = {
@@ -328,16 +331,16 @@ function apiFeature(method, path) {
 // The online page reads the daily totals sent at the end of each day.
 const READONLY_GET = [/^\/api\/state$/, /^\/api\/dashboard$/, /^\/api\/report$/, /^\/api\/reports$/,
   /^\/api\/sales$/, /^\/api\/sales\/\d+$/, /^\/api\/sync\/summary$/, /^\/api\/settings$/, /^\/api\/permissions$/,
-  /^\/api\/devices\/status$/];
+  /^\/api\/devices\/status$/, /^\/api\/sync\/data$/];
 function onlineReadOnlyAllowed(method, path) {
   if (method === 'GET') return READONLY_GET.some((re) => re.test(path));
-  if (method === 'POST') return ['/api/login', '/api/logout', '/api/setup', '/api/reset', '/api/onboarding', '/api/sync/summary', '/api/devices/request'].includes(path);
+  if (method === 'POST') return ['/api/login', '/api/logout', '/api/setup', '/api/reset', '/api/onboarding', '/api/sync/summary', '/api/devices/request', '/api/sync/data'].includes(path);
   if (method === 'PUT') return path === '/api/settings';
   return false;
 }
 // On the online page only the store owner account may read sales and reports.
 const READONLY_OWNER = [/^\/api\/dashboard$/, /^\/api\/report$/, /^\/api\/reports$/,
-  /^\/api\/sales$/, /^\/api\/sales\/\d+$/, /^\/api\/sync\/summary$/];
+  /^\/api\/sales$/, /^\/api\/sales\/\d+$/, /^\/api\/sync\/summary$/, /^\/api\/sync\/data$/];
 
 async function tenantRequest(env, request, url, slug, apiPath) {
   const platform = env.PLATFORM.get(env.PLATFORM.idFromName('platform'));
@@ -797,6 +800,20 @@ export class Pos extends DurableObject {
         this.sql.exec('DELETE FROM expenses');
         restored.expenses = this.restoreRows('expenses', expenses);
       }
+      if (has('employees') || list('employees').length) {
+        this.sql.exec('DELETE FROM employees');
+        this.sql.exec('DELETE FROM sessions WHERE employee_id IS NOT NULL');
+        restored.employees = this.restoreRows('employees', list('employees'));
+      }
+      if (has('branches') || list('branches').length) {
+        const branches = list('branches');
+        for (const b of branches) {
+          if (!b || b.id == null) continue;
+          this.sql.exec('INSERT INTO branches(id,name,phone,address,active,created_at) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, phone=excluded.phone, address=excluded.address, active=excluded.active',
+            b.id, String(b.name || 'Branch'), String(b.phone || ''), String(b.address || ''), b.active === 0 ? 0 : 1, Number(b.created_at) || Date.now());
+        }
+        restored.branches = branches.length;
+      }
       if (has('sales') || has('sale_items') || has('payments') || has('returns') || has('return_items')
         || sales.length || saleItems.length || payments.length || returns.length || returnItems.length) {
         // Sales, their items, payments and returns always move together so an old
@@ -818,12 +835,14 @@ export class Pos extends DurableObject {
         if (maxSeq) this.setSetting('sequence', maxSeq);
       }
       if (settings) {
-        for (const key of ['seller', 'store', 'receipt']) {
+        for (const key of ['seller', 'store', 'receipt', 'alerts']) {
           if (settings[key] && typeof settings[key] === 'object')
             this.setSetting(key, { ...(DEFAULT_SETTINGS[key] || {}), ...settings[key] });
         }
         if (typeof settings.prefix === 'string' && settings.prefix.trim())
           this.setSetting('prefix', this.vStr(settings.prefix, 'prefix', { max: 12 }) || 'SNS');
+        if (Number.isFinite(Number(settings.sequence)) && Number(settings.sequence) > 0)
+          this.setSetting('sequence', Number(settings.sequence));
       }
       return restored;
     });
@@ -871,7 +890,7 @@ export class Pos extends DurableObject {
       } else if (req.kind === 'reset_account') {
         for (const table of ['sale_items', 'payments', 'sales', 'return_items', 'returns', 'purchase_items', 'purchase_payments',
           'purchases', 'expenses', 'stock_moves', 'stock_levels', 'products', 'customers', 'suppliers', 'cash_moves',
-          'cash_sessions', 'cash_handovers', 'settlements', 'alerts', 'held_carts', 'cloud_summaries', 'devices'])
+          'cash_sessions', 'cash_handovers', 'settlements', 'alerts', 'held_carts', 'cloud_summaries', 'devices', 'cloud_data'])
           this.sql.exec(`DELETE FROM ${table}`);
       } else if (req.kind === 'device_add') {
         this.sql.exec("UPDATE devices SET status='approved', approved_at=?, note=? WHERE id=?", Date.now(), 'approved by platform admin', target);
@@ -1198,6 +1217,7 @@ export class Pos extends DurableObject {
         onlineReadOnly: readOnlyOnline,
         features: raw === null ? null : raw.split(',').filter(Boolean),
         subscription,
+        csrf: user?.csrf || '',
         user: user ? {
           name: user.name, role: user.role, permissions: user.permissions,
           employeeId: user.employeeId, branchId: user.branchId,
@@ -2592,7 +2612,26 @@ export class Pos extends DurableObject {
       return json({ job: { ...job, status: 'pending', error: '', attempts: job.attempts + 1, payload: this.parseJson(job.payload, {}) } });
     }
 
-    // Cloud summary sync. Only daily totals travel here, never product or sale rows.
+    // Basic store data sync for the Windows app: sales, returns, customers,
+    // suppliers, employees and settings. Products and stock are never included.
+    if (path === '/api/sync/data') {
+      const user = await this.requireUser(request, 'reports.view');
+      if (method === 'GET') {
+        const row = this.one("SELECT updated_at,payload FROM cloud_data WHERE key='basic'");
+        let data = null;
+        try { data = row ? JSON.parse(row.payload) : null; } catch { data = null; }
+        return json({ data, updatedAt: row?.updated_at || 0 });
+      }
+      if (method === 'POST') {
+        const body = await this.readBody(request);
+        const payload = JSON.stringify(body?.data ?? body ?? {});
+        if (payload.length > 8_000_000) throw { status: 413, code: 'too_large', message: 'The store data is too large for the online copy.' };
+        this.sql.exec("INSERT INTO cloud_data(key,updated_at,payload) VALUES('basic',?,?) ON CONFLICT(key) DO UPDATE SET updated_at=excluded.updated_at,payload=excluded.payload",
+          Date.now(), payload);
+        return json({ ok: true, updatedAt: Date.now(), bytes: payload.length });
+      }
+    }
+    // Cloud summary sync. Only daily totals travel here, never product rows.
     if (path === '/api/sync/summary') {
       const user = await this.requireUser(request, 'reports.view');
       if (method === 'GET') {

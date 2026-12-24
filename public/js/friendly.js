@@ -65,6 +65,10 @@ const MESSAGES = {
     en: 'Too many tries. Please wait a moment and try again.',
     ar: 'محاولات كثيرة. يرجى الانتظار قليلاً ثم حاول مرة أخرى.',
   },
+  session: {
+    en: 'Your sign-in changed or expired. Please sign in again and try once more.',
+    ar: 'تغير تسجيل الدخول أو انتهت صلاحيته. سجل الدخول مرة أخرى ثم حاول.',
+  },
   approval: {
     en: 'This change needs approval to keep your current sales safe. Send a request from Settings and your provider will review it.',
     ar: 'يحتاج هذا التغيير إلى موافقة للحفاظ على مبيعاتك الحالية. أرسل طلباً من الإعدادات وسيراجعه مزود الخدمة.',
@@ -109,6 +113,9 @@ const CODE_TO_KEY = {
   owner_only: 'owner_only',
   permission: 'permission',
   forbidden: 'permission',
+  csrf: 'session',
+  unauthorized: 'session',
+  session_expired: 'session',
   slow_down: 'rate',
   busy: 'rate',
   rate_limited: 'rate',

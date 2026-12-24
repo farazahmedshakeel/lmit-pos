@@ -608,7 +608,7 @@ function applyLocalLogo(settings) {
   return settings;
 }
 
-async function api(method, path, body) {
+async function api(method, path, body, _retried = false) {
   let res;
   try {
     res = await fetch(path.replace(/^\/api/, apiRoot), {
@@ -623,6 +623,16 @@ async function api(method, path, body) {
   }
   let data = {};
   try { data = await res.json(); } catch { /* empty */ }
+  // The session check token can change after a reload, a password change or an
+  // account switch. Read the current token from /api/state and try once more.
+  if (res.status === 403 && data.error?.code === 'csrf' && !_retried) {
+    try {
+      const fresh = await fetch('/api/state', { headers: { 'content-type': 'application/json' } });
+      const info = await fresh.json().catch(() => ({}));
+      if (info.csrf) { state.csrf = info.csrf; try { localStorage.setItem(csrfKey, info.csrf); } catch { /* ignore */ } }
+    } catch { /* ignore */ }
+    return api(method, path, body, true);
+  }
   if (!res.ok) {
     // Customers only see simple language. Technical details stay in diagnostics.
     const err = new Error(friendlyMessage({ code: data.error?.code, message: data.error?.message, status: res.status }, state.lang));
@@ -651,6 +661,7 @@ async function boot() {
   if (firstLoad) splash();
   try {
     const s = await api('GET', '/api/state');
+    if (s.csrf) { state.csrf = s.csrf; try { localStorage.setItem(csrfKey, s.csrf); } catch { /* ignore */ } }
     state.needsSetup = false;
     state.needsEnrolment = !!s.needsEnrolment;
     state.invitedEmail = '';
@@ -1483,7 +1494,7 @@ function render() {
           ${state.onlineReadOnly ? '' : `<button class="ghost quick-launch" id="quick-btn">${t('quick_actions')} <kbd>Ctrl K</kbd></button>`}
           ${state.onlineReadOnly ? '' : (alertsUI ? alertsUI.bellHtml() : '')}
           <button class="ghost" id="lang-btn">${t('lang')}</button>
-          <button class="ghost" id="logout-btn">${t('logout')}</button>
+          <button class="ghost" id="logout-btn" title="${state.lang === 'ar' ? 'خروج أو تبديل المستخدم' : 'Sign out or switch user'}">${t('logout')} / ${state.lang === 'ar' ? 'تبديل' : 'Switch'}</button>
         </div>
       </aside>
       <div class="side-scrim" id="side-scrim"></div>
