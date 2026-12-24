@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { seedLocalAccount } from './helpers.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { startLocalServer } = await import('../desktop/local/server.js');
@@ -11,6 +12,7 @@ const { openSqlite } = await import('../desktop/local/sqlite.js');
 
 test('Windows app sends a missed day total when it starts again after the night', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-pos-catchup-'));
+  await seedLocalAccount(dataDir, { email: 'cloud@store.local', password: 'secret123' });
   const calls = [];
   const fakeNet = async (url, init = {}) => {
     const body = typeof init.body === 'string' ? init.body : '';
@@ -44,7 +46,6 @@ test('Windows app sends a missed day total when it starts again after the night'
       try { data = await res.json(); } catch { /* empty */ }
       return { status: res.status, data };
     }
-    await call('POST', '/api/setup', { email: 'cloud@store.local', password: 'secret123' });
     const login = await call('POST', '/api/login', { identifier: 'cloud@store.local', secret: 'secret123' });
     csrf = login.data.csrf;
     const saved = await call('PUT', '/api/settings', { seller: { name: 'Cloud Market', vat: '300000000000003' }, store: { currency: 'SAR' } });
@@ -143,6 +144,7 @@ test('Windows app rejects employee online login and asks to reconnect after the 
 
 test('Windows app sends a failed day again after the internet comes back', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-pos-retry-'));
+  await seedLocalAccount(dataDir, { email: 'retry@store.local', password: 'secret123' });
   const calls = [];
   let failSummary = false;
   const fakeNet = async (url, init = {}) => {
@@ -181,7 +183,6 @@ test('Windows app sends a failed day again after the internet comes back', async
       try { data = await res.json(); } catch { /* empty */ }
       return { status: res.status, data };
     }
-    await call('POST', '/api/setup', { email: 'retry@store.local', password: 'secret123' });
     const login = await call('POST', '/api/login', { identifier: 'retry@store.local', secret: 'secret123' });
     csrf = login.data.csrf;
     const saved = await call('PUT', '/api/settings', { seller: { name: 'Retry Market', vat: '300000000000003' }, store: { currency: 'SAR' } });

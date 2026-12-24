@@ -151,17 +151,16 @@ test('supermarket store online view is read-only and shows the daily synced tota
   }
 });
 
-test('an invited store owner creates the account on first visit and can log in later', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-invite-'));
+test('cloud store never creates accounts from the public page; the platform admin creates them', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-no-signup-'));
   let sqlite;
   try {
-    sqlite = await openSqlite(path.join(dir, 'invite.sqlite'));
+    sqlite = await openSqlite(path.join(dir, 'no-signup.sqlite'));
     const ctx = {
       storage: { sql: sqlite, transactionSync: (fn) => sqlite.transactionSync(fn), deleteAll: async () => {} },
       blockConcurrencyWhile(fn) { return fn(); },
     };
     const pos = new Pos(ctx, {});
-    await pos.adminInit({ email: 'Owner@Store.local', name: 'Invited Market', category: 'supermarket' });
     let cookie = '';
     const call = async (method, url, body) => {
       const headers = { ...(cookie ? { cookie } : {}) };
@@ -173,27 +172,29 @@ test('an invited store owner creates the account on first visit and can log in l
       if (set[0]) cookie = set[0].split(';')[0];
       return { status: res.status, data: await res.json().catch(() => ({})) };
     };
+
+    // A fresh store with no account shows sign-in, not account creation.
     let r = await call('GET', '/api/state');
     assert.equal(r.status, 200);
-    assert.equal(r.data.needsSetup, true);
-    assert.equal(r.data.invitedEmail, 'owner@store.local');
-    assert.equal(r.data.onlineReadOnly, true);
-
-    // The invited owner must use the email the platform admin registered.
-    r = await call('POST', '/api/setup', { email: 'other@store.local', password: 'secret123' });
-    assert.equal(r.status, 403);
-    assert.equal(r.data.error.code, 'wrong_email');
-
-    r = await call('POST', '/api/setup', { email: 'OWNER@store.local', password: 'secret123' });
-    assert.equal(r.status, 200, JSON.stringify(r.data));
-    r = await call('POST', '/api/login', { identifier: 'owner@store.local', secret: 'secret123' });
-    assert.equal(r.status, 200, JSON.stringify(r.data));
-    cookie = '';
-    r = await call('GET', '/api/state');
-    assert.equal(r.data.authed, false);
     assert.equal(r.data.needsSetup, false);
+    assert.equal(r.data.invitedEmail, '');
+    r = await call('POST', '/api/setup', { email: 'owner@store.local', password: 'secret123' });
+    assert.equal(r.status, 403);
+    assert.equal(r.data.error.code, 'setup_disabled');
+    r = await call('POST', '/api/login', { identifier: 'owner@store.local', secret: 'secret123' });
+    assert.equal(r.status, 401, 'no account exists without the platform admin');
 
-    // Later sign-in with the same email and password works.
+    // The internal platform call also requires a password.
+    await assert.rejects(() => pos.adminInit({ email: 'owner@store.local', name: 'Test Market', category: 'supermarket' }));
+
+    // Only the platform admin creates the account, with an owner password.
+    await pos.adminInit({ password: 'secret123', email: 'Owner@Store.local', name: 'Test Market', category: 'supermarket' });
+    r = await call('POST', '/api/setup', { email: 'owner@store.local', password: 'secret123' });
+    assert.equal(r.status, 403);
+    assert.equal(r.data.error.code, 'setup_disabled');
+    r = await call('GET', '/api/state');
+    assert.equal(r.data.needsSetup, false);
+    assert.equal(r.data.invitedEmail, '');
     r = await call('POST', '/api/login', { identifier: 'owner@store.local', secret: 'secret123' });
     assert.equal(r.status, 200, JSON.stringify(r.data));
     assert.equal(r.data.employee, null);

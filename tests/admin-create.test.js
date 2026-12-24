@@ -6,14 +6,46 @@ import path from 'node:path';
 const { openSqlite } = await import('../desktop/local/sqlite.js');
 const { Pos, Platform } = await import('../desktop/local/worker-local.js');
 
+const ctxOf = (sqlite) => ({
+  storage: { sql: sqlite, transactionSync: (fn) => sqlite.transactionSync(fn), deleteAll: async () => {} },
+  blockConcurrencyWhile(fn) { return fn(); },
+});
+
+test('cloud worker refuses to create the first platform admin', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-admin-setup-closed-'));
+  const platformSqlite = await openSqlite(path.join(dir, 'platform.sqlite'));
+  const platform = new Platform(ctxOf(platformSqlite), { POS: {} });
+  const call = async (method, url, body) => {
+    const headers = { 'content-type': 'application/json' };
+    const res = await platform.fetch(new Request(`https://platform.test${url}`, {
+      method, headers, body: body === undefined ? undefined : JSON.stringify(body),
+    }));
+    return { status: res.status, data: await res.json().catch(() => ({})) };
+  };
+  try {
+    let r = await call('GET', '/api/admin/state');
+    assert.equal(r.status, 200);
+    assert.equal(r.data.needsSetup, false, 'the admin console shows sign-in on a fresh worker');
+    assert.equal(r.data.authed, false);
+
+    r = await call('POST', '/api/admin/setup', { username: 'admin', password: 'secret123' });
+    assert.equal(r.status, 403);
+    assert.equal(r.data.error.code, 'setup_disabled');
+    assert.equal(platform.getSetting('account'), null, 'no platform admin account was created');
+
+    r = await call('POST', '/api/admin/login', { username: 'admin', password: 'secret123' });
+    assert.equal(r.status, 401);
+    assert.equal(platform.getSetting('account'), null);
+  } finally {
+    platformSqlite.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('platform admin creates a store account and the owner can sign in', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-admin-create-'));
   const platformSqlite = await openSqlite(path.join(dir, 'platform.sqlite'));
   const stores = new Map();
-  const ctxOf = (sqlite) => ({
-    storage: { sql: sqlite, transactionSync: (fn) => sqlite.transactionSync(fn), deleteAll: async () => {} },
-    blockConcurrencyWhile(fn) { return fn(); },
-  });
   const env = {
     POS: {
       idFromName: (name) => name,
@@ -47,7 +79,8 @@ test('platform admin creates a store account and the owner can sign in', async (
   }
 
   try {
-    assert.equal((await call('POST', '/api/admin/setup', { username: 'admin', password: 'secret123' })).status, 200);
+    // Existing platform admin accounts still sign in. There is no public setup route.
+    platform.setSetting('account', { username: 'admin', pass: await platform.hashPassword('secret123') });
     assert.equal((await call('POST', '/api/admin/login', { username: 'admin', password: 'secret123' })).status, 200);
 
     const created = await call('POST', '/api/admin/tenants', {
@@ -80,6 +113,23 @@ test('platform admin creates a store account and the owner can sign in', async (
       body: JSON.stringify({ identifier: 'owner@store.local', secret: 'secret123' }),
     }));
     assert.equal(login.status, 200, await login.text());
+
+    // A blank password is generated and returned, so every store account is
+    // created by the platform admin and nobody has to sign up on the store page.
+    const generated = await call('POST', '/api/admin/tenants', {
+      name: 'Generated Store', slug: 'generated-store', owner: 'Owner 2', email: 'gen@store.local', phone: '',
+      amount: 25000, plan: 'Standard', category: 'cafe', subscription_ends_at: '2027-01-30',
+      features: ['dashboard'],
+    });
+    assert.equal(generated.status, 201, JSON.stringify(generated.data));
+    assert.ok(generated.data.password && generated.data.password.length >= 8, 'admin creation sets an owner password');
+    assert.equal(generated.data.invited, undefined, 'there is no invite flow');
+    const generatedStore = [...stores.values()][1];
+    const generatedLogin = await generatedStore.pos.fetch(new Request('https://store.test/api/login', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ identifier: 'gen@store.local', secret: generated.data.password }),
+    }));
+    assert.equal(generatedLogin.status, 200, await generatedLogin.text());
   } finally {
     platformSqlite.close();
     for (const store of stores.values()) store.sqlite.close();
