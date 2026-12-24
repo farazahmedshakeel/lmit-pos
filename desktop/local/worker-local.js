@@ -265,16 +265,16 @@ export default {
 
     if (path === '/admin' || path === '/admin/') {
       const asset = new URL('/admin.html', url);
-      return env.ASSETS.fetch(new Request(asset.toString(), request));
+      return secureResponse(await env.ASSETS.fetch(new Request(asset.toString(), request)));
     }
     // Public installer download page. Files come from GitHub Releases, not Cloudflare storage.
     if (path === '/download' || path === '/download/') {
       const asset = new URL('/download.html', url);
-      return env.ASSETS.fetch(new Request(asset.toString(), request));
+      return secureResponse(await env.ASSETS.fetch(new Request(asset.toString(), request)));
     }
     if (path.startsWith('/api/admin/')) {
       const stub = env.PLATFORM.get(env.PLATFORM.idFromName('platform'));
-      return stub.fetch(request);
+      return secureResponse(await stub.fetch(request));
     }
 
     const tenantApi = /^\/api\/s\/([a-z0-9][a-z0-9-]{1,40})(\/.*)?$/.exec(path);
@@ -292,14 +292,14 @@ export default {
       if (!tenant.active || subscriptionExpired(tenant))
         return friendlyPage("We couldn't verify your subscription", 'Check your internet connection or contact support. Your existing sales stay saved on this computer.');
       const asset = new URL('/index.html', url);
-      return env.ASSETS.fetch(new Request(asset.toString(), request));
+      return secureResponse(await env.ASSETS.fetch(new Request(asset.toString(), request)));
     }
-    return env.ASSETS.fetch(request);
+    return secureResponse(await env.ASSETS.fetch(request));
   },
 };
 
 function friendlyPage(title, message) {
-  return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>SnS POS</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#F7F7F3;color:#0E2B2D;font:16px/1.6 system-ui,Segoe UI,Arial,sans-serif}.card{max-width:440px;margin:20px;padding:34px 30px;background:#fff;border:1px solid #e4e0d5;border-radius:18px;text-align:center;box-shadow:0 10px 30px rgba(14,43,45,.08)}img{width:120px;height:auto;margin-bottom:14px}h1{font-size:22px;margin:0 0 8px}p{margin:0 0 20px;color:#4b5b5c}button{font:inherit;font-weight:700;padding:12px 22px;border:0;border-radius:10px;background:#0E2B2D;color:#fff;cursor:pointer}</style></head><body><div class="card"><img src="/brand/social/sns-pos-stacked-800x470.png" alt="SnS POS"><h1>${title}</h1><p>${message}</p><button onclick="location.reload()">Try Again</button></div></body></html>`, { status: 404, headers: { 'content-type': 'text/html; charset=utf-8' } });
+  return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>SnS POS</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#F7F7F3;color:#0E2B2D;font:16px/1.6 system-ui,Segoe UI,Arial,sans-serif}.card{max-width:440px;margin:20px;padding:34px 30px;background:#fff;border:1px solid #e4e0d5;border-radius:18px;text-align:center;box-shadow:0 10px 30px rgba(14,43,45,.08)}img{width:120px;height:auto;margin-bottom:14px}h1{font-size:22px;margin:0 0 8px}p{margin:0 0 20px;color:#4b5b5c}button{font:inherit;font-weight:700;padding:12px 22px;border:0;border-radius:10px;background:#0E2B2D;color:#fff;cursor:pointer}</style></head><body><div class="card"><img src="/brand/social/sns-pos-stacked-800x470.png" alt="SnS POS"><h1>${title}</h1><p>${message}</p><button onclick="location.reload()">Try Again</button></div></body></html>`, { status: 404, headers: { 'content-type': 'text/html; charset=utf-8', 'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY', 'referrer-policy': 'strict-origin-when-cross-origin' } });
 }
 
 function apiFeature(method, path) {
@@ -350,7 +350,7 @@ async function tenantRequest(env, request, url, slug, apiPath) {
   headers.set('x-tenant-expires', tenant.subscription_ends_at ? String(tenant.subscription_ends_at) : '');
   headers.set('x-tenant-category', encodeURIComponent(tenant.category || ''));
   const stub = env.POS.get(env.POS.idFromName(tenant.do_name));
-  return stub.fetch(new Request(target.toString(), { method: request.method, headers, body: request.body, duplex: 'half' }));
+  return secureResponse(await stub.fetch(new Request(target.toString(), { method: request.method, headers, body: request.body, duplex: 'half' })));
 }
 
 const json = (data, status = 200, headers = {}) =>
@@ -379,6 +379,24 @@ const same = (a, b) => {
   for (let i = 0; i < x.length; i++) diff |= x[i] ^ y[i];
   return diff === 0;
 };
+// A browser request that comes from another site must never change state.
+function assertSameOrigin(request) {
+  const origin = request.headers.get('origin');
+  if (!origin) return;
+  let host = '';
+  try { host = new URL(origin).host; } catch { host = ''; }
+  if (!host || host !== new URL(request.url).host)
+    throw { status: 403, code: 'forbidden', message: 'Bad origin.' };
+}
+// Add basic browser security headers to every page and API response.
+function secureResponse(res) {
+  const headers = new Headers(res.headers);
+  if (!headers.has('x-content-type-options')) headers.set('x-content-type-options', 'nosniff');
+  if (!headers.has('x-frame-options')) headers.set('x-frame-options', 'DENY');
+  if (!headers.has('referrer-policy')) headers.set('referrer-policy', 'strict-origin-when-cross-origin');
+  if (!headers.has('permissions-policy')) headers.set('permissions-policy', 'camera=(), microphone=(), geolocation=()');
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+}
 
 export class Pos extends DurableObject {
   constructor(ctx, env) {
@@ -935,11 +953,11 @@ export class Pos extends DurableObject {
         const body = { error: { code: 'busy', message: 'The server has a lot of requests now. Wait a minute and try again.' } };
         return json(body, 429, { 'retry-after': '60' });
       }
-      return await this.route(request, url, path);
+      return secureResponse(await this.route(request, url, path));
     } catch (error) {
-      if (error && typeof error.status === 'number') return bad(error.status, error.code, error.message);
+      if (error && typeof error.status === 'number') return secureResponse(bad(error.status, error.code, error.message));
       console.error('Request failed', request.method, path, error);
-      return bad(500, 'server_error', 'Something went wrong. Try again.');
+      return secureResponse(bad(500, 'server_error', 'Something went wrong. Try again.'));
     }
   }
 
@@ -976,6 +994,7 @@ export class Pos extends DurableObject {
         throw { status: 403, code: 'owner_only', message: 'Only the store owner can see sales on the online page.' };
     }
     if (method === 'POST' && path === '/api/setup') {
+      assertSameOrigin(request);
       if (this.hasAccount()) throw { status: 409, code: 'already_setup', message: 'An account exists. Sign in.' };
       if (!this.rateLimit(`setup:${this.clientIp(request)}`, 5, 15 * 60000)) throw { status: 429, code: 'slow_down', message: 'Too many tries. Wait a bit.' };
       const body = await this.readBody(request);
@@ -991,6 +1010,7 @@ export class Pos extends DurableObject {
     }
     // Break-glass password reset. Only exists while a RESET_KEY secret is set on the Worker.
     if (method === 'POST' && path === '/api/reset') {
+      assertSameOrigin(request);
       const expected = this.env.RESET_KEY;
       if (!expected || expected.length < 32) throw { status: 404, code: 'not_found', message: 'Not found.' };
       if (!(await same(await sha(request.headers.get('x-reset-key') || ''), await sha(expected))))
@@ -1003,6 +1023,7 @@ export class Pos extends DurableObject {
       return json({ ok: true });
     }
     if (method === 'POST' && path === '/api/login') {
+      assertSameOrigin(request);
       if (!this.rateLimit(`login:${this.clientIp(request)}`, 25, 15 * 60000)) throw { status: 429, code: 'slow_down', message: 'Too many tries. Wait a bit.' };
       const body = await this.readBody(request);
       const account = this.getSetting('account') || null;
@@ -1063,6 +1084,7 @@ export class Pos extends DurableObject {
         200, { 'set-cookie': `pos_sid=${token}; Path=/; HttpOnly;${secure} SameSite=Lax; Max-Age=${Math.floor(sessionMs / 1000)}` });
     }
     if (method === 'POST' && path === '/api/logout') {
+      assertSameOrigin(request);
       const cookie = request.headers.get('cookie') || '';
       const token = /pos_sid=([a-f0-9]{64})/.exec(cookie)?.[1];
       if (token) this.sql.exec('DELETE FROM sessions WHERE token_hash=?', await sha(token));
@@ -1438,10 +1460,14 @@ export class Pos extends DurableObject {
       }
     }
     if (method === 'POST' && path === '/api/password') {
-      await this.requireUser(request);
+      const user = await this.requireUser(request);
+      if (user.employeeId)
+        throw { status: 403, code: 'owner_only', message: 'Only the store owner can change the sign-in password.' };
+      if (!this.rateLimit(`password:${this.clientIp(request)}`, 10, 15 * 60000))
+        throw { status: 429, code: 'slow_down', message: 'Too many tries. Wait a bit.' };
       const body = await this.readBody(request);
-      const account = this.getSetting('account');
-      if (!(await this.verifyPassword(String(body.current ?? ''), account.pass)))
+      const account = this.getSetting('account') || {};
+      if (!account.pass || !(await this.verifyPassword(String(body.current ?? ''), account.pass)))
         throw { status: 400, code: 'bad_credentials', message: 'Current password is not correct.' };
       const next = String(body.next ?? '');
       if (next.length < 6) throw { status: 400, code: 'weak_password', message: 'Use at least 6 characters.' };
@@ -3417,11 +3443,11 @@ export class Platform extends DurableObject {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, '') || '/';
     try {
-      return await this.route(request, url, path);
+      return secureResponse(await this.route(request, url, path));
     } catch (error) {
-      if (error && typeof error.status === 'number') return bad(error.status, error.code, error.message);
+      if (error && typeof error.status === 'number') return secureResponse(bad(error.status, error.code, error.message));
       console.error('Platform request failed', request.method, path, error);
-      return bad(500, 'server_error', 'Something went wrong. Try again.');
+      return secureResponse(bad(500, 'server_error', 'Something went wrong. Try again.'));
     }
   }
   async readBody(request) {
@@ -3440,6 +3466,7 @@ export class Platform extends DurableObject {
   }
   async route(request, url, path) {
     const method = request.method;
+    assertSameOrigin(request);
     if (method === 'GET' && path === '/api/admin/state') {
       const account = this.getSetting('account');
       const user = await this.sessionUser(request);
