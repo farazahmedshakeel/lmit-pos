@@ -629,6 +629,8 @@ async function api(method, path, body) {
     err.code = data.error?.code || '';
     err.status = res.status;
     err.technical = isTechnicalText(data.error?.message || '');
+    // The 3-day offline lock can start while the app is open. Show the lock screen at once.
+    if (err.code === 'licence_locked') { try { renderLicenceLock(); } catch { /* ignore */ } }
     throw err;
   }
   return data;
@@ -1613,6 +1615,7 @@ function renderAuth() {
       <img class="login-logo" src="/brand/social/sns-pos-primary-horizontal-trim.png" alt="SnS POS" width="938" height="585">
       <h1>${setup ? t('setup_title') : t('login_title')}</h1>
       <p class="muted">${setup ? t('setup_sub') : t('login_sub')}</p>
+      ${setup ? `<p class="muted auth-hint">${setupText('أول تشغيل لجهاز جديد يحتاج اتصالاً بالإنترنت لإكمال إنشاء الحساب.', 'The first setup on a new install needs an internet connection to create the account.')}</p>` : ''}
       <div class="err" id="auth-err" hidden></div>
       <form id="auth-form">
         ${setup
@@ -2954,8 +2957,12 @@ function splitPayments(total) {
   const vals = state.cartSplit || {};
   const list = SPLIT_METHODS.map((m) => ({ method: m, amount: toHalalas(vals[m] || '') })).filter((p2) => p2.amount > 0);
   const sum = list.reduce((a, p2) => a + p2.amount, 0);
-  if (sum < total && !toHalalas(vals.cash || '')) {
-    list.unshift({ method: 'cash', amount: total - sum });
+  // Any remaining amount always goes to cash, even when part of the cash was already typed.
+  const rest = Math.max(0, total - sum);
+  if (rest > 0) {
+    const cash = list.find((p2) => p2.method === 'cash');
+    if (cash) cash.amount += rest;
+    else list.unshift({ method: 'cash', amount: rest });
   }
   return list;
 }
@@ -3918,12 +3925,16 @@ async function returnForm(saleId) {
   catch (e) { return toast(e.message, true); }
   const items = res.items || [];
   const nameOf = (i) => (state.lang === 'ar' ? i.name_ar : i.name_en || i.name_ar);
+  // A sale-level discount lowers the paid amount, so show and refund the paid price.
+  const saleRatio = res.sale?.gross > 0 ? res.sale.total / res.sale.gross : 1;
+  const refundUnit = (i) => Math.round((Number(i.price) || 0) * saleRatio);
+  const isCreditSale = res.sale?.payment === 'credit';
   const rows = items.map((i, idx) => `<tr>
       <td><input type="checkbox" class="ret-pick" data-idx="${idx}" checked></td>
       <td>${esc(nameOf(i))}</td>
       <td class="muted">${i.qty}</td>
       <td><input class="ret-qty" data-idx="${idx}" type="number" min="1" max="${i.qty}" value="${i.qty}" style="width:74px"></td>
-      <td>${money(i.price)}</td>
+      <td>${money(refundUnit(i))}</td>
     </tr>`).join('');
   openModal(`
     <h2>${t('refund')} · ${esc(res.sale.number)}</h2>
@@ -3932,9 +3943,11 @@ async function returnForm(saleId) {
     <table class="list"><thead><tr><th></th><th>${t('product')}</th><th>${t('qty')}</th><th>${t('refund_qty')}</th><th>${t('price')}</th></tr></thead>
       <tbody>${rows}</tbody></table>
     <div class="row" style="margin-top:10px">
-      <label class="field grow"><span>${t('refund_method')}</span><select id="ret-method">
-        <option value="cash">${t('cash')}</option><option value="card">${t('card')}</option>
-        <option value="mada">${t('mada')}</option><option value="account">${t('credit')}</option></select></label>
+      <label class="field grow"><span>${t('refund_method')}</span><select id="ret-method" ${isCreditSale ? 'disabled' : ''}>
+        ${isCreditSale
+          ? `<option value="account" selected>${t('credit')}</option>`
+          : `<option value="cash">${t('cash')}</option><option value="card">${t('card')}</option>
+        <option value="mada">${t('mada')}</option><option value="account">${t('credit')}</option>`}</select></label>
       <label class="field grow"><span>${t('reason')}</span><input id="ret-reason"></label>
     </div>
     <div class="ret-summary"><span>${t('refund_total')}</span><b id="ret-total">${money(0)}</b></div>
@@ -3954,7 +3967,7 @@ async function returnForm(saleId) {
     const box = document.querySelector(`.ret-pick[data-idx="${idx}"]`);
     if (!box || !box.checked) return sum;
     const qty = Math.min(item.qty, Math.max(1, Number(qtyInput(idx).value) || 1));
-    return sum + item.price * qty;
+    return sum + refundUnit(item) * qty;
   }, 0);
   const paint = () => {
     const total = totalOf();

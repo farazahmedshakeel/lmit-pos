@@ -140,7 +140,7 @@ export function initAlerts({ state, api, toast, openModal, closeModal, sar, can,
         refund_count: Math.max(0, Math.round(Number(document.getElementById('alertcfg-refund-count').value) || 0)),
         cash_diff: Math.round((Number(document.getElementById('alertcfg-cash').value) || 0) * 100),
       };
-      document.querySelectorAll('[data-alertcfg-flag]').forEach((c) => { alerts[c.dataset.alertFlag] = c.checked; });
+      document.querySelectorAll('[data-alertcfg-flag]').forEach((c) => { alerts[c.dataset.alertcfgFlag] = c.checked; });
       try {
         const res = await api('PUT', '/api/settings', { alerts });
         state.settings = res.settings;

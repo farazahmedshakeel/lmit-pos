@@ -399,14 +399,24 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     }
     return false;
   }
+  let onlineCheck = null;
   async function checkInternet(force = false) {
     if (!force && Date.now() - lastOnlineCheck < 5 * 60_000) return { online: onlineNow, checked: false };
-    lastOnlineCheck = Date.now();
-    onlineNow = await pingInternet();
-    if (onlineNow) { lastOnlineAt = Date.now(); saveOnline(); }
-    return { online: onlineNow, checked: true };
+    if (onlineCheck) return onlineCheck;
+    onlineCheck = (async () => {
+      lastOnlineCheck = Date.now();
+      onlineNow = await pingInternet();
+      // Internet checks keep an unlocked app alive, but they never clear an expired lock.
+      // Only a successful owner sign-in through the unlock form resets the lock timer.
+      if (onlineNow && !licenceLocked()) { lastOnlineAt = Date.now(); saveOnline(); }
+      return { online: onlineNow, checked: true };
+    })().finally(() => { onlineCheck = null; });
+    return onlineCheck;
   }
-  function licenceLocked() { return !!onlineLock && Date.now() - lastOnlineAt > LOCK_MS; }
+  // The offline lock screen is only for an existing store that stayed offline for
+  // three days. A fresh install without an account sees the setup screen instead,
+  // and that setup itself is only allowed while the internet is reachable.
+  function licenceLocked() { return !!onlineLock && store.pos.hasAccount() && Date.now() - lastOnlineAt > LOCK_MS; }
   function licenceInfo() {
     return {
       locked: licenceLocked(),
@@ -416,6 +426,12 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     };
   }
   if (onlineLock) checkInternet(true).catch(() => {});
+  // Keep an always-online store unlocked: check the internet every ten minutes
+  // while the app is running, so only a real offline period of three days locks it.
+  const lockTimer = onlineLock ? setInterval(() => {
+    if (!licenceLocked()) checkInternet(true).catch(() => {});
+  }, 10 * 60_000) : null;
+  if (lockTimer && typeof lockTimer.unref === 'function') lockTimer.unref();
 
   let unlockFails = 0;
   let unlockReset = 0;
@@ -460,7 +476,20 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       unlockFails = 0;
       lastOnlineAt = Date.now();
       saveOnline();
-      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+      // Sign the owner in on this computer as well, so the app opens without a
+      // second sign-in after the lock screen.
+      const token = crypto.randomBytes(32).toString('hex');
+      const csrf = crypto.randomBytes(24).toString('hex');
+      const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+      store.sqlite.exec('DELETE FROM sessions WHERE expires_at<?', Date.now());
+      store.sqlite.exec(
+        "INSERT INTO sessions(token_hash, csrf, expires_at, employee_id, role) VALUES(?,?,?,NULL,'owner')",
+        tokenHash, csrf, Date.now() + 12 * 3600_000,
+      );
+      res.writeHead(200, {
+        'content-type': 'application/json; charset=utf-8',
+        'set-cookie': `pos_sid=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200`,
+      });
       res.end(JSON.stringify({ ok: true, ...licenceInfo() }));
       return true;
     }
@@ -491,11 +520,15 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
   function cloudEndpoints(input) {
     const u = new URL(String(input || '').trim());
     if (!/^https?:$/.test(u.protocol)) throw new Error('bad');
+    // The owner password and session travel with cloud calls, so never send them
+    // to a plain http address (localhost is only used by local tests and tools).
+    const localHost = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(u.hostname.toLowerCase());
+    if ((u.protocol !== 'https:' && !localHost) || u.username || u.password) throw new Error('bad');
     const cleanPath = u.pathname.replace(/\/+$/, '');
     const storeMatch = /^\/s\/([a-z0-9][a-z0-9-]{1,40})$/i.exec(cleanPath);
-    if (storeMatch) return { storeUrl: `${u.origin}/s/${storeMatch[1]}`, apiBase: `${u.origin}/api/s/${storeMatch[1]}` };
+    if (storeMatch) { const slug = storeMatch[1].toLowerCase(); return { storeUrl: `${u.origin}/s/${slug}`, apiBase: `${u.origin}/api/s/${slug}` }; }
     const apiStoreMatch = /^\/api\/s\/([a-z0-9][a-z0-9-]{1,40})$/i.exec(cleanPath);
-    if (apiStoreMatch) return { storeUrl: `${u.origin}/s/${apiStoreMatch[1]}`, apiBase: `${u.origin}/api/s/${apiStoreMatch[1]}` };
+    if (apiStoreMatch) { const slug = apiStoreMatch[1].toLowerCase(); return { storeUrl: `${u.origin}/s/${slug}`, apiBase: `${u.origin}/api/s/${slug}` }; }
     if (/\/api$/i.test(cleanPath)) return { storeUrl: `${u.origin}${cleanPath.replace(/\/api$/i, '')}`, apiBase: `${u.origin}${cleanPath}` };
     const root = `${u.origin}${cleanPath === '/' ? '' : cleanPath}`;
     return { storeUrl: root, apiBase: `${root}/api` };
@@ -566,17 +599,42 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     const start = new Date(y, m - 1, d).getTime();
     const end = new Date(y, m - 1, d + 1).getTime();
     const row = store.sqlite.exec(`SELECT COUNT(*) AS n, COALESCE(SUM(gross),0) AS gross, COALESCE(SUM(discount),0) AS discount,
-      COALESCE(SUM(net),0) AS net, COALESCE(SUM(vat),0) AS vat, COALESCE(SUM(total),0) AS total,
-      COALESCE(SUM(CASE WHEN payment='cash' THEN total ELSE 0 END),0) AS cash,
-      COALESCE(SUM(CASE WHEN payment IN ('card','mada') THEN total ELSE 0 END),0) AS card,
-      COALESCE(SUM(CASE WHEN payment NOT IN ('cash','card','mada') THEN total ELSE 0 END),0) AS other
-      FROM sales WHERE status='completed' AND ts>=? AND ts<?`, start, end).toArray()[0] || {};
+      COALESCE(SUM(net),0) AS net, COALESCE(SUM(vat),0) AS vat, COALESCE(SUM(total),0) AS total
+      FROM sales WHERE status='completed' AND kind='sale' AND ts>=? AND ts<?`, start, end).toArray()[0] || {};
+    // A split sale counts in each payment method that was really paid, not in "other".
+    const saleRows = store.sqlite.exec("SELECT id,payment,total FROM sales WHERE status='completed' AND kind='sale' AND ts>=? AND ts<?", start, end).toArray();
+    const payRows = store.sqlite.exec(`SELECT p.sale_id AS sale_id, p.method AS method, p.amount AS amount
+      FROM payments p JOIN sales s ON s.id=p.sale_id
+      WHERE s.status='completed' AND s.kind='sale' AND s.ts>=? AND s.ts<? ORDER BY p.id`, start, end).toArray();
+    const paysBySale = new Map();
+    for (const p of payRows) {
+      const list = paysBySale.get(p.sale_id) || [];
+      list.push(p);
+      paysBySale.set(p.sale_id, list);
+    }
+    let cash = 0, card = 0, other = 0;
+    for (const s of saleRows) {
+      const amount = Number(s.total) || 0;
+      const list = paysBySale.get(s.id);
+      if (s.payment === 'split' && list?.length) {
+        for (const p of list) {
+          const paid = Number(p.amount) || 0;
+          if (p.method === 'cash') cash += paid;
+          else if (p.method === 'card' || p.method === 'mada') card += paid;
+          else other += paid;
+        }
+      } else if (s.payment === 'cash') cash += amount;
+      else if (s.payment === 'card' || s.payment === 'mada') card += amount;
+      else other += amount;
+    }
     const refunds = store.sqlite.exec('SELECT COALESCE(SUM(total),0) AS n FROM returns WHERE ts>=? AND ts<?', start, end).toArray()[0]?.n || 0;
+    let currency = 'SAR';
+    try { currency = String(store.pos.getSetting('store')?.currency || 'SAR').slice(0, 12); } catch { /* keep SAR */ }
     return {
-      day, currency: 'SAR',
+      day, currency,
       sales_count: Number(row.n) || 0, gross: Number(row.gross) || 0, discount: Number(row.discount) || 0,
       net: Number(row.net) || 0, vat: Number(row.vat) || 0, total: Number(row.total) || 0,
-      cash: Number(row.cash) || 0, card: Number(row.card) || 0, other: Number(row.other) || 0,
+      cash, card, other,
       refunds: Number(refunds) || 0,
     };
   }
@@ -611,7 +669,7 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
   }
   function saleDaysWithCounts(sinceMs) {
     return store.sqlite.exec(`SELECT strftime('%Y-%m-%d', ts/1000, 'unixepoch', 'localtime') AS day, COUNT(*) AS n
-      FROM sales WHERE status='completed' AND ts>=? GROUP BY day ORDER BY day`, sinceMs).toArray()
+      FROM sales WHERE status='completed' AND kind='sale' AND ts>=? GROUP BY day ORDER BY day`, sinceMs).toArray()
       .map((row) => ({ day: String(row.day || ''), n: Number(row.n) || 0 }))
       .filter((row) => /^\d{4}-\d{2}-\d{2}$/.test(row.day) && row.n > 0);
   }
@@ -803,6 +861,16 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       if (url.pathname.startsWith('/local-licence/')) {
         if (await handleLicence(req, res, url)) return;
       }
+      // A new install must be set up online: the first owner account and sign-in
+      // need a real internet check before the store can start.
+      if (onlineLock && url.pathname === '/api/setup' && req.method === 'POST' && !store.pos.hasAccount()) {
+        const online = (await checkInternet(true)).online;
+        if (!online) {
+          res.writeHead(503, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+          res.end(JSON.stringify({ error: { code: 'internet_required', message: 'Connect to the internet to set up this app for the first time.' } }));
+          return;
+        }
+      }
       if (onlineLock && licenceLocked() && url.pathname.startsWith('/api/')) {
         res.writeHead(423, { 'content-type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: { code: 'licence_locked', message: 'Connect to the internet and sign in to continue.' } }));
@@ -833,6 +901,11 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       if (body !== undefined) { init.body = body; init.duplex = 'half'; }
       const request = new Request(origin + (req.url || '/'), init);
       const response = await worker.default.fetch(request, store.env);
+      // The first account was created while online, so the 3-day clock starts now.
+      if (onlineLock && url.pathname === '/api/setup' && req.method === 'POST' && response.ok) {
+        lastOnlineAt = Date.now();
+        saveOnline();
+      }
       const outHeaders = {};
       for (const [key, value] of response.headers.entries()) {
         if (key.toLowerCase() === 'set-cookie') continue;
@@ -882,6 +955,7 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     createBackup,
     close: () => new Promise((resolve) => {
       clearInterval(backupTimer);
+      if (lockTimer) clearInterval(lockTimer);
       if (cloudSyncTimer) clearTimeout(cloudSyncTimer);
       clearCloudRetry();
       clearTimeout(catchUpTimer);

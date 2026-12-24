@@ -9,6 +9,10 @@ const MESSAGES = {
     en: "You're currently offline. Your supermarket can continue selling. Sales are saved on this computer and sent when the internet returns.",
     ar: 'لا يوجد اتصال بالإنترنت حالياً. يمكنك متابعة البيع في السوبرماركت. تُحفظ المبيعات على هذا الجهاز وتُرسل عند عودة الاتصال.',
   },
+  internet_required: {
+    en: 'Connect to the internet to finish setup and sign in. The first use of a new install needs internet.',
+    ar: 'اتصل بالإنترنت لإكمال الإعداد وتسجيل الدخول. أول استخدام للتطبيق بعد التثبيت يحتاج إلى الإنترنت.',
+  },
   printer: {
     en: "We couldn't reach your receipt printer. Your sales are safe. Check that the printer is on and connected, then try again.",
     ar: 'تعذر الوصول إلى طابعة الإيصالات. مبيعاتك محفوظة. تأكد من تشغيل الطابعة واتصالها ثم حاول مرة أخرى.',
@@ -96,6 +100,7 @@ const RULES = [
 
 const CODE_TO_KEY = {
   offline: 'offline',
+  internet_required: 'internet_required',
   subscription_expired: 'subscription',
   store_inactive: 'subscription',
   not_found: 'notfound',

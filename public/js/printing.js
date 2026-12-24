@@ -194,7 +194,8 @@ export function initPrinting(ctx) {
       totals,
       payment: receipt.show_payment !== false ? `${payLabel(sale.payment)}${sale.payment === 'split' ? '' : ''}` : '',
       payment_method: sale.payment || '',
-      qr: receipt.show_barcode === false || sale.qr ? sale.qr || '' : sale.qr || '',
+      // The ZATCA QR is part of the tax invoice and is always printed, independent of the number barcode setting.
+      qr: sale.qr || '',
     };
   }
   function buildReportDoc(session, { type = 'register_report' } = {}) {
