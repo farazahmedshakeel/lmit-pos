@@ -512,10 +512,11 @@ test('fresh Windows install signs in with an existing online store account and n
   const fakeNet = async (url, init = {}) => {
     const target = String(url);
     if (target === onlineUrl) return new Response(null, { status: 204 });
+    const method = String(init.method || 'GET').toUpperCase();
     const body = typeof init.body === 'string' ? init.body : '';
     const data = JSON.parse(body || '{}');
     if (target.endsWith('/login')) {
-      cloudCalls.push({ url: target, data });
+      cloudCalls.push({ url: target, method, data });
       if (data.identifier === 'employee' && data.secret === '1234') {
         return new Response(JSON.stringify({ ok: true, csrf: 'cloud-csrf', employee: { id: 1, name: 'Cashier', role: 'cashier' } }), {
           status: 200, headers: { 'content-type': 'application/json', 'set-cookie': 'pos_sid=cloud-token; Path=/; HttpOnly' },
@@ -530,8 +531,25 @@ test('fresh Windows install signs in with an existing online store account and n
         status: 200, headers: { 'content-type': 'application/json', 'set-cookie': 'pos_sid=cloud-token; Path=/; HttpOnly' },
       });
     }
-    if (target.endsWith('/settings')) return new Response(JSON.stringify({ settings: {} }), { status: 200, headers: { 'content-type': 'application/json' } });
-    if (target.endsWith('/onboarding')) return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+    if (target.endsWith('/settings')) {
+      cloudCalls.push({ url: target, method, data });
+      if (method === 'GET') {
+        return new Response(JSON.stringify({
+          settings: {
+            seller: { name: 'First Store', vat: '300000000000003' },
+            store: { currency: 'SAR' },
+            receipt: { width: '80' },
+            prefix: 'FS',
+          },
+          branches: [{ id: 1, name: 'First Store', active: 1 }],
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({ settings: {} }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (target.endsWith('/onboarding')) {
+      cloudCalls.push({ url: target, method, data });
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
     if (target.endsWith('/sync/summary')) return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
     return new Response('{}', { status: 404, headers: { 'content-type': 'application/json' } });
   };
@@ -587,6 +605,14 @@ test('fresh Windows install signs in with an existing online store account and n
     assert.equal(r.data.connected, true);
     assert.match(r.cookie, /^pos_sid=/);
     assert.ok(cloudCalls.some((c) => c.url.endsWith('/api/s/first-store/login') && c.data.desktop === true), 'first sign-in uses the online owner login');
+    assert.ok(cloudCalls.some((c) => c.url.endsWith('/api/s/first-store/settings') && c.method === 'GET'), 'the fresh app reads the online store settings');
+    assert.equal(cloudCalls.some((c) => c.url.endsWith('/api/s/first-store/settings') && c.method === 'PUT'), false, 'the fresh app must not overwrite online store settings with local defaults');
+    assert.ok(cloudCalls.some((c) => c.url.endsWith('/api/s/first-store/onboarding') && c.method === 'POST'), 'the online dashboard is marked as set up');
+    const localSettingsRes = await fetch(base + '/api/settings', { headers: { cookie: r.cookie } });
+    const localSettings = await localSettingsRes.json();
+    assert.equal(localSettings.settings.seller.name, 'First Store', 'the signed-in computer gets the online store name');
+    assert.equal(localSettings.settings.prefix, 'FS');
+    assert.equal(localSettings.branches[0].name, 'First Store', 'the default branch uses the store name');
     res = await fetch(base + '/api/state', { headers: { cookie: r.cookie } });
     data = await res.json();
     assert.equal(data.authed, true, 'the first sign-in opens the app');
@@ -609,6 +635,92 @@ test('fresh Windows install signs in with an existing online store account and n
     assert.equal(offlineInfo.locked, false);
     r = await post(base, '/api/login', { identifier: 'first@store.local', secret: 'secret123' });
     assert.equal(r.status, 200, 'login works offline inside the 3-day window');
+  } finally {
+    if (previousUrl === undefined) delete process.env.SNS_ONLINE_CHECK_URL;
+    else process.env.SNS_ONLINE_CHECK_URL = previousUrl;
+    if (srv) await srv.close();
+    await new Promise((resolve) => netServer.close(resolve));
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('desktop accepts a password reset from the online store on login and on the 3-day lock', async () => {
+  const http = await import('node:http');
+  const netServer = http.createServer((req, res) => { res.writeHead(204); res.end(); });
+  await new Promise((resolve) => netServer.listen(0, '127.0.0.1', resolve));
+  const onlineUrl = `http://127.0.0.1:${netServer.address().port}/online`;
+  const offlineUrl = 'http://127.0.0.1:1/offline';
+  const previousUrl = process.env.SNS_ONLINE_CHECK_URL;
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-pos-password-reset-'));
+  const licenceFile = path.join(dataDir, 'licence', 'online.json');
+  let onlineSecret = 'newpass123';
+  const fakeNet = async (url, init = {}) => {
+    const target = String(url);
+    if (target === onlineUrl) return new Response(null, { status: 204 });
+    if (target.endsWith('/login')) {
+      const data = JSON.parse(init.body || '{}');
+      if (data.identifier === 'reset@store.local' && data.secret === onlineSecret) {
+        return new Response(JSON.stringify({ ok: true, csrf: 'reset-csrf' }), {
+          status: 200, headers: { 'content-type': 'application/json', 'set-cookie': 'pos_sid=cloud-reset; Path=/; HttpOnly' },
+        });
+      }
+      return new Response(JSON.stringify({ error: { code: 'bad_credentials', message: 'Email or password is not correct.' } }), {
+        status: 401, headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (target.endsWith('/settings')) return new Response(JSON.stringify({ settings: { seller: { name: 'Reset Store' } } }), { status: 200, headers: { 'content-type': 'application/json' } });
+    if (target.endsWith('/onboarding')) return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+    if (target.endsWith('/sync/summary')) return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+    return new Response('{}', { status: 404, headers: { 'content-type': 'application/json' } });
+  };
+  const offlineNet = async () => { throw new Error('offline'); };
+  const start = (netFetch = fakeNet) => startLocalServer({ dataDir, publicDir: path.join(root, 'public'), onlineLock: true, netFetch });
+  let srv;
+  try {
+    await seedLocalAccount(dataDir, { email: 'reset@store.local', password: 'oldpass123' });
+    process.env.SNS_ONLINE_CHECK_URL = onlineUrl;
+    srv = await start();
+    let base = `http://127.0.0.1:${srv.port}`;
+    const post = async (urlPath, body) => {
+      const res = await fetch(base + urlPath, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+      });
+      const set = res.headers.getSetCookie?.() || [];
+      return { status: res.status, data: await res.json().catch(() => ({})), cookie: set[0] ? set[0].split(';')[0] : '' };
+    };
+
+    // Link the online store while the platform admin holds a newer password.
+    let r = await post('/local-cloud/connect', { url: 'https://sns-pos.obiz.workers.dev/s/reset-store', email: 'reset@store.local', secret: 'newpass123' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+
+    // The sign-in screen accepts the new online password and updates this computer.
+    onlineSecret = 'loginpass1';
+    r = await post('/api/login', { identifier: 'reset@store.local', secret: 'loginpass1' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.cookie, /^pos_sid=/);
+    await srv.close();
+    srv = null;
+
+    // After the 3-day lock, the new online password unlocks the app too.
+    fs.mkdirSync(path.dirname(licenceFile), { recursive: true });
+    fs.writeFileSync(licenceFile, JSON.stringify({ lastOnlineAt: Date.now() - 4 * 86400_000 }));
+    onlineSecret = 'unlockpass1';
+    srv = await start();
+    base = `http://127.0.0.1:${srv.port}`;
+    r = await post('/local-licence/unlock', { identifier: 'reset@store.local', password: 'unlockpass1' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.cookie, /^pos_sid=/);
+    await srv.close();
+    srv = null;
+
+    // The new password was saved locally, so it works after the internet stops.
+    process.env.SNS_ONLINE_CHECK_URL = offlineUrl;
+    srv = await start(offlineNet);
+    base = `http://127.0.0.1:${srv.port}`;
+    r = await post('/api/login', { identifier: 'reset@store.local', secret: 'unlockpass1' });
+    assert.equal(r.status, 200, 'new online password works offline after update');
+    r = await post('/api/login', { identifier: 'reset@store.local', secret: 'oldpass123' });
+    assert.equal(r.status, 401, 'the old local password is no longer accepted');
   } finally {
     if (previousUrl === undefined) delete process.env.SNS_ONLINE_CHECK_URL;
     else process.env.SNS_ONLINE_CHECK_URL = previousUrl;

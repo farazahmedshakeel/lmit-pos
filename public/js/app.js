@@ -684,6 +684,7 @@ async function boot() {
     }
   }
   render();
+  if (window.snsDesktop) watchLicenceLock();
   if (window.snsDesktop) checkInternetStatus().then((online) => {
     if (online === state.internetOnline) return;
     state.internetOnline = online;
@@ -1556,14 +1557,35 @@ function renderView() {
   return viewSettings();
 }
 
-// 3-day online lock: shown when the desktop app stayed offline for 72 hours.
-function renderLicenceLock() {
+// Check while the app stays open so it shows the lock at 3 days without waiting
+// for the next click. The local server also blocks every API call after 3 days.
+function watchLicenceLock() {
+  if (!window.snsDesktop || window.__snsLicenceWatch) return;
+  window.__snsLicenceWatch = setInterval(async () => {
+    if (!state.authed || document.getElementById('ll-form')) return;
+    try {
+      const res = await fetch('/local-licence/status', { cache: 'no-store' });
+      if (!res.ok) return;
+      const info = await res.json();
+      if (info.locked) {
+        state.authed = false; state.dataReady = false;
+        try { closeModal(); } catch { /* ignore */ }
+        renderLicenceLock();
+      }
+    } catch { /* ignore */ }
+  }, 60_000);
+}
+// 3-day online sign-in lock: shown after 72 hours without an online owner sign-in.
+function renderLicenceLock(force = false) {
+  // Background API calls can hit the lock at the same time. Do not wipe a form
+  // that is already on screen unless the user asked to redraw it.
+  if (!force && document.getElementById('ll-form')) return;
   const ar = state.lang === 'ar';
   $app.innerHTML = `
     <div class="login-wrap"><div class="login-box">
       <img class="login-logo" src="/brand/social/sns-pos-primary-horizontal-trim.png" alt="SnS POS" width="938" height="585">
-      <h1>${ar ? 'الاتصال بالإنترنت مطلوب' : 'Internet connection needed'}</h1>
-      <p class="muted">${ar ? 'انقطع اتصال هذا الجهاز بالإنترنت أكثر من ثلاثة أيام. اتصل بالإنترنت ثم سجّل الدخول للمتابعة.' : 'This computer has been offline for more than three days. Connect to the internet, then sign in to continue.'}</p>
+      <h1>${ar ? 'تسجيل الدخول عبر الإنترنت مطلوب' : 'Online sign-in needed'}</h1>
+      <p class="muted">${ar ? 'مرّ أكثر من ثلاثة أيام منذ آخر تسجيل دخول عبر الإنترنت. اتصل بالإنترنت ثم سجّل الدخول للمتابعة.' : 'More than three days have passed since the last online sign-in. Connect to the internet, then sign in to continue.'}</p>
       <div class="err" id="ll-err" hidden></div>
       <form id="ll-form">
         <input type="email" id="ll-email" autocomplete="email" dir="ltr" placeholder="${ar ? 'البريد الإلكتروني' : 'Email'}" required>
@@ -1575,7 +1597,7 @@ function renderLicenceLock() {
   document.getElementById('ll-lang')?.addEventListener('click', () => {
     state.lang = state.lang === 'ar' ? 'en' : 'ar';
     localStorage.setItem('pos_lang', state.lang);
-    renderLicenceLock();
+    renderLicenceLock(true);
   });
   document.getElementById('ll-form').addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -1595,7 +1617,9 @@ function renderLicenceLock() {
           ? (ar ? 'لا يوجد اتصال بالإنترنت. اتصل بالإنترنت ثم حاول مرة أخرى.' : 'No internet connection. Connect to the internet and try again.')
           : code === 'bad_credentials'
             ? (ar ? 'البريد الإلكتروني أو كلمة المرور غير صحيحة.' : 'Email or password is not correct.')
-            : (ar ? 'تعذر التحقق الآن. حاول مرة أخرى بعد قليل.' : 'Could not check now. Try again in a moment.');
+            : code === 'slow_down'
+              ? (ar ? 'محاولات كثيرة. انتظر بضع دقائق وحاول مرة أخرى.' : 'Too many tries. Wait a few minutes and try again.')
+              : (ar ? 'تعذر التحقق الآن. حاول مرة أخرى بعد قليل.' : 'Could not check now. Try again in a moment.');
         err.hidden = false;
         button.disabled = false;
         return;
@@ -1634,6 +1658,8 @@ function renderAuth() {
     const err = document.getElementById('auth-err');
     if (enrol) {
       const url = document.getElementById('enrol-url').value.trim();
+      const button = event.target.querySelector('button');
+      button.disabled = true;
       try {
         const res = await fetch('/local-cloud/enrol', {
           method: 'POST', headers: { 'content-type': 'application/json' },
@@ -1642,7 +1668,7 @@ function renderAuth() {
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(friendlyMessage({ code: data.error?.code, message: data.error?.message, status: res.status }, state.lang));
         location.reload();
-      } catch (e) { err.textContent = e.message; err.hidden = false; }
+      } catch (e) { err.textContent = e.message; err.hidden = false; button.disabled = false; }
       return;
     }
     try {

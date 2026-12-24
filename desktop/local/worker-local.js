@@ -636,7 +636,11 @@ export class Pos extends DurableObject {
     this.sql.exec('DELETE FROM settings WHERE key=?', 'invited_email');
     if (name) {
       const seller = { ...DEFAULT_SETTINGS.seller, ...this.getSetting('seller') };
-      this.setSetting('seller', { ...seller, name: String(name).slice(0, 120) });
+      const storeName = String(name).slice(0, 120);
+      this.setSetting('seller', { ...seller, name: storeName });
+      const only = this.all('SELECT id,name FROM branches');
+      if (only.length === 1 && ['SnS POS', 'Main branch'].includes(only[0].name))
+        this.sql.exec('UPDATE branches SET name=? WHERE id=?', storeName, only[0].id);
     }
     if (category !== undefined) {
       const meta = this.getSetting('tenant_meta') || {};

@@ -113,6 +113,8 @@ test('platform admin creates a store account and the owner can sign in', async (
       body: JSON.stringify({ identifier: 'owner@store.local', secret: 'secret123' }),
     }));
     assert.equal(login.status, 200, await login.text());
+    const branch = store.sqlite.exec('SELECT name FROM branches ORDER BY id LIMIT 1').toArray()[0];
+    assert.equal(branch.name, 'Test Store', 'the default branch uses the store name');
 
     // A blank password is generated and returned, so every store account is
     // created by the platform admin and nobody has to sign up on the store page.
