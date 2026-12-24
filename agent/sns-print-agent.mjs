@@ -31,7 +31,8 @@ function loadConfig() {
     host: '127.0.0.1',
     port: 17890,
     token: '',
-    allowedOrigins: ['https://sns-pos.obiz.workers.dev', 'http://localhost:3000', 'http://127.0.0.1:3000'],
+    allowedOrigins: ['https://sns-pos.obiz.workers.dev', 'http://localhost:3000', 'http://127.0.0.1:3000',
+      'http://127.0.0.1:47821', 'http://localhost:47821', 'http://127.0.0.1:47823', 'http://localhost:47823'],
     stateFile: path.join(HERE, 'printed-jobs.json'),
     printerTimeoutMs: 8000,
   };

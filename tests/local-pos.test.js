@@ -496,6 +496,97 @@ test('offline 3-day lock needs an online owner sign-in and never clears by inter
   }
 });
 
+test('first-run setup needs internet, then owner login works online and the app keeps working offline', async () => {
+  const http = await import('node:http');
+  const netServer = http.createServer((req, res) => { res.writeHead(204); res.end(); });
+  await new Promise((resolve) => netServer.listen(0, '127.0.0.1', resolve));
+  const onlineUrl = `http://127.0.0.1:${netServer.address().port}/online`;
+  const offlineUrl = 'http://127.0.0.1:1/offline';
+  const previousUrl = process.env.SNS_ONLINE_CHECK_URL;
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-pos-first-run-'));
+  const licenceFile = path.join(dataDir, 'licence', 'online.json');
+  const start = () => startLocalServer({ dataDir, publicDir: path.join(root, 'public'), onlineLock: true });
+  let srv;
+  try {
+    const post = async (base, urlPath, body, cookie = '') => {
+      const res = await fetch(base + urlPath, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...(cookie ? { cookie } : {}) },
+        body: JSON.stringify(body),
+      });
+      const set = res.headers.getSetCookie?.() || [];
+      return { status: res.status, data: await res.json().catch(() => ({})), cookie: set[0] ? set[0].split(';')[0] : '' };
+    };
+
+    // Fresh install with no account and no internet: the setup screen is shown,
+    // and the first setup is refused until the internet is reachable.
+    fs.mkdirSync(path.dirname(licenceFile), { recursive: true });
+    fs.writeFileSync(licenceFile, JSON.stringify({ lastOnlineAt: Date.now() - 4 * 86400_000 }));
+    process.env.SNS_ONLINE_CHECK_URL = offlineUrl;
+    srv = await start();
+    let base = `http://127.0.0.1:${srv.port}`;
+    let res = await fetch(base + '/api/state');
+    assert.equal(res.status, 200, 'a fresh install shows setup, not the lock screen');
+    let data = await res.json();
+    assert.equal(data.needsSetup, true);
+    assert.equal(data.authed, false);
+    let r = await post(base, '/api/setup', { email: 'first@store.local', password: 'secret123' });
+    assert.equal(r.status, 503, 'setup is refused while offline');
+    assert.equal(r.data.error.code, 'internet_required');
+    r = await post(base, '/api/login', { identifier: 'first@store.local', secret: 'secret123' });
+    assert.equal(r.status, 401, 'no account exists after an offline setup attempt');
+
+    // Online setup creates the account and starts the 3-day clock, but the owner
+    // still has to sign in before the app opens.
+    process.env.SNS_ONLINE_CHECK_URL = onlineUrl;
+    r = await post(base, '/api/setup', { email: 'first@store.local', password: 'secret123' });
+    assert.equal(r.status, 200);
+    res = await fetch(base + '/api/state');
+    data = await res.json();
+    assert.equal(data.needsSetup, false);
+    assert.equal(data.authed, false, 'setup does not sign the owner in');
+    const info = await (await fetch(base + '/local-licence/status')).json();
+    assert.equal(info.online, true);
+    assert.equal(info.locked, false, 'first setup starts a new online window');
+
+    // A wrong password is refused, then the correct password signs the owner in.
+    r = await post(base, '/api/login', { identifier: 'first@store.local', secret: 'wrong-password' });
+    assert.equal(r.status, 401);
+    r = await post(base, '/api/login', { identifier: 'first@store.local', secret: 'secret123' });
+    assert.equal(r.status, 200);
+    assert.ok(r.data.csrf);
+    const cookie = r.cookie;
+    assert.match(cookie, /^pos_sid=/);
+    res = await fetch(base + '/api/state', { headers: { cookie } });
+    data = await res.json();
+    assert.equal(data.authed, true);
+    assert.equal(data.needsSetup, false);
+    await srv.close();
+    srv = null;
+
+    // Without internet, the owner session still works inside the 3-day window
+    // and a fresh login on the same computer is still accepted.
+    process.env.SNS_ONLINE_CHECK_URL = offlineUrl;
+    srv = await start();
+    base = `http://127.0.0.1:${srv.port}`;
+    const offlineInfo = await (await fetch(base + '/local-licence/status')).json();
+    assert.equal(offlineInfo.online, false);
+    assert.equal(offlineInfo.locked, false);
+    res = await fetch(base + '/api/state', { headers: { cookie } });
+    assert.equal(res.status, 200);
+    data = await res.json();
+    assert.equal(data.authed, true);
+    r = await post(base, '/api/login', { identifier: 'first@store.local', secret: 'secret123' });
+    assert.equal(r.status, 200, 'login works offline inside the 3-day window');
+  } finally {
+    if (previousUrl === undefined) delete process.env.SNS_ONLINE_CHECK_URL;
+    else process.env.SNS_ONLINE_CHECK_URL = previousUrl;
+    if (srv) await srv.close();
+    await new Promise((resolve) => netServer.close(resolve));
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
 test('checkout counts repeated lines, keeps only the paid amount, and the register counts cash change and refunds once', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-pos-cash-'));
   let srv;
@@ -634,8 +725,13 @@ test('void, credit returns and restore keep stock, cash, debt and old payments c
     // A stock purchase paid in cash takes its money out of the open drawer.
     r = await call('POST', '/api/purchases', { items: [{ product_id: productId, qty: 1, cost: 100 }], payment: 'cash', paid: 115 });
     assert.equal(r.status, 201, JSON.stringify(r.data));
+    const purchaseId = r.data.purchase.id;
     const cashAfterPurchase = await call('GET', '/api/cash');
     assert.equal(cashAfterPurchase.data.session.expectedCash, 885, 'a cash purchase lowers expected cash');
+    // A purchase already paid in full cannot be paid again.
+    r = await call('POST', `/api/purchases/${purchaseId}/payments`, { amount: 1 });
+    assert.equal(r.status, 400);
+    assert.equal(r.data.error.code, 'overpaid');
 
     // Restoring a backup that has a credit sale but no payments clears old payment rows.
     const backup = {
