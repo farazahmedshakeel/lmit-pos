@@ -3854,7 +3854,16 @@ function productForm(product) {
     if (!empty) { document.getElementById('pf-save').click(); return; }
     if (empty !== e.target) empty.focus();
   });
-  setTimeout(() => { pfBarcode.focus(); if (product) pfBarcode.select(); }, 30);
+  // Focus the barcode box on open, but never steal focus from a field the user
+  // already clicked or tapped.
+  setTimeout(() => {
+    const id = document.getElementById('pf-barcode');
+    if (!id) return;
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== id && active.closest?.('.modal')) return;
+    id.focus();
+    if (product) id.select();
+  }, 30);
   document.getElementById('pf-cancel').addEventListener('click', () => { $modal.innerHTML = ''; });
   document.getElementById('pf-save').addEventListener('click', async () => {
     const barcodeBox = document.getElementById('pf-barcode');
@@ -6217,6 +6226,13 @@ wireSettings = function () {
 
 // ---------- router wiring ----------
 document.addEventListener('keydown', (event) => {
+  const orig = event.target;
+  const inField = orig instanceof HTMLElement && (orig.matches('input,textarea,select') || orig.isContentEditable);
+  if (inField && $modal.innerHTML) {
+    // Let every key reach the open form. Only Escape closes it.
+    if (event.key === 'Escape') { $modal.innerHTML = ''; event.preventDefault(); }
+    return;
+  }
   if (event.key === 'Escape') {
     if ($modal.innerHTML) { $modal.innerHTML = ''; return; }
     if (state.view === 'pos' && state.authed) {
