@@ -3382,7 +3382,10 @@ async function standaloneReceiptHtml(settings, root) {
   const width = raw === 'a4' ? 210 : raw === '58' ? 58 : 80;
   const pageCss = width === 210 ? '@page{size:A4;margin:10mm}' : `@page{size:${width}mm auto;margin:0}`;
   const bodyCss = width === 210 ? 'html,body{margin:0;padding:0;background:#fff}' : `html,body{width:${width}mm;margin:0;padding:0;background:#fff} .receipt{margin:0;border:0!important;box-shadow:none!important}`;
-  return `<!doctype html><html><head><meta charset="utf-8"><style>${receiptCssCache}\n${pageCss}\n${bodyCss}</style></head><body>${root.outerHTML}</body></html>`;
+  // The app print CSS hides every body child except #modal-root, so keep the
+  // standalone receipt inside that wrapper and force it visible for printing.
+  const fixCss = `@media print{body>*{display:block!important}.receipt{width:${width}mm!important;max-width:none!important;margin:0!important;border:0!important;box-shadow:none!important}}`;
+  return `<!doctype html><html><head><meta charset="utf-8"><style>${receiptCssCache}\n${pageCss}\n${bodyCss}\n${fixCss}</style></head><body><div id="modal-root">${root.outerHTML}</div></body></html>`;
 }
 
 function showReceipt(sale, items, autoPrint = false, settings = state.settings) {
@@ -3714,18 +3717,16 @@ function showPrintTable(title, headers, rows) {
       <div style="overflow:auto"><table class="list"><thead><tr>${head}</tr></thead><tbody>${body || `<tr><td colspan="${headers.length}" class="muted">-</td></tr>`}</tbody></table></div>
     </div>
   </div></div>`;
-  applyPrintPage('a4');
   document.getElementById('pt-close').addEventListener('click', () => { $modal.innerHTML = ''; });
-  document.getElementById('pt-print').addEventListener('click', async () => {
-    const paper = await pickPaper(state.lang);
-    if (!paper) return;
-    const css = paper === 'a4' ? '' : thermalCss(paper, true, '#modal-root');
-    const st = document.createElement('style');
-    st.textContent = paper === 'a4' ? '' : `@media print{@page{size:${paper}mm auto;margin:0}#modal-root .card{padding:3mm!important;border:0!important;box-shadow:none!important}${css}}`;
-    document.head.appendChild(st);
-    const cleanup = () => { st.remove(); window.removeEventListener('afterprint', cleanup); };
-    window.addEventListener('afterprint', cleanup);
-    window.print();
+  document.getElementById('pt-print').addEventListener('click', () => {
+    const html = `<!doctype html><html dir="${state.lang === 'ar' ? 'rtl' : 'ltr'}"><head><meta charset="utf-8"><title>${esc(title)}</title>
+      <style>@page{size:A4;margin:12mm}body{font-family:'IBM Plex Sans Arabic',system-ui,sans-serif;color:#111;font-size:12px}
+      h1{font-size:17px;margin:0 0 8px}table{width:100%;border-collapse:collapse;margin-top:8px}
+      th,td{border-bottom:1px solid #ccc;padding:5px 6px;text-align:start}th{background:#f4f1ea}</style></head><body>
+      <h1>${esc(title)}</h1>
+      <table><thead><tr>${head}</tr></thead><tbody>${body || `<tr><td colspan="${headers.length}">-</td></tr>`}</tbody></table>
+      </body></html>`;
+    openPaperPrint(html, true);
   });
 }
 
@@ -5536,13 +5537,6 @@ function printClosing(session) {
     </table>
     <div class="sns-doc-foot">SnS POS · Every sale, clearly managed.</div>
     <script>window.onload=()=>window.print();</script></body></html>`;
-  if (window.snsDesktop?.printHtml && printing && printing.isDesktop && printing.isDesktop()) {
-    const clean = withPaper(html.replace(/<script>[\s\S]*?<\/script>/gi, ''), '80', true);
-    printing.printWithWindowsPrinter(clean, { deviceName: printing.getWindowsPrinter(), widthMm: 80 }).then((res) => {
-      toast(res.ok ? (state.lang === 'ar' ? 'تم إرسال تقرير الصندوق للطباعة' : 'Closing report sent to the printer') : (res.error || (state.lang === 'ar' ? 'تعذرت الطباعة' : 'The print did not start')), !res.ok);
-    });
-    return;
-  }
   openPaperPrint(html, false);
 }
 
@@ -5875,8 +5869,21 @@ function printReport() {
 async function openPaperPrint(html, stack) {
   const paper = await pickPaper(state.lang);
   if (!paper) return;
+  const styled = withPaper(html, paper, stack);
+  // Windows app: print straight to the chosen printer, without a pop-up window.
+  if (window.snsDesktop?.printHtml && printing && printing.isDesktop && printing.isDesktop()) {
+    const widthMm = paper === 'a4' ? 210 : paper === '58' ? 58 : 80;
+    const clean = styled.replace(/<script>[\s\S]*?<\/script>/gi, '');
+    const res = await printing.printWithWindowsPrinter(clean, {
+      deviceName: printing.getWindowsPrinter(), widthMm, pageSize: paper === 'a4' ? 'A4' : null,
+    });
+    toast(res?.ok ? (state.lang === 'ar' ? 'تم إرسال المستند للطباعة' : 'Document sent to the printer') : (res?.error || (state.lang === 'ar' ? 'تعذرت الطباعة' : 'The print did not start')), !res?.ok);
+    return;
+  }
   const w = window.open('', '_blank');
-  if (w) { w.document.write(withPaper(html, paper, stack)); w.document.close(); }
+  if (!w) { toast(state.lang === 'ar' ? 'اسمح بالنوافذ المنبثقة للطباعة' : 'Allow pop-ups to print', true); return; }
+  w.document.write(styled);
+  w.document.close();
 }
 
 // ---------- receipt designer ----------

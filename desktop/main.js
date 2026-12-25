@@ -148,17 +148,26 @@ function registerDesktopIpc() {
   ipcMain.handle('sns:print-html', async (_event, payload = {}) => {
     const html = String(payload.html || '');
     if (!html) return { ok: false, error: 'Nothing to print.' };
-    const deviceName = String(payload.deviceName || '');
     const widthMm = Number(payload.widthMm) || 80;
     const heightMm = Number(payload.heightMm) || 0;
-    let pageSize = payload.pageSize || null;
-    if (!pageSize) {
-      if (widthMm === 210) pageSize = 'A4';
-      else if (heightMm > 0) pageSize = { width: Math.round(widthMm * 1000), height: Math.round(heightMm * 1000) };
+    const requestedPageSize = payload.pageSize || null;
+    const contentPx = Math.max(120, Math.round((widthMm * 96) / 25.4));
+    // Pick a printer when the app has none saved: use the receipt printer, not a
+    // random Windows default (which may be a label printer or a PDF printer).
+    let deviceName = String(payload.deviceName || '');
+    if (!deviceName && mainWindow && !mainWindow.isDestroyed()) {
+      try {
+        const raw = await mainWindow.webContents.getPrintersAsync();
+        const ranked = raw.map(rankPrinter).sort((a, b) => b.score - a.score);
+        const best = ranked.find((p) => p.active && (p.kind === '80' || p.kind === '58'));
+        if (best) deviceName = best.name;
+      } catch { /* use the Windows default printer */ }
     }
     const win = new BrowserWindow({
-      width: Math.max(360, Math.round((widthMm * 96) / 25.4) + 60),
-      height: 900,
+      width: contentPx,
+      height: 1200,
+      useContentSize: true,
+      frame: false,
       show: false,
       title: 'SnS PoS print',
       webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: false },
@@ -174,14 +183,30 @@ function registerDesktopIpc() {
         new Promise((resolve) => setTimeout(resolve, 3000)),
       ]);
       await new Promise((resolve) => setTimeout(resolve, 150));
+      // Measure the page at the real paper width. A receipt must use its full
+      // height, otherwise the printer shrinks or clips it into a small slip.
+      const measuredMm = await win.webContents.executeJavaScript(
+        "Math.ceil(Math.max(document.body ? document.body.scrollHeight : 0, document.documentElement.scrollHeight) * 25.4 / 96)",
+      ).catch(() => 0);
+      let pageSize = requestedPageSize;
+      if (!pageSize) {
+        if (widthMm === 210) pageSize = 'A4';
+        else {
+          const need = Math.max(heightMm, Number(measuredMm) || 0) + 2;
+          if (need > 0) pageSize = { width: Math.round(widthMm * 1000), height: Math.round(Math.min(3000, need) * 1000) };
+        }
+      } else if (typeof pageSize === 'object') {
+        pageSize = { width: Math.round(Number(pageSize.width)), height: Math.round(Number(pageSize.height)) };
+      }
       const options = {
         silent: true,
         printBackground: true,
         margins: { marginType: 'none' },
+        scaleFactor: 100,
         ...(deviceName ? { deviceName } : {}),
       };
       if (pageSize && typeof pageSize === 'object') {
-        options.pageSize = { width: Math.round(Number(pageSize.width)), height: Math.round(Number(pageSize.height)) };
+        options.pageSize = pageSize;
       } else if (typeof pageSize === 'string' && pageSize) {
         options.pageSize = pageSize;
       } else {
