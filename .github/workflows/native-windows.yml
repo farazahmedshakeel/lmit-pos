@@ -60,9 +60,16 @@ jobs:
           $env:SNS_SELFTEST_OUT = $out
           $p = Start-Process -FilePath $exe -ArgumentList '--test','--selftest' -PassThru -Wait
           if (Test-Path $out) { Get-Content $out -Raw | Write-Host } else { Write-Host 'No selftest output file was written.' }
-          if ($p.ExitCode -ne 0) { Write-Error "Published app selftest failed with exit code $($p.ExitCode)"; exit 1 }
+          if ($p.ExitCode -ne 0) {
+            $raw = if (Test-Path $out) { (Get-Content $out -Raw) -replace "`r?`n", ' ' } else { 'no output file' }
+            Write-Host "::error title=Published app selftest failed::Exit code $($p.ExitCode). $raw"
+            Write-Error "Published app selftest failed with exit code $($p.ExitCode)"; exit 1
+          }
           $result = Get-Content $out -Raw | ConvertFrom-Json
-          if (-not $result.ok) { Write-Error "Published app selftest reported failure: $($result.error)"; exit 1 }
+          if (-not $result.ok) {
+            Write-Host "::error title=Published app selftest failure::$($result.error)"
+            Write-Error "Published app selftest reported failure: $($result.error)"; exit 1
+          }
 
       - name: Build native installer
         shell: pwsh
@@ -95,9 +102,16 @@ jobs:
           $env:SNS_SELFTEST_OUT = $out
           $app = Start-Process -FilePath (Join-Path $installDir 'SnSPos.Native.exe') -ArgumentList '--test','--selftest' -PassThru -Wait
           if (Test-Path $out) { Get-Content $out -Raw | Write-Host } else { Write-Host 'No selftest output file was written.' }
-          if ($app.ExitCode -ne 0) { throw "Installed app selftest failed with exit code $($app.ExitCode)" }
+          if ($app.ExitCode -ne 0) {
+            $raw = if (Test-Path $out) { (Get-Content $out -Raw) -replace "`r?`n", ' ' } else { 'no output file' }
+            Write-Host "::error title=Installed app selftest failed::Exit code $($app.ExitCode). $raw"
+            throw "Installed app selftest failed with exit code $($app.ExitCode)"
+          }
           $result = Get-Content $out -Raw | ConvertFrom-Json
-          if (-not $result.ok) { throw "Installed app selftest reported failure: $($result.error)" }
+          if (-not $result.ok) {
+            Write-Host "::error title=Installed app selftest failure::$($result.error)"
+            throw "Installed app selftest reported failure: $($result.error)"
+          }
 
           # Upgrade over the installed app: files are replaced, store data stays.
           Write-Host 'Testing upgrade install over the existing app...'

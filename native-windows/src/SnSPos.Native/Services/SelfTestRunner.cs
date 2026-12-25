@@ -244,8 +244,19 @@ public static class SelfTestRunner
     private static SettingsData CloneSettings(SettingsData source)
         => JsonSerializer.Deserialize<SettingsData>(JsonSerializer.Serialize(source)) ?? new SettingsData();
 
-    private static bool HasQrImage(FlowDocument doc)
-        => doc.Blocks.OfType<BlockUIContainer>().Any((b) => b.Child is Image img && AutomationProperties.GetName(img) == "receipt-qr");
+    private static bool HasQrImage(FlowDocument doc) => HasQrBlocks(doc.Blocks);
+
+    private static bool HasQrBlocks(BlockCollection blocks)
+    {
+        foreach (var block in blocks)
+        {
+            if (block is BlockUIContainer { Child: Image img } && AutomationProperties.GetName(img) == "receipt-qr") return true;
+            if (block is Table table && table.RowGroups.Any((g) => g.Rows.Any((r) => r.Cells.Any((c) => HasQrBlocks(c.Blocks))))) return true;
+            if (block is Section section && HasQrBlocks(section.Blocks)) return true;
+            if (block is List list && list.ListItems.Any((li) => HasQrBlocks(li.Blocks))) return true;
+        }
+        return false;
+    }
 
     private static string DocumentText(FlowDocument doc) => new TextRange(doc.ContentStart, doc.ContentEnd).Text;
 
