@@ -1,6 +1,7 @@
 <UserControl x:Class="SnSPos.Native.Views.PosView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             PreviewKeyDown="Pos_KeyDown">
   <Grid>
     <Grid.ColumnDefinitions>
       <ColumnDefinition Width="1.25*" />
@@ -38,9 +39,14 @@
             <ComboBox x:Name="CustomerBox" Margin="8,0,0,0" DisplayMemberPath="Display" MinWidth="180" />
             <Button x:Name="NewCustomerButton" Style="{StaticResource LineButton}" Click="NewCustomer_Click" Margin="8,0,0,0" Padding="10,6" />
           </DockPanel>
+          <DockPanel Margin="0,0,0,10">
+            <TextBlock x:Name="NoteLabel" VerticalAlignment="Center" Foreground="{StaticResource Muted}" />
+            <TextBox x:Name="InvoiceNoteBox" Margin="8,0,0,0" MaxLength="300" />
+          </DockPanel>
         </StackPanel>
         <StackPanel DockPanel.Dock="Bottom">
-          <UniformGrid Columns="4" Margin="0,8,0,8">
+          <UniformGrid Columns="5" Margin="0,8,0,8">
+            <Button x:Name="LineEditButton" Style="{StaticResource LineButton}" Click="LineEdit_Click" Margin="0,0,4,0" />
             <Button x:Name="PlusButton" Style="{StaticResource LineButton}" Click="Plus_Click" Margin="0,0,4,0" />
             <Button x:Name="MinusButton" Style="{StaticResource LineButton}" Click="Minus_Click" Margin="2,0,2,0" />
             <Button x:Name="RemoveButton" Style="{StaticResource LineButton}" Click="Remove_Click" Margin="2,0,2,0" />
@@ -98,11 +104,12 @@
             </StackPanel>
           </Border>
         </StackPanel>
-        <DataGrid x:Name="CartGrid" SelectionMode="Single" MinHeight="140">
+        <DataGrid x:Name="CartGrid" SelectionMode="Single" MinHeight="140" MouseDoubleClick="CartGrid_DoubleClick">
           <DataGrid.Columns>
             <DataGridTextColumn Header="Product" Binding="{Binding Name}" Width="*" />
             <DataGridTextColumn Header="Qty" Binding="{Binding QtyText}" Width="60" />
-            <DataGridTextColumn Header="Price" Binding="{Binding PriceText}" Width="78" />
+            <DataGridTextColumn Header="Price" Binding="{Binding PriceText}" Width="84" />
+            <DataGridTextColumn Header="Note" Binding="{Binding NoteText}" Width="90" />
             <DataGridTextColumn Header="Total" Binding="{Binding TotalText}" Width="88" />
           </DataGrid.Columns>
         </DataGrid>

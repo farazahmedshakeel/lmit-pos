@@ -46,6 +46,8 @@ public partial class PosView : UserControl
         CheckoutButton.Content = Loc.T("إتمام البيع", "Complete sale");
         PrintLastButton.Content = Loc.T("طباعة آخر إيصال", "Print last receipt");
         NewCustomerButton.Content = Loc.T("عميل جديد", "New customer");
+        NoteLabel.Text = Loc.T("ملاحظة الفاتورة", "Invoice note");
+        LineEditButton.Content = Loc.T("تعديل", "Edit");
         HoldButton.Content = Loc.T("تعليق الفاتورة", "Hold invoice");
         HeldButton.Content = Loc.T("الفواتير المعلقة", "Held invoices");
         SplitRestLabel.Text = "";
@@ -258,6 +260,7 @@ public partial class PosView : UserControl
         _cart.Clear();
         DiscountBox.Text = "";
         PaidBox.Text = "";
+        InvoiceNoteBox.Text = "";
         ClearSplit();
         SuccessText.Text = "";
         ShowErr("");
@@ -342,7 +345,7 @@ public partial class PosView : UserControl
         CheckoutButton.Content = Loc.T("جارٍ الحفظ...", "Saving...");
         try
         {
-            var items = _cart.Select((l) => new { id = l.Product.Id, qty = l.Qty, discount = l.Discount }).ToList();
+            var items = _cart.Select((l) => new { id = l.Product.Id, qty = l.Qty, discount = l.Discount, note = l.Note, price = l.PriceOverride }).ToList();
             var body = new Dictionary<string, object?>
             {
                 ["items"] = items,
@@ -353,6 +356,7 @@ public partial class PosView : UserControl
                 ["client_ref"] = Guid.NewGuid().ToString(),
             };
             if (customer?.Id is int cid) body["customer_id"] = cid;
+            body["note"] = InvoiceNoteBox.Text.Trim();
             if (payment == "cash" && paid > 0) body["paid"] = paid;
             if (payment == "split")
                 body["payments"] = SplitPayments(totals.Total).Select((p) => new { method = p.Method, amount = p.Amount }).ToList();
@@ -361,6 +365,7 @@ public partial class PosView : UserControl
             _cart.Clear();
             DiscountBox.Text = "";
             PaidBox.Text = "";
+            InvoiceNoteBox.Text = "";
             ClearSplit();
             CustomerBox.SelectedIndex = 0;
             CartGrid.Items.Refresh();
@@ -409,19 +414,20 @@ public partial class PosView : UserControl
             var customer = CustomerBox.SelectedItem as CustomerOption;
             var cart = _cart.Select((l) => new
             {
-                product_id = l.Product.Id, qty = l.Qty, discount = l.Discount,
+                product_id = l.Product.Id, qty = l.Qty, discount = l.Discount, note = l.Note, custom_price = l.PriceOverride,
                 name_ar = l.Product.NameAr, name_en = l.Product.NameEn, price = l.Product.Price, tax = l.Product.Tax,
             }).ToList();
             var label = $"{_cart.Sum((l) => l.Qty):0.##} {Loc.T("أصناف", "items")} · {_session.FormatMoney(totals.Total)}";
             await _session.Api.PostAsync<JsonElement>("/api/held", new
             {
                 label,
-                payload = new { cart, discount = totals.Discount, customer_id = customer?.Id, payment = SelectedPayment(), note = "", cashier = _session.State.User?.Name ?? "", split = _splitBoxes.ToDictionary((k) => k.Key, (k) => k.Value.Text.Trim()) },
+                payload = new { cart, discount = totals.Discount, customer_id = customer?.Id, payment = SelectedPayment(), note = InvoiceNoteBox.Text.Trim(), cashier = _session.State.User?.Name ?? "", split = _splitBoxes.ToDictionary((k) => k.Key, (k) => k.Value.Text.Trim()) },
                 branch_id = _session.BranchId,
             });
             _cart.Clear();
             DiscountBox.Text = "";
             PaidBox.Text = "";
+            InvoiceNoteBox.Text = "";
             ClearSplit();
             CustomerBox.SelectedIndex = 0;
             UpdateTotals();
@@ -472,6 +478,7 @@ public partial class PosView : UserControl
             int? customerId = null;
             long discount = 0;
             var payment = "cash";
+            var invoiceNote = "";
             try
             {
                 using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(h.Payload) ? "{}" : h.Payload);
@@ -483,12 +490,16 @@ public partial class PosView : UserControl
                         var pid = line.TryGetProperty("product_id", out var pv) && pv.ValueKind == JsonValueKind.Number ? pv.GetInt32() : 0;
                         if (!byId.TryGetValue(pid, out var prod)) continue;
                         var q = line.TryGetProperty("qty", out var qv) && qv.ValueKind == JsonValueKind.Number ? qv.GetDouble() : 1;
-                        restored.Add(new CartLine { Product = prod, Qty = Math.Max(1, Math.Round(q * 1000) / 1000) });
+                        var ln = new CartLine { Product = prod, Qty = Math.Max(1, Math.Round(q * 1000) / 1000) };
+                        if (line.TryGetProperty("note", out var lnote) && lnote.ValueKind == JsonValueKind.String) ln.Note = lnote.GetString() ?? "";
+                        if (line.TryGetProperty("custom_price", out var lcp) && lcp.ValueKind == JsonValueKind.Number) ln.PriceOverride = lcp.GetInt64();
+                        restored.Add(ln);
                     }
                 }
                 if (root.TryGetProperty("discount", out var dv) && dv.ValueKind == JsonValueKind.Number) discount = dv.GetInt64();
                 if (root.TryGetProperty("payment", out var payEl) && payEl.ValueKind == JsonValueKind.String) payment = payEl.GetString() ?? "cash";
                 if (root.TryGetProperty("customer_id", out var cv) && cv.ValueKind == JsonValueKind.Number) customerId = cv.GetInt32();
+                if (root.TryGetProperty("note", out var nv) && nv.ValueKind == JsonValueKind.String) invoiceNote = nv.GetString() ?? "";
                 if (root.TryGetProperty("split", out var sp) && sp.ValueKind == JsonValueKind.Object)
                     foreach (var prop in sp.EnumerateObject())
                         if (_splitBoxes.TryGetValue(prop.Name, out var sbox) && prop.Value.ValueKind == JsonValueKind.String)
@@ -500,6 +511,7 @@ public partial class PosView : UserControl
             foreach (var line in restored) _cart.Add(line);
             DiscountBox.Text = discount > 0 ? Loc.Money(discount) : "";
             PaidBox.Text = "";
+            InvoiceNoteBox.Text = invoiceNote;
             foreach (ComboBoxItem item in PaymentBox.Items)
                 if ((item.Tag as string) == payment) { PaymentBox.SelectedItem = item; break; }
             PopulateCustomers(customerId);
@@ -527,5 +539,80 @@ public partial class PosView : UserControl
         buttons.Children.Add(close);
         form.Add(buttons);
         form.ShowDialog();
+    }
+
+    private void CartGrid_DoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (CartGrid.SelectedItem is CartLine line) EditLine(line);
+    }
+
+    private void LineEdit_Click(object sender, RoutedEventArgs e)
+    {
+        if (CartGrid.SelectedItem is not CartLine line) { ShowErr(Loc.T("اختر منتجاً من الطلب أولاً.", "Select an item from the order first.")); return; }
+        EditLine(line);
+    }
+
+    private bool CanChangePrice => string.Equals(_session.State.User?.Role, "owner", StringComparison.OrdinalIgnoreCase)
+        || (_session.State.User?.Permissions.Contains("sales.discount") ?? false);
+
+    private void EditLine(CartLine line)
+    {
+        ShowErr("");
+        var owner = Window.GetWindow(this);
+        var form = new FormWindow(owner, Loc.T("تعديل الصنف", "Edit item") + " — " + line.Name, 460) { Owner = owner };
+        var qty = form.AddText(Loc.T("الكمية", "Quantity"), line.Qty.ToString("0.###", CultureInfo.InvariantCulture), true);
+        var price = form.AddText(Loc.T("سعر الوحدة", "Unit price"), (line.Price / 100m).ToString("0.00", CultureInfo.InvariantCulture), true);
+        price.IsEnabled = CanChangePrice;
+        if (!CanChangePrice) form.AddHint(Loc.T("لا تملك صلاحية تغيير السعر.", "You cannot change prices."));
+        var note = form.AddText(Loc.T("ملاحظة السطر", "Line note"), line.Note);
+        form.AddOkCancel(Loc.T("حفظ", "Save"), () =>
+        {
+            if (!double.TryParse(qty.Text.Trim().Replace(',', '.'), NumberStyles.Number, CultureInfo.InvariantCulture, out var q) || q <= 0 || q > 999)
+            {
+                form.ShowError(Loc.T("اكتب كمية صحيحة.", "Enter a valid quantity."));
+                return Task.CompletedTask;
+            }
+            long? newPrice = null;
+            if (CanChangePrice && !string.IsNullOrWhiteSpace(price.Text))
+            {
+                if (!decimal.TryParse(price.Text.Trim().Replace(',', '.'), NumberStyles.Number, CultureInfo.InvariantCulture, out var pv) || pv < 0 || pv > 1_000_000)
+                {
+                    form.ShowError(Loc.T("اكتب سعراً صحيحاً.", "Enter a valid price."));
+                    return Task.CompletedTask;
+                }
+                var hl = (long)Math.Round(pv * 100, MidpointRounding.AwayFromZero);
+                if (hl != line.Product.Price) newPrice = hl;
+            }
+            line.Qty = Math.Min(999, Math.Round(q * 1000) / 1000);
+            line.PriceOverride = newPrice;
+            var nt = note.Text.Trim();
+            line.Note = nt.Length > 200 ? nt[..200] : nt;
+            CartGrid.Items.Refresh();
+            UpdateTotals();
+            form.DialogResult = true;
+            form.Close();
+            return Task.CompletedTask;
+        });
+        form.ShowDialog();
+        SearchBox.Focus();
+    }
+
+    private async void Pos_KeyDown(object sender, KeyEventArgs e)
+    {
+        var ctrl = (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control;
+        if (ctrl && e.Key == Key.Enter) { e.Handled = true; await CheckoutAsync(); return; }
+        if (ctrl || (Keyboard.Modifiers & ModifierKeys.Alt) == ModifierKeys.Alt) return;
+        switch (e.Key)
+        {
+            case Key.F1: e.Handled = true; Clear_Click(sender, e); break;
+            case Key.F2: e.Handled = true; if (_cart.Count > 0) await HoldCurrentAsync(false); break;
+            case Key.F3: e.Handled = true; DiscountBox.Focus(); DiscountBox.SelectAll(); break;
+            case Key.F4: e.Handled = true; Held_Click(sender, e); break;
+            case Key.F5: e.Handled = true; if (_lastSale is not null) PrintLast_Click(sender, e); break;
+            case Key.F6: e.Handled = true; CustomerBox.Focus(); break;
+            case Key.F7: e.Handled = true; PaymentBox.Focus(); break;
+            case Key.F8: e.Handled = true; SearchBox.Focus(); SearchBox.SelectAll(); break;
+            case Key.F9: e.Handled = true; await CheckoutAsync(); break;
+        }
     }
 }

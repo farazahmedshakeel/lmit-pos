@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using SnSPos.Native.Services;
 
 namespace SnSPos.Native.Views;
@@ -48,6 +49,7 @@ public partial class MainShell : UserControl
         LangButton.Content = Loc.IsArabic ? "English" : "العربية";
         LogoutButton.Content = Loc.T("تسجيل الخروج", "Sign out");
         AlertsButton.Content = Loc.T("التنبيهات", "Alerts");
+        QuickButton.Content = Loc.T("بحث سريع (Ctrl K)", "Quick actions (Ctrl K)");
         var canSeeAlerts = string.Equals(state.User?.Role, "owner", StringComparison.OrdinalIgnoreCase)
             || (state.User?.Permissions.Contains("reports.view") ?? false);
         AlertsButton.Visibility = canSeeAlerts ? Visibility.Visible : Visibility.Collapsed;
@@ -85,6 +87,55 @@ public partial class MainShell : UserControl
     }
 
     internal void ShowPageForTest(string key) => ShowPage(key);
+
+    private void Shell_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.K && (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
+        {
+            e.Handled = true;
+            OpenQuickPalette();
+        }
+    }
+
+    private void Quick_Click(object sender, RoutedEventArgs e) => OpenQuickPalette();
+
+    private void OpenQuickPalette()
+    {
+        if (!_loaded) return;
+        var items = new List<(string Key, string Label, string Hint)>
+        {
+            ("page:dashboard", Loc.T("لوحة التحكم", "Dashboard"), ""),
+            ("page:pos", Loc.T("شاشة البيع", "Sales screen"), ""),
+            ("page:sales", Loc.T("سجل المبيعات", "Sales history"), ""),
+            ("page:customers", Loc.T("العملاء", "Customers"), ""),
+            ("page:products", Loc.T("المنتجات والمخزون", "Products and stock"), ""),
+            ("page:purchases", Loc.T("المشتريات", "Purchases"), ""),
+            ("page:suppliers", Loc.T("الموردون", "Suppliers"), ""),
+            ("page:cash", Loc.T("الصندوق", "Cash register"), ""),
+            ("page:expenses", Loc.T("المصروفات", "Expenses"), ""),
+            ("page:reports", Loc.T("التقارير", "Reports"), ""),
+            ("page:insights", Loc.T("المركز الذكي", "Smart Center"), ""),
+            ("page:employees", Loc.T("الموظفون", "Employees"), ""),
+            ("page:branches", Loc.T("الفروع", "Branches"), ""),
+            ("page:settings", Loc.T("الإعدادات", "Settings"), ""),
+            ("page:advanced", Loc.T("إعدادات متقدمة", "Advanced Settings"), ""),
+            ("act:alerts", Loc.T("التنبيهات", "Alerts"), ""),
+            ("act:printers", Loc.T("الطابعات والأجهزة", "Printers and devices"), ""),
+            ("act:lang", Loc.T("تغيير اللغة", "Change language"), Loc.IsArabic ? "English" : "العربية"),
+            ("act:logout", Loc.T("تسجيل الخروج", "Sign out"), ""),
+        };
+        var win = new QuickPaletteWindow(Window.GetWindow(this), items) { Owner = Window.GetWindow(this) };
+        if (win.ShowDialog() != true || string.IsNullOrEmpty(win.Result)) return;
+        var key = win.Result!;
+        if (key.StartsWith("page:", StringComparison.Ordinal)) { ShowPage(key[5..]); return; }
+        switch (key)
+        {
+            case "act:alerts": Alerts_Click(this, new RoutedEventArgs()); break;
+            case "act:printers": new PrintersWindow(_session) { Owner = Window.GetWindow(this) }.ShowDialog(); break;
+            case "act:lang": Lang_Click(this, new RoutedEventArgs()); break;
+            case "act:logout": Logout_Click(this, new RoutedEventArgs()); break;
+        }
+    }
 
     private void Alerts_Click(object sender, RoutedEventArgs e)
     {

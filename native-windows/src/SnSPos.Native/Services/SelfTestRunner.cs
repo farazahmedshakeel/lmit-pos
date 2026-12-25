@@ -69,6 +69,30 @@ public static class SelfTestRunner
             });
             log.Add("return: " + (ret.TryGetProperty("return", out var retObj) && retObj.TryGetProperty("number", out var rn) ? rn.GetString() : "saved"));
 
+            // Split payment with a changed line price, a line note and an invoice note.
+            using (var sd = JsonDocument.Parse(await api.SendRawAsync(System.Net.Http.HttpMethod.Post, "/api/sales", JsonSerializer.Serialize(new
+            {
+                items = new[] { new { id = productId.Value, qty = 1, discount = 0, price = 1000, note = "gift wrap" } },
+                discount = 0, payment = "split",
+                payments = new[] { new { method = "card", amount = 500 }, new { method = "cash", amount = 650 } },
+                note = "Selftest invoice note", cashier = "Selftest", branch_id = branchId, client_ref = Guid.NewGuid().ToString(),
+            }))))
+            {
+                if (!sd.RootElement.TryGetProperty("sale", out var ssale) || ssale.GetProperty("payment").GetString() != "split")
+                    throw new Exception("Split sale was not saved as a split payment.");
+                if (!sd.RootElement.TryGetProperty("payments", out var spays) || spays.GetArrayLength() < 2)
+                    throw new Exception("Split sale did not keep both payments.");
+                log.Add($"split sale: payments={spays.GetArrayLength()}");
+            }
+
+            // Product CSV parser and import.
+            var csvBarcode = "CSV-" + Guid.NewGuid().ToString("N")[..10];
+            var csvParsed = ProductCsv.Parse("name_ar,name_en,barcode,price,cost,stock\nمنتج مستورد,Imported item," + csvBarcode + ",15.00,10.00,7\n", true);
+            if (csvParsed.Products.Count != 1 || Convert.ToInt64(csvParsed.Products[0]["price"]) != 1500 || Convert.ToInt64(csvParsed.Products[0]["cost"]) != 1000)
+                throw new Exception("CSV parser result is not correct.");
+            await api.PostAsync<JsonElement>("/api/products/import", new { products = csvParsed.Products, branch_id = branchId });
+            log.Add("product csv: parsed and imported");
+
             var held = await api.PostAsync<JsonElement>("/api/held", new
             {
                 label = "Selftest held", payload = new { cart = new[] { new { product_id = productId.Value, qty = 1 } }, discount = 0, payment = "cash" }, branch_id = branchId,

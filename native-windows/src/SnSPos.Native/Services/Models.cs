@@ -385,14 +385,17 @@ public sealed class CartLine
     public Product Product { get; init; } = null!;
     public string Name => Product.DisplayName;
     public double Qty { get; set; } = 1;
-    public long Price => Product.Price;
+    public long? PriceOverride { get; set; }
+    public string Note { get; set; } = "";
+    public long Price => PriceOverride ?? Product.Price;
     public int Discount => Product.Discount;
     public int Tax => Product.Tax;
     public long UnitNet => (long)Math.Round(Price * (100.0 - Discount) / 100.0, MidpointRounding.AwayFromZero);
     public long LineTotal => (long)Math.Round(UnitNet * Qty, MidpointRounding.AwayFromZero);
     public string QtyText { get => Loc.Qty(Qty); set { if (double.TryParse(value, out var q) && q > 0) Qty = Math.Min(999, Math.Round(q * 1000) / 1000); } }
-    public string PriceText => Loc.Money(Price);
+    public string PriceText => Loc.Money(Price) + (PriceOverride.HasValue ? " *" : "");
     public string TotalText => Loc.Money(LineTotal);
+    public string NoteText => Note;
 }
 
 // ---------- Parties, purchases, expenses ----------

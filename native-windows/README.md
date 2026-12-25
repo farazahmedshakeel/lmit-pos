@@ -48,11 +48,17 @@ app, silent uninstall, and upload of
   related screen.
 - Sales screen (POS): search/barcode, cart, discount, payment (cash/card/mada/
   transfer/credit/split with per-method amounts, fill remainder and change),
-  cash change, add customer, hold invoice (keeps the split amounts), held invoices
+  cash change, add customer, invoice note, line edit (quantity, unit price with
+  the sales.discount permission, line note) by double-click or the Edit button,
+  hold invoice (keeps split amounts, notes and custom prices), held invoices
   (resume/replace/delete), automatic receipt print or print preview (setting in
-  Settings).
-- Products list, add/edit, stock adjust, delete, and barcode label designer
-  (sizes 50x30, 40x30, 38x25, 58x40, 70x40; roll printer or A4 sheet; Code128).
+  Settings). Keyboard: F1 clear, F2 hold, F3 discount, F4 held invoices, F5 print
+  last receipt, F6 customer, F7 payment, F8 search, F9 / Ctrl+Enter complete sale.
+- Products: list, add/edit, product card (price, cost, margin, stock, details;
+  edit and adjust stock from the card), stock adjust, delete, export CSV, import
+  CSV/TSV (same column names and rules as the web app), price list print, A4
+  inventory print, sample catalog load, and barcode label designer (sizes 50x30,
+  40x30, 38x25, 58x40, 70x40; roll printer or A4 sheet; Code128).
 - Sales history: date range, details, receipt print, refund with item/quantity
   selection and paid-price ratio, void.
 - Customers and suppliers: list, search, add/edit, archive/restore, statement,
@@ -89,6 +95,8 @@ app, silent uninstall, and upload of
   change password.
 - Advanced Settings: system status, diagnostics text, data and backup folder links.
 - Arabic and English with RTL/LTR layout switching.
+- Quick actions palette (Ctrl+K or the header button): search a screen or action
+  (screens, alerts, printers, language, sign out), then press Enter.
 
 ## Offline behaviour
 
