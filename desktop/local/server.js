@@ -12,6 +12,7 @@ import { openSqlite } from './sqlite.js';
 import * as worker from './worker-local.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PORTAL_URL = process.env.SNS_PORTAL_URL || 'https://sns-pos.obiz.workers.dev';
 const BACKUP_KEEP = 30;
 const AUTO_BACKUP_HOURS = 24;
 
@@ -39,22 +40,6 @@ const stamp = (d = new Date()) => {
   const p = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 };
-
-// A stable fingerprint of this computer. It changes when the data folder is
-// copied to another computer, so a store account cannot run on two computers.
-function defaultMachineId() {
-  const macs = [];
-  try {
-    for (const list of Object.values(os.networkInterfaces())) {
-      for (const item of list || []) {
-        if (!item.internal && item.mac && item.mac !== '00:00:00:00:00:00') macs.push(item.mac.toLowerCase());
-      }
-    }
-  } catch { /* use what is available */ }
-  const raw = [os.platform(), os.arch(), os.hostname(), os.cpus()?.[0]?.model || '', [...new Set(macs)].sort().join(',')].join('|');
-  return crypto.createHash('sha256').update(raw).digest('hex').slice(0, 64);
-}
-const PORTAL_URL = process.env.SNS_PORTAL_URL || 'https://sns-pos.obiz.workers.dev';
 
 function serveStatic(publicDir, pathname) {
   let rel;
@@ -86,12 +71,10 @@ function serveStatic(publicDir, pathname) {
   });
 }
 
-export async function startLocalServer({ dataDir, publicDir, adminOnly = false, noLogin = false, onlineLock = false, port = 0, netFetch = null, cloudCatchUpDelayMs = 15000, cloudRetryMs = 10 * 60_000, machineId = '', machineName = '' }) {
+export async function startLocalServer({ dataDir, publicDir, adminOnly = false, noLogin = false, onlineLock = false, port = 0, netFetch = null, cloudCatchUpDelayMs = 15000, cloudRetryMs = 10 * 60_000 }) {
   // The Electron main process passes Chromium's network fetch so internet checks
   // and cloud sync use the same proxy, DNS and certificates as Chrome.
   const internetFetch = typeof netFetch === 'function' ? netFetch : (typeof fetch === 'function' ? fetch : null);
-  const deviceId = String(machineId || process.env.SNS_MACHINE_ID || defaultMachineId()).slice(0, 128);
-  const deviceName = String(machineName || os.hostname()).slice(0, 120);
   const dirs = {
     root: dataDir,
     database: path.join(dataDir, 'database'),
@@ -364,9 +347,9 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     });
   }
 
-  // ---------- 3-day online lock ----------
-  // The desktop app records each successful internet check. If the machine stays
-  // offline for 72 hours, the POS asks for the owner sign-in while online.
+  // ---------- 3-day online sign-in lock ----------
+  // The desktop app records each successful online owner sign-in. After 72 hours,
+  // online or offline, it locks and asks for the owner sign-in while online.
   const LOCK_MS = 3 * 24 * 3600_000;
   const onlineFile = path.join(dirs.licence, 'online.json');
   let lastOnlineAt = Date.now();
@@ -425,16 +408,15 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     onlineCheck = (async () => {
       lastOnlineCheck = Date.now();
       onlineNow = await pingInternet();
-      // Internet checks keep an unlocked app alive, but they never clear an expired lock.
-      // Only a successful owner sign-in through the unlock form resets the lock timer.
-      if (onlineNow && !licenceLocked()) { lastOnlineAt = Date.now(); saveOnline(); }
+      // Internet checks never extend the 3-day timer. Only enrolment or a
+      // successful online owner unlock resets the last sign-in time.
       return { online: onlineNow, checked: true };
     })().finally(() => { onlineCheck = null; });
     return onlineCheck;
   }
-  // The offline lock screen is only for an existing store that stayed offline for
-  // three days. A fresh install without an account sees the setup screen instead,
-  // and that setup itself is only allowed while the internet is reachable.
+  // The lock screen is for an existing store whose last online owner sign-in was
+  // over three days ago, even if the computer stayed online. A fresh install
+  // without an account sees the first-run sign-in screen instead.
   function licenceLocked() { return !!onlineLock && store.pos.hasAccount() && Date.now() - lastOnlineAt > LOCK_MS; }
   function licenceInfo() {
     return {
@@ -445,8 +427,8 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     };
   }
   if (onlineLock) checkInternet(true).catch(() => {});
-  // Keep an always-online store unlocked: check the internet every ten minutes
-  // while the app is running, so only a real offline period of three days locks it.
+  // Keep the internet status current while the app runs. This check never
+  // extends the 3-day online sign-in timer.
   const lockTimer = onlineLock ? setInterval(() => {
     if (!licenceLocked()) checkInternet(true).catch(() => {});
   }, 10 * 60_000) : null;
@@ -485,7 +467,10 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       const identifier = String(body.identifier || '').trim().toLowerCase();
       const password = String(body.password || '');
       const emailOk = !account?.email || !identifier || identifier === String(account.email).toLowerCase();
-      const ok = !!account?.pass && emailOk && password && await store.pos.verifyPassword(password, account.pass);
+      let ok = !!account?.pass && emailOk && password && await store.pos.verifyPassword(password, account.pass);
+      // The platform admin can reset the online owner password. If the local
+      // password is stale, accept the new online password and update this computer.
+      if (!ok && identifier.includes('@') && password) ok = await onlineOwnerLogin(identifier, password);
       if (!ok) {
         unlockFails++;
         res.writeHead(401, { 'content-type': 'application/json; charset=utf-8' });
@@ -509,7 +494,7 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
         'content-type': 'application/json; charset=utf-8',
         'set-cookie': `pos_sid=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200`,
       });
-      res.end(JSON.stringify({ ok: true, ...licenceInfo() }));
+      res.end(JSON.stringify({ ok: true, csrf, ...licenceInfo() }));
       return true;
     }
     return false;
@@ -536,6 +521,34 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       clearTimeout(timeoutTimer);
     }
   }
+  // Stable id for this Windows computer. The platform admin sees it when this
+  // computer asks for access to a store.
+  function deviceId() {
+    const file = path.join(dirs.config, 'device.json');
+    try {
+      const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (/^[A-Za-z0-9-]{8,64}$/.test(saved?.id || '')) return saved.id;
+    } catch { /* first run */ }
+    const id = `pc-${crypto.randomUUID()}`;
+    try { fs.writeFileSync(file, JSON.stringify({ id })); } catch { /* keep in memory */ }
+    return id;
+  }
+  // Ask the online store to register this computer. The store owner login must
+  // already be valid. An older cloud that has no computer list returns 404 and
+  // the computer is allowed, so an app update never locks a store out.
+  async function requestCloudDevice(base, cookie, csrf) {
+    const id = deviceId();
+    let name = 'Windows PC';
+    try { name = os.hostname() || name; } catch { /* keep */ }
+    const res = await fetchCloud(`${base}/devices/request`, {
+      method: 'POST', headers: { 'content-type': 'application/json', cookie, 'x-csrf-token': csrf || '' },
+      body: JSON.stringify({ device_id: id, name }),
+    }, 8000);
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 404 || res.status === 405) return { status: 'approved', legacy: true };
+    if (!res.ok) throw new Error(data?.error?.message || 'Could not send the computer request to the platform admin.');
+    return { status: data.status || data.device?.status || 'pending', deviceId: id };
+  }
   function cloudEndpoints(input) {
     const u = new URL(String(input || '').trim());
     if (!/^https?:$/.test(u.protocol)) throw new Error('bad');
@@ -552,40 +565,74 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     const root = `${u.origin}${cleanPath === '/' ? '' : cleanPath}`;
     return { storeUrl: root, apiBase: `${root}/api` };
   }
-  // Send the store setup from this computer to the online store so the online
-  // dashboard knows the store is already set up and does not ask onboarding again.
-  async function pushSetupToCloud(c) {
+  // Tell the online dashboard the store is already set up, without changing
+  // any of the store settings on the online side.
+  async function markCloudOnboardingDone(c) {
     if (!c.base || !c.cookie || typeof internetFetch !== 'function') return false;
     const links = cloudEndpoints(c.base);
-    const get = (key) => { try { return store.pos.getSetting(key); } catch { return null; } };
-    const seller = get('seller') || {};
-    const storeSettings = get('store') || {};
-    const receipt = get('receipt') || {};
-    const body = { prefix: get('prefix') || 'SNS' };
-    if (seller.name) {
-      const out = {};
-      for (const key of ['name', 'vat', 'crn', 'branch_name', 'website', 'address', 'street', 'building', 'district', 'city', 'postal'])
-        if (typeof seller[key] === 'string' && seller[key] !== '') out[key] = seller[key];
-      if (typeof seller.logo === 'string' && /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(seller.logo) && seller.logo.length <= 160_000)
-        out.logo = seller.logo;
-      body.seller = out;
-    }
-    if (Object.keys(storeSettings).length) body.store = storeSettings;
-    if (Object.keys(receipt).length) body.receipt = receipt;
-    const headers = { 'content-type': 'application/json', cookie: c.cookie, 'x-csrf-token': c.csrf || '', 'x-machine-id': deviceId };
     try {
-      const saved = await fetchCloud(`${links.apiBase}/settings`, { method: 'PUT', headers, body: JSON.stringify(body) });
-      try { await saved.arrayBuffer(); } catch { /* ignore */ }
-      if (!saved.ok) return false;
-      const done = await fetchCloud(`${links.apiBase}/onboarding`, { method: 'POST', headers, body: '{}' });
+      const done = await fetchCloud(`${links.apiBase}/onboarding`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: c.cookie, 'x-csrf-token': c.csrf || '' },
+        body: '{}',
+      });
       try { await done.arrayBuffer(); } catch { /* ignore */ }
       return done.ok;
     } catch { return false; }
   }
+  // ---------- basic store data sync ----------
+  // Sales, returns, customers, suppliers, employees, branches and settings move
+  // between computers through the owner's online account. Products and stock
+  // are never included so each computer keeps its own catalogue.
+  function buildBasicData() {
+    const all = (table) => { try { return store.sqlite.exec(`SELECT * FROM ${table}`).toArray(); } catch { return []; } };
+    const get = (key) => { try { return store.pos.getSetting(key); } catch { return null; } };
+    return {
+      version: 2, basic: true, exported_at: new Date().toISOString(),
+      customers: all('customers'), suppliers: all('suppliers'), employees: all('employees'), branches: all('branches'),
+      sales: all('sales'), sale_items: all('sale_items'), payments: all('payments'),
+      returns: all('returns'), return_items: all('return_items'),
+      purchases: all('purchases'), purchase_items: all('purchase_items'), purchase_payments: all('purchase_payments'),
+      expenses: all('expenses'), assets: all('assets'),
+      settings: { seller: get('seller'), store: get('store'), receipt: get('receipt'), alerts: get('alerts'),
+        prefix: get('prefix') || 'SNS', sequence: Number(get('sequence')) || 0 },
+    };
+  }
   function localSalesCount() {
     try { return Number(store.sqlite.exec('SELECT COUNT(*) AS n FROM sales').toArray()[0]?.n) || 0; } catch { return 0; }
   }
-  // Copy the online store settings and data onto a fresh install after first sign-in.
+  async function pushBasicDataToCloud(c) {
+    if (!c.base || !c.cookie || typeof internetFetch !== 'function') return false;
+    const links = cloudEndpoints(c.base);
+    try {
+      const res = await fetchCloud(`${links.apiBase}/sync/data`, {
+        method: 'POST', headers: { 'content-type': 'application/json', cookie: c.cookie, 'x-csrf-token': c.csrf || '', 'x-machine-id': deviceId() },
+        body: JSON.stringify({ data: buildBasicData() }),
+      }, 20000);
+      try { await res.arrayBuffer(); } catch { /* ignore */ }
+      return res.ok;
+    } catch { return false; }
+  }
+  async function pullBasicDataFromCloud(c) {
+    if (!c.base || !c.cookie || typeof internetFetch !== 'function') return false;
+    const links = cloudEndpoints(c.base);
+    try {
+      const res = await fetchCloud(`${links.apiBase}/sync/data`, { headers: { cookie: c.cookie } }, 20000);
+      if (!res.ok) { try { await res.arrayBuffer(); } catch { /* ignore */ } return false; }
+      const body = await res.json().catch(() => ({}));
+      const data = body?.data;
+      if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+      if (!Array.isArray(data.sales) && !Array.isArray(data.customers) && !data.settings) return false;
+      store.pos.restoreBackup({ name: 'cloud-sync' }, data);
+      return true;
+    } catch { return false; }
+  }
+  async function syncBasicData(c) {
+    if (!c.base || !c.cookie || typeof internetFetch !== 'function') return false;
+    return localSalesCount() > 0 ? pushBasicDataToCloud(c) : pullBasicDataFromCloud(c);
+  }
+  // Copy the online store details onto a fresh desktop install after enrolment.
+  // This avoids showing the default "SnS POS" name and never overwrites the online store.
   async function pullSettingsFromCloud(c) {
     if (!c.base || !c.cookie || typeof internetFetch !== 'function') return false;
     const links = cloudEndpoints(c.base);
@@ -609,31 +656,41 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       return true;
     } catch { return false; }
   }
-  async function pullBasicDataFromCloud(c) {
+  // Send the store setup from this computer to the online store so the online
+  // dashboard knows the store is already set up and does not ask onboarding again.
+  async function pushSetupToCloud(c) {
+    if (!(await pushSettingsToCloud(c))) return false;
+    return await markCloudOnboardingDone(c);
+  }
+  // Copies the current app settings to the online store. While an internet
+  // connection is present this runs after a settings change and on every sync,
+  // so the worker dashboard and a new computer get the same values.
+  async function pushSettingsToCloud(c) {
     if (!c.base || !c.cookie || typeof internetFetch !== 'function') return false;
     const links = cloudEndpoints(c.base);
+    const get = (key) => { try { return store.pos.getSetting(key); } catch { return null; } };
+    const seller = get('seller') || {};
+    const storeSettings = get('store') || {};
+    const receipt = get('receipt') || {};
+    const alerts = get('alerts');
+    const body = { prefix: get('prefix') || 'SNS' };
+    if (alerts && typeof alerts === 'object' && !Array.isArray(alerts)) body.alerts = alerts;
+    if (seller.name) {
+      const out = {};
+      for (const key of ['name', 'vat', 'crn', 'branch_name', 'website', 'address', 'street', 'building', 'district', 'city', 'postal'])
+        if (typeof seller[key] === 'string' && seller[key] !== '') out[key] = seller[key];
+      if (typeof seller.logo === 'string' && /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(seller.logo) && seller.logo.length <= 160_000)
+        out.logo = seller.logo;
+      body.seller = out;
+    }
+    if (Object.keys(storeSettings).length) body.store = storeSettings;
+    if (Object.keys(receipt).length) body.receipt = receipt;
+    const headers = { 'content-type': 'application/json', cookie: c.cookie, 'x-csrf-token': c.csrf || '' };
     try {
-      const res = await fetchCloud(`${links.apiBase}/sync/data`, { headers: { cookie: c.cookie } }, 20000);
-      if (!res.ok) { try { await res.arrayBuffer(); } catch { /* ignore */ } return false; }
-      const body = await res.json().catch(() => ({}));
-      const data = body?.data;
-      if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
-      if (!Array.isArray(data.sales) && !Array.isArray(data.customers) && !data.settings) return false;
-      store.pos.restoreBackup({ name: 'cloud-sync' }, data);
-      return true;
+      const saved = await fetchCloud(`${links.apiBase}/settings`, { method: 'PUT', headers, body: JSON.stringify(body) });
+      try { await saved.arrayBuffer(); } catch { /* ignore */ }
+      return saved.ok;
     } catch { return false; }
-  }
-  async function requestCloudDevice(base, cookie, csrf) {
-    let name = 'Windows PC';
-    try { name = os.hostname() || name; } catch { /* keep */ }
-    const res = await fetchCloud(`${base}/devices/request`, {
-      method: 'POST', headers: { 'content-type': 'application/json', cookie, 'x-csrf-token': csrf || '' },
-      body: JSON.stringify({ device_id: deviceId, name }),
-    }, 8000);
-    const data = await res.json().catch(() => ({}));
-    if (res.status === 404 || res.status === 405) return { status: 'approved', legacy: true };
-    if (!res.ok) throw new Error(data?.error?.message || 'Could not send the computer request to the platform admin.');
-    return { status: data.status || data.device?.status || 'pending', deviceId };
   }
   // ---------- end-of-day cloud sync ----------
   // The Windows app sends one small daily summary to the online store at the end
@@ -699,15 +756,31 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       else if (s.payment === 'card' || s.payment === 'mada') card += amount;
       else other += amount;
     }
-    const refunds = store.sqlite.exec('SELECT COALESCE(SUM(total),0) AS n FROM returns WHERE ts>=? AND ts<?', start, end).toArray()[0]?.n || 0;
+    const refundRows = store.sqlite.exec('SELECT COUNT(*) AS n, COALESCE(SUM(total),0) AS total FROM returns WHERE ts>=? AND ts<?', start, end).toArray()[0] || {};
+    const refunds = Number(refundRows.total) || 0;
+    const expenses = Number(store.sqlite.exec('SELECT COALESCE(SUM(amount),0) AS n FROM expenses WHERE ts>=? AND ts<?', start, end).toArray()[0]?.n) || 0;
+    const itemsSold = Number(store.sqlite.exec(`SELECT COALESCE(SUM(si.qty),0) AS n FROM sale_items si JOIN sales s ON s.id=si.sale_id
+      WHERE s.status='completed' AND s.kind='sale' AND s.ts>=? AND s.ts<?`, start, end).toArray()[0]?.n) || 0;
+    const cashiers = Number(store.sqlite.exec(`SELECT COUNT(DISTINCT COALESCE(NULLIF(cashier,''), employee)) AS n FROM sales
+      WHERE status='completed' AND kind='sale' AND ts>=? AND ts<?`, start, end).toArray()[0]?.n) || 0;
+    const hours = Array.from({ length: 24 }, () => 0);
+    for (const h of store.sqlite.exec(`SELECT CAST(strftime('%H', ts/1000, 'unixepoch', 'localtime') AS INTEGER) AS hr,
+      COALESCE(SUM(total),0) AS total FROM sales WHERE status='completed' AND kind='sale' AND ts>=? AND ts<? GROUP BY hr`, start, end).toArray()) {
+      if (Number(h.hr) >= 0 && Number(h.hr) < 24) hours[Number(h.hr)] = Math.round(Number(h.total) || 0);
+    }
     let currency = 'SAR';
     try { currency = String(store.pos.getSetting('store')?.currency || 'SAR').slice(0, 12); } catch { /* keep SAR */ }
+    const salesCount = Number(row.n) || 0;
+    const total = Number(row.total) || 0;
     return {
       day, currency,
-      sales_count: Number(row.n) || 0, gross: Number(row.gross) || 0, discount: Number(row.discount) || 0,
-      net: Number(row.net) || 0, vat: Number(row.vat) || 0, total: Number(row.total) || 0,
+      sales_count: salesCount, gross: Number(row.gross) || 0, discount: Number(row.discount) || 0,
+      net: Number(row.net) || 0, vat: Number(row.vat) || 0, total,
       cash, card, other,
-      refunds: Number(refunds) || 0,
+      refunds, returns_count: Number(refundRows.n) || 0,
+      expenses, items_sold: Math.round(itemsSold), cashiers,
+      avg_sale: salesCount ? Math.round(total / salesCount) : 0,
+      hours,
     };
   }
   async function sendDayToCloud(c, day) {
@@ -715,7 +788,7 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     const links = cloudEndpoints(c.base);
     const summary = summarizeDay(day);
     const resp = await fetchCloud(`${links.apiBase}/sync/summary`, {
-      method: 'POST', headers: { 'content-type': 'application/json', cookie: c.cookie, 'x-csrf-token': c.csrf || '', 'x-machine-id': deviceId },
+      method: 'POST', headers: { 'content-type': 'application/json', cookie: c.cookie, 'x-csrf-token': c.csrf || '', 'x-machine-id': deviceId() },
       body: JSON.stringify(summary),
     });
     const data = await resp.json().catch(() => ({}));
@@ -751,7 +824,10 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     const c = readCloud();
     if (!c.base || !c.cookie || typeof internetFetch !== 'function') return false;
     try {
-      if (!c.setupSynced && await pushSetupToCloud(c)) { c.setupSynced = true; writeCloud(c); }
+      if (!c.setupSynced) {
+        if (await pushSetupToCloud(c)) { c.setupSynced = true; c.settingsPush = true; writeCloud(c); }
+      } else if (c.settingsPush) await pushSettingsToCloud(c);
+      await pushBasicDataToCloud(readCloud());
       const today = localDay();
       const oldest = localDay(Date.now() - SYNC_LOOKBACK_DAYS * 86400_000);
       const rows = saleDaysWithCounts(Date.now() - (SYNC_LOOKBACK_DAYS + 1) * 86400_000);
@@ -768,6 +844,19 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       }
       return true;
     } catch { return false; }
+  }
+  // Branches, employees, sales, assets and settings must reach the account soon
+  // after they change on this computer, not only at the nightly sync.
+  let basicPushTimer = null;
+  function scheduleBasicPush() {
+    if (basicPushTimer) return;
+    basicPushTimer = setTimeout(async () => {
+      basicPushTimer = null;
+      const c = readCloud();
+      if (!c.base || !c.cookie || typeof internetFetch !== 'function') return;
+      await pushBasicDataToCloud(c).catch(() => false);
+    }, 1200);
+    if (typeof basicPushTimer.unref === 'function') basicPushTimer.unref();
   }
   function clearCloudRetry() {
     if (cloudRetryTimer) { clearTimeout(cloudRetryTimer); cloudRetryTimer = null; }
@@ -809,12 +898,225 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
   scheduleDailySync();
   const catchUpTimer = setTimeout(() => { catchUpSync(); }, cloudCatchUpDelayMs);
   if (typeof catchUpTimer.unref === 'function') catchUpTimer.unref();
+  // An earlier build enrolled computers without marking local onboarding done,
+  // so they opened the setup wizard for a store that already exists online.
+  try {
+    const linked = readCloud();
+    if (linked.base && linked.cookie && store.pos.hasAccount() && !store.pos.getSetting('onboarding_done'))
+      store.pos.setSetting('onboarding_done', true);
+  } catch { /* keep */ }
+
+  // Verify the owner against the linked online store and copy the new password
+  // and session onto this computer. Returns false when offline or not linked.
+  async function onlineOwnerLogin(identifier, secret) {
+    const email = String(identifier || '').trim().toLowerCase();
+    const password = String(secret || '');
+    const c = readCloud();
+    if (!email || !email.includes('@') || !password || !c.base || typeof internetFetch !== 'function') return false;
+    try {
+      const res = await fetchCloud(`${c.base}/login`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ identifier: email, secret: password, desktop: true }),
+      }, 8000);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.employee) return false;
+      const rawCookie = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie()[0] : res.headers.get('set-cookie');
+      const cookie = String(rawCookie || '').split(';')[0];
+      if (!cookie) return false;
+      const latest = readCloud();
+      writeCloud({ ...latest, cookie, csrf: data.csrf || latest.csrf || '', lastSyncError: '', email });
+      const current = store.pos.getSetting('account') || {};
+      store.pos.setSetting('account', { ...current, pass: await store.pos.hashPassword(password), email });
+      return true;
+    } catch { return false; }
+  }
+
+  // Bind this computer to the store account. New workers use /activate. Older
+  // workers answer 404, so fall back to the platform admin computer request.
+  async function activateCloudDevice(base, cookie, csrf) {
+    const id = deviceId();
+    let name = 'Windows PC';
+    try { name = os.hostname() || name; } catch { /* keep */ }
+    try {
+      const res = await fetchCloud(`${base}/activate`, {
+        method: 'POST', headers: { 'content-type': 'application/json', cookie, 'x-csrf-token': csrf || '' },
+        body: JSON.stringify({ machine_id: id, machine_name: name }),
+      }, 8000);
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) return { ok: true, data };
+      if (res.status !== 404 && res.status !== 405) {
+        const code = data.error?.code || 'activation_failed';
+        const status = res.status === 409 ? 409 : res.status === 403 ? 403 : 400;
+        return { ok: false, status, code, message: data.error?.message || 'Could not activate this computer for the store.' };
+      }
+    } catch { /* fall back to the device request below */ }
+    try {
+      const device = await requestCloudDevice(base, cookie, csrf);
+      if (device.status === 'approved') return { ok: true, legacy: true };
+      return {
+        ok: false, pending: true, code: 'device_pending', deviceId: device.deviceId || id,
+        message: 'This new computer was sent to the platform admin for approval. After the admin accepts it, sign in again.',
+      };
+    } catch (error) {
+      return { ok: false, status: 400, code: 'activation_failed', message: error?.message || 'Could not activate this computer for the store.' };
+    }
+  }
+
+  async function saveCloudConnection({ base, storeUrl, email, cookie, csrf, pushSetup = true, setupSynced = false }) {
+    const prev = readCloud();
+    const sameStore = prev.base === base;
+    // A different store link starts with a fresh sync history so its days are sent.
+    // A fresh computer that signs in to an existing online store first reads the
+    // online settings; it only starts sending settings after the owner saves a
+    // settings change on this computer.
+    const c = {
+      ...prev, base, storeUrl, email: String(email || '').trim(), cookie, csrf: csrf || '',
+      setupSynced: !!setupSynced, settingsPush: false, lastSyncError: '', machineId: deviceId(),
+      ...(sameStore ? {} : { sentDays: {}, lastDay: '', lastSyncAt: 0 }),
+    };
+    writeCloud(c);
+    if (pushSetup && await pushSetupToCloud(c)) { c.setupSynced = true; c.settingsPush = true; writeCloud(c); }
+    try { await syncBasicData(c); } catch { /* keep connect working */ }
+    catchUpSync().catch(() => {});
+    return c;
+  }
 
   async function handleCloud(req, res, url) {
-    const send = (status, data) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(data)); };
+    const send = (status, data, headers = {}) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers }); res.end(JSON.stringify(data)); };
     if (url.pathname === '/local-cloud/status' && req.method === 'GET') {
       const c = readCloud();
-      send(200, { connected: !!(c.base && c.cookie), url: c.storeUrl || c.base || '', email: c.email || '', lastSyncAt: c.lastSyncAt || 0, lastDay: c.lastDay || '', error: c.lastSyncError || '', hasData: !!c.hasData, storeName: c.storeName || '', machineName: c.machineName || '' });
+      send(200, { connected: !!(c.base && c.cookie), url: c.storeUrl || c.base || '', email: c.email || '', lastSyncAt: c.lastSyncAt || 0, lastDay: c.lastDay || '', error: c.lastSyncError || '' });
+      return true;
+    }
+    // First use of the Windows app: sign in with an account the platform admin
+    // already created online. The app copies that owner account to this computer
+    // so it can work offline. The app never creates a new account.
+    if (url.pathname === '/local-cloud/enrol' && req.method === 'POST') {
+      if (store.pos.hasAccount()) { send(409, { error: { code: 'already_setup', message: 'This computer already has an account. Sign in.' } }); return true; }
+      const body = await readBody(req).then((b) => { try { return JSON.parse(b || '{}'); } catch { return {}; } });
+      let base = '';
+      let storeUrl = '';
+      try {
+        const links = cloudEndpoints(body.url);
+        base = links.apiBase;
+        storeUrl = links.storeUrl;
+      } catch { send(400, { error: { code: 'invalid', message: 'Enter the store link.' } }); return true; }
+      const email = String(body.email || '').trim();
+      const secret = String(body.secret || '');
+      if (!email || !secret) { send(400, { error: { code: 'invalid', message: 'Enter the owner email and password.' } }); return true; }
+      if (!internetFetch) { send(503, { error: { code: 'offline', message: 'Connect to the internet to sign in to your store the first time.' } }); return true; }
+      try {
+        const login = await fetchCloud(`${base}/login`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ identifier: email, secret, desktop: true }),
+        });
+        const data = await login.json().catch(() => ({}));
+        if (!login.ok) {
+          send(login.status === 401 ? 401 : 400, { error: { code: data.error?.code || 'invalid', message: data.error?.message || 'Could not sign in to the online store.' } });
+          return true;
+        }
+        if (data.employee) { send(403, { error: { code: 'owner_only', message: 'Sign in with the store owner account.' } }); return true; }
+        const rawCookie = typeof login.headers.getSetCookie === 'function' ? login.headers.getSetCookie()[0] : login.headers.get('set-cookie');
+        const cookie = String(rawCookie || '').split(';')[0];
+        if (!cookie) { send(400, { error: { code: 'invalid', message: 'The online store did not return a session.' } }); return true; }
+        const activation = await activateCloudDevice(base, cookie, data.csrf || '');
+        if (!activation.ok) {
+          if (activation.pending) {
+            send(202, { pending: true, code: 'device_pending', deviceId: activation.deviceId, message: activation.message });
+          } else {
+            send(activation.status || 400, { error: { code: activation.code, message: activation.message } });
+          }
+          return true;
+        }
+        store.pos.setSetting('account', { pass: await store.pos.hashPassword(secret), email: email.toLowerCase() });
+        store.sqlite.exec('DELETE FROM settings WHERE key=?', 'invited_email');
+        store.sqlite.exec('DELETE FROM sessions');
+        // The store already exists online. Copy its settings to this fresh
+        // computer and never push default local values back over the cloud store.
+        const c = await saveCloudConnection({ base, storeUrl, email, cookie, csrf: data.csrf || '', pushSetup: false, setupSynced: true });
+        await pullSettingsFromCloud(c);
+        if (localSalesCount() === 0) await pullBasicDataFromCloud(c);
+        await markCloudOnboardingDone(c);
+        // The store already exists online. Do not show the 6-step setup wizard
+        // again on a new computer.
+        store.pos.setSetting('onboarding_done', true);
+        lastOnlineAt = Date.now();
+        saveOnline();
+        const token = crypto.randomBytes(32).toString('hex');
+        const csrf = crypto.randomBytes(24).toString('hex');
+        const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+        store.sqlite.exec(
+          "INSERT INTO sessions(token_hash, csrf, expires_at, employee_id, role) VALUES(?,?,?,NULL,'owner')",
+          tokenHash, csrf, Date.now() + 12 * 3600_000,
+        );
+        send(200, { ok: true, connected: true, csrf, url: storeUrl, email: c.email, lastSyncAt: c.lastSyncAt || 0, lastDay: c.lastDay || '' },
+          { 'set-cookie': `pos_sid=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200` });
+      } catch {
+        send(503, { error: { code: 'offline', message: 'Could not reach the online store. Check the internet connection and the store link.' } });
+      }
+      return true;
+    }
+    // An existing computer can have an old local account or a link to an old
+    // store. Verify the owner with the store link and copy that account onto
+    // this computer, so the email and password set by the platform admin work.
+    if (url.pathname === '/local-cloud/relink' && req.method === 'POST') {
+      const body = await readBody(req).then((b) => { try { return JSON.parse(b || '{}'); } catch { return {}; } });
+      let base = '';
+      let storeUrl = '';
+      try {
+        const links = cloudEndpoints(body.url);
+        base = links.apiBase;
+        storeUrl = links.storeUrl;
+      } catch { send(400, { error: { code: 'invalid', message: 'Enter the store link.' } }); return true; }
+      const email = String(body.email || '').trim().toLowerCase();
+      const secret = String(body.secret || '');
+      if (!email || !email.includes('@') || !secret) { send(400, { error: { code: 'invalid', message: 'Enter the owner email and password.' } }); return true; }
+      if (!internetFetch) { send(503, { error: { code: 'offline', message: 'Connect to the internet to sign in to your store.' } }); return true; }
+      try {
+        const login = await fetchCloud(`${base}/login`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ identifier: email, secret, desktop: true }),
+        });
+        const data = await login.json().catch(() => ({}));
+        if (!login.ok) {
+          send(login.status === 401 ? 401 : 400, { error: { code: data.error?.code || 'invalid', message: data.error?.message || 'Could not sign in to the online store.' } });
+          return true;
+        }
+        if (data.employee) { send(403, { error: { code: 'owner_only', message: 'Sign in with the store owner account.' } }); return true; }
+        const rawCookie = typeof login.headers.getSetCookie === 'function' ? login.headers.getSetCookie()[0] : login.headers.get('set-cookie');
+        const cookie = String(rawCookie || '').split(';')[0];
+        if (!cookie) { send(400, { error: { code: 'invalid', message: 'The online store did not return a session.' } }); return true; }
+        const activation = await activateCloudDevice(base, cookie, data.csrf || '');
+        if (!activation.ok) {
+          if (activation.pending) {
+            send(202, { pending: true, code: 'device_pending', deviceId: activation.deviceId, message: activation.message });
+          } else {
+            send(activation.status || 400, { error: { code: activation.code, message: activation.message } });
+          }
+          return true;
+        }
+        store.pos.setSetting('account', { pass: await store.pos.hashPassword(secret), email });
+        store.sqlite.exec('DELETE FROM settings WHERE key=?', 'invited_email');
+        store.sqlite.exec('DELETE FROM sessions');
+        const c = await saveCloudConnection({ base, storeUrl, email, cookie, csrf: data.csrf || '', pushSetup: false, setupSynced: true });
+        await pullSettingsFromCloud(c);
+        if (localSalesCount() === 0) await pullBasicDataFromCloud(c);
+        await markCloudOnboardingDone(c);
+        store.pos.setSetting('onboarding_done', true);
+        lastOnlineAt = Date.now();
+        saveOnline();
+        const token = crypto.randomBytes(32).toString('hex');
+        const csrf = crypto.randomBytes(24).toString('hex');
+        const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+        store.sqlite.exec(
+          "INSERT INTO sessions(token_hash, csrf, expires_at, employee_id, role) VALUES(?,?,?,NULL,'owner')",
+          tokenHash, csrf, Date.now() + 12 * 3600_000,
+        );
+        send(200, { ok: true, connected: true, csrf, url: storeUrl, email: c.email },
+          { 'set-cookie': `pos_sid=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200` });
+      } catch {
+        send(503, { error: { code: 'offline', message: 'Could not reach the online store. Check the internet connection and the store link.' } });
+      }
       return true;
     }
     if (url.pathname === '/local-cloud/connect' && req.method === 'POST') {
@@ -841,32 +1143,16 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
         const rawCookie = typeof login.headers.getSetCookie === 'function' ? login.headers.getSetCookie()[0] : login.headers.get('set-cookie');
         const cookie = String(rawCookie || '').split(';')[0];
         if (!cookie) { send(400, { error: { code: 'invalid', message: 'The online store did not return a session.' } }); return true; }
-        // One account works on one Windows computer. Ask the store to bind this machine.
-        const activation = await fetchCloud(`${base}/activate`, {
-          method: 'POST', headers: { 'content-type': 'application/json', cookie, 'x-csrf-token': data.csrf || '' },
-          body: JSON.stringify({ machine_id: deviceId, machine_name: deviceName }),
-        });
-        const actData = await activation.json().catch(() => ({}));
+        const activation = await activateCloudDevice(base, cookie, data.csrf || '');
         if (!activation.ok) {
-          const code = actData.error?.code || 'activation_failed';
-          const message = code === 'machine_bound'
-            ? 'This store already works on another computer. View sales on the web, or ask support to move the store.'
-            : (actData.error?.message || 'Could not activate this computer for the store.');
-          send(activation.status === 409 ? 409 : activation.status === 403 ? 403 : 400, { error: { code, message } });
+          if (activation.pending) {
+            send(202, { pending: true, code: 'device_pending', deviceId: activation.deviceId, message: activation.message });
+          } else {
+            send(activation.status || 400, { error: { code: activation.code, message: activation.message } });
+          }
           return true;
         }
-        const prev = readCloud();
-        const sameStore = prev.base === base;
-        // A different store link starts with a fresh sync history so its days are sent.
-        const c = {
-          ...prev, base, storeUrl, email: String(body.email || '').trim(), cookie, csrf: data.csrf || '',
-          setupSynced: false, lastSyncError: '', machineId: deviceId, machineName: deviceName,
-          hasData: !!actData.hasData, storeName: actData.store_name || '',
-          ...(sameStore ? {} : { sentDays: {}, lastDay: '', lastSyncAt: 0 }),
-        };
-        writeCloud(c);
-        if (await pushSetupToCloud(c)) { c.setupSynced = true; writeCloud(c); }
-        catchUpSync().catch(() => {});
+        const c = await saveCloudConnection({ base, storeUrl, email: body.email, cookie, csrf: data.csrf || '' });
         send(200, { ok: true, connected: true, url: storeUrl, email: c.email, lastSyncAt: c.lastSyncAt || 0, lastDay: c.lastDay || '' });
       } catch (error) {
         send(503, { error: { code: 'offline', message: 'Could not reach the online store. Check the internet connection and the store link.' } });
@@ -880,7 +1166,9 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       const body = await readBody(req).then((b) => { try { return JSON.parse(b || '{}'); } catch { return {}; } });
       const day = /^\d{4}-\d{2}-\d{2}$/.test(String(body.day || '')) ? String(body.day) : localDay();
       try {
-        if (!c.setupSynced && await pushSetupToCloud(c)) { c.setupSynced = true; writeCloud(c); }
+        if (!c.setupSynced) {
+          if (await pushSetupToCloud(c)) { c.setupSynced = true; c.settingsPush = true; writeCloud(c); }
+        } else if (c.settingsPush) await pushSettingsToCloud(c);
         const result = await sendDayToCloud(c, day);
         if (!result.ok) {
           const code = result.data?.error?.code || 'invalid';
@@ -948,119 +1236,6 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       if (url.pathname.startsWith('/local-licence/')) {
         if (await handleLicence(req, res, url)) return;
       }
-      // A new Windows install does not create its own account. The user signs in
-      // with the email and password from the platform admin. The cloud store checks
-      // them and binds this computer to that account.
-      if (onlineLock && url.pathname === '/api/setup' && req.method === 'POST' && !store.pos.hasAccount()) {
-        const reply = (status, data) => {
-          res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-          res.end(JSON.stringify(data));
-        };
-        const online = (await checkInternet(true)).online;
-        if (!online) {
-          reply(503, { error: { code: 'internet_required', message: 'Connect to the internet to set up this app for the first time.' } });
-          return;
-        }
-        let body = {};
-        try { body = JSON.parse((await readBody(req)) || '{}'); } catch { body = {}; }
-        const email = String(body.email || '').trim().toLowerCase();
-        const password = String(body.password || '');
-        if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
-          reply(400, { error: { code: 'invalid', message: 'Enter the email address for your store.' } }); return;
-        }
-        if (password.length < 6) {
-          reply(400, { error: { code: 'weak_password', message: 'Use at least 6 characters.' } }); return;
-        }
-        if (typeof internetFetch !== 'function') {
-          reply(503, { error: { code: 'offline', message: 'This computer cannot reach the internet.' } }); return;
-        }
-        try {
-          let links;
-          const linkInput = String(body.storeUrl || body.store_link || '').trim();
-          if (linkInput) links = cloudEndpoints(linkInput);
-          else {
-            const portal = await fetchCloud(`${PORTAL_URL}/api/portal/resolve?email=${encodeURIComponent(email)}`);
-            const info = await portal.json().catch(() => ({}));
-            if (!portal.ok) {
-              const code = info.error?.code || 'no_store';
-              if (portal.status === 404) {
-                reply(400, { error: { code: 'store_link_required', message: 'Enter your store link. Open your store page in the browser and copy the address. It ends with /s/your-store.' } });
-                return;
-              }
-              reply(portal.status === 403 ? 403 : 400,
-                { error: { code, message: info.error?.message || 'No store is registered for this email. Check the email or contact support.' } });
-              return;
-            }
-            links = cloudEndpoints(info.storeUrl);
-          }
-          const login = await fetchCloud(`${links.apiBase}/login`, {
-            method: 'POST', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ identifier: email, secret: password, desktop: true }),
-          });
-          const data = await login.json().catch(() => ({}));
-          if (!login.ok) {
-            reply(login.status === 401 ? 401 : 400, { error: { code: data.error?.code || 'bad_credentials', message: data.error?.message || 'Email or password is not correct.' } });
-            return;
-          }
-          if (data.employee) {
-            reply(403, { error: { code: 'owner_only', message: 'Sign in with the store owner account.' } }); return;
-          }
-          const rawCookie = typeof login.headers.getSetCookie === 'function' ? login.headers.getSetCookie()[0] : login.headers.get('set-cookie');
-          const cookie = String(rawCookie || '').split(';')[0];
-          if (!cookie) { reply(400, { error: { code: 'invalid', message: 'The online store did not return a session.' } }); return; }
-          const activation = await fetchCloud(`${links.apiBase}/activate`, {
-            method: 'POST', headers: { 'content-type': 'application/json', cookie, 'x-csrf-token': data.csrf || '' },
-            body: JSON.stringify({ machine_id: deviceId, machine_name: deviceName }),
-          });
-          const actData = await activation.json().catch(() => ({}));
-          let activated = activation.ok;
-          if (!activation.ok && (activation.status === 404 || activation.status === 405)) {
-            // Older online worker without machine binding: ask the platform admin to approve this computer.
-            const device = await requestCloudDevice(links.apiBase, cookie, data.csrf || '');
-            if (device.status !== 'approved') {
-              reply(202, { pending: true, code: 'device_pending', message: 'This new computer was sent to the platform admin for approval. After the admin accepts it, sign in again.' });
-              return;
-            }
-            activated = true;
-          }
-          if (!activated) {
-            const code = actData.error?.code || 'activation_failed';
-            const message = code === 'machine_bound'
-              ? 'This store already works on another computer. View sales on the web, or ask support to move the store.'
-              : (actData.error?.message || 'Could not activate this computer for the store.');
-            reply(activation.status === 409 ? 409 : activation.status === 403 ? 403 : 400, { error: { code, message } });
-            return;
-          }
-          const c = {
-            base: links.apiBase, storeUrl: links.storeUrl, email, cookie, csrf: data.csrf || '',
-            // The store already exists online, so never push local default values over it.
-            setupSynced: true, lastSyncError: '', machineId: deviceId, machineName: deviceName,
-            hasData: !!actData.hasData, storeName: actData.store_name || '',
-          };
-          writeCloud(c);
-          try {
-            const gotSettings = await pullSettingsFromCloud(c);
-            if (localSalesCount() === 0) await pullBasicDataFromCloud(c);
-            if (gotSettings) store.pos.setSetting('onboarding_done', true);
-          } catch { /* keep the account */ }
-          store.pos.setSetting('account', { pass: await store.pos.hashPassword(password), email });
-          lastOnlineAt = Date.now();
-          saveOnline();
-          reply(200, { ok: true, connected: true, url: links.storeUrl, email, hasData: c.hasData, storeName: c.storeName });
-        } catch {
-          reply(503, { error: { code: 'offline', message: 'Could not reach the online store. Check the internet connection and try again.' } });
-        }
-        return;
-      }
-      // A data folder copied to another computer must not run the same store.
-      if (onlineLock && url.pathname.startsWith('/api/') && store.pos.hasAccount()) {
-        const cloud = readCloud();
-        if (cloud.base && cloud.machineId && cloud.machineId !== deviceId) {
-          res.writeHead(423, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-          res.end(JSON.stringify({ error: { code: 'machine_bound', message: 'This store already works on another computer. View sales on the web.', storeUrl: cloud.storeUrl || '' } }));
-          return;
-        }
-      }
       if (onlineLock && licenceLocked() && url.pathname.startsWith('/api/')) {
         res.writeHead(423, { 'content-type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: { code: 'licence_locked', message: 'Connect to the internet and sign in to continue.' } }));
@@ -1090,11 +1265,40 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       const init = { method: req.method, headers };
       if (body !== undefined) { init.body = body; init.duplex = 'half'; }
       const request = new Request(origin + (req.url || '/'), init);
-      const response = await worker.default.fetch(request, store.env);
-      // The first account was created while online, so the 3-day clock starts now.
-      if (onlineLock && url.pathname === '/api/setup' && req.method === 'POST' && response.ok) {
-        lastOnlineAt = Date.now();
-        saveOnline();
+      let response = await worker.default.fetch(request, store.env);
+      // If an enrolled owner signs in with a password that the platform admin
+      // changed online, verify it with the online store and retry locally.
+      if (onlineLock && req.method === 'POST' && url.pathname === '/api/login' && response.status === 401 && typeof body === 'string') {
+        let login = {};
+        try { login = JSON.parse(body || '{}'); } catch { login = {}; }
+        const identifier = String(login.identifier ?? login.email ?? login.username ?? '').trim();
+        const secret = String(login.secret ?? login.password ?? '');
+        if (identifier.includes('@') && secret) {
+          const err = await response.clone().json().catch(() => null);
+          const code = err?.error?.code || '';
+          if ((code === 'bad_credentials' || code === 'email_required') && await onlineOwnerLogin(identifier, secret)) {
+            response = await worker.default.fetch(new Request(origin + (req.url || '/'), init), store.env);
+          }
+        }
+      }
+      // A settings change in the Windows app also updates the online store so the
+      // worker keeps the same store name, VAT, address, receipt and alerts.
+      if (req.method === 'PUT' && url.pathname === '/api/settings' && response.ok) {
+        const cloud = readCloud();
+        if (cloud.base && cloud.cookie) {
+          pushSettingsToCloud(cloud).then((ok) => {
+            if (!ok) return;
+            const latest = readCloud();
+            if (!latest.settingsPush) { latest.settingsPush = true; writeCloud(latest); }
+          }).catch(() => {});
+        }
+      }
+      // Branches, employees, customers, sales, assets and other basic data are
+      // saved to the store account as soon as they change on this computer.
+      if (response.ok && !['GET', 'HEAD', 'OPTIONS'].includes(req.method || 'GET')
+        && /^\/api\/(branches|employees|customers|suppliers|expenses|assets|sales|returns|purchases|tables|requests)(\/|$)/.test(url.pathname.replace(/^\/api\/s\/[a-z0-9-]+/i, '/api'))) {
+        const cloud = readCloud();
+        if (cloud.base && cloud.cookie) scheduleBasicPush();
       }
       const outHeaders = {};
       for (const [key, value] of response.headers.entries()) {
@@ -1147,12 +1351,13 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       clearInterval(backupTimer);
       if (lockTimer) clearInterval(lockTimer);
       if (cloudSyncTimer) clearTimeout(cloudSyncTimer);
+      if (basicPushTimer) clearTimeout(basicPushTimer);
       clearCloudRetry();
       clearTimeout(catchUpTimer);
-      // Keep one fresh backup when the machine is shut down during the day.
+      // Always keep a fresh backup when the app closes or the computer shuts down.
       try {
         const last = listBackups()[0];
-        if (!last || Date.now() - last.createdAt > 3600_000) createBackup('shutdown');
+        if (!last || Date.now() - last.createdAt > 60_000) createBackup('shutdown');
       } catch { /* never block shutdown */ }
       try { store.sqlite.close(); } catch { /* ignore */ }
       server.close(() => resolve());

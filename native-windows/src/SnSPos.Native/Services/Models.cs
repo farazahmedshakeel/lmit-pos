@@ -494,6 +494,50 @@ public sealed class ExpensesResponse
     [JsonPropertyName("expenses")] public List<Expense> Expenses { get; set; } = new();
 }
 
+public sealed class AssetItem
+{
+    [JsonPropertyName("id")] public int Id { get; set; }
+    [JsonPropertyName("kind")] public string Kind { get; set; } = "movable";
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+    [JsonPropertyName("category")] public string Category { get; set; } = "";
+    [JsonPropertyName("branch_id")] public int BranchId { get; set; }
+    [JsonPropertyName("serial")] public string Serial { get; set; } = "";
+    [JsonPropertyName("location")] public string Location { get; set; } = "";
+    [JsonPropertyName("purchase_date")] public string PurchaseDate { get; set; } = "";
+    [JsonPropertyName("cost")] public long Cost { get; set; }
+    [JsonPropertyName("current_value")] public long CurrentValue { get; set; }
+    [JsonPropertyName("status")] public string Status { get; set; } = "in_use";
+    [JsonPropertyName("note")] public string Note { get; set; } = "";
+    public string KindText => Kind == "immovable" ? Loc.T("ثابت", "Immovable") : Loc.T("متحرك", "Movable");
+    public string ValueText => Loc.Money(CurrentValue);
+    public string CostText => Loc.Money(Cost);
+    public string StatusText => Status switch
+    {
+        "maintenance" => Loc.T("صيانة", "Maintenance"),
+        "retired" => Loc.T("مستبعد", "Retired"),
+        "sold" => Loc.T("مباع", "Sold"),
+        _ => Loc.T("قيد الاستخدام", "In use"),
+    };
+}
+
+public sealed class AssetsTotals
+{
+    [JsonPropertyName("movable")] public long Movable { get; set; }
+    [JsonPropertyName("immovable")] public long Immovable { get; set; }
+    [JsonPropertyName("count")] public int Count { get; set; }
+}
+
+public sealed class AssetsResponse
+{
+    [JsonPropertyName("assets")] public List<AssetItem> Assets { get; set; } = new();
+    [JsonPropertyName("totals")] public AssetsTotals Totals { get; set; } = new();
+}
+
+public sealed class AssetResponse
+{
+    [JsonPropertyName("asset")] public AssetItem? Asset { get; set; }
+}
+
 // ---------- Cash register ----------
 public sealed class CashMove
 {

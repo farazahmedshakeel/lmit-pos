@@ -74,6 +74,7 @@ function render() {
       <td>${tenantBadge(tenant)}</td>
       <td><div class="actions">
         <a class="btn line sm" href="${esc(url)}" target="_blank" rel="noopener">Open</a>
+        <button class="btn line sm" data-edit-account="${tenant.id}">Edit account</button>
         <button class="btn line sm" data-subscription="${tenant.id}">Subscription</button>
         <button class="btn line sm" data-access="${tenant.id}">Access</button>
         <button class="btn line sm" data-reset="${tenant.id}">Password</button>
@@ -127,12 +128,12 @@ function render() {
           <h2 style="margin:0">Approval requests (${(state.requests || []).length})</h2>
           <a class="btn line sm" href="/api/admin/backup-all">Download all stores backup</a>
         </div>
-        <p class="muted">Stores cannot delete or reset their own data. Approving a request carries it out immediately.</p>
+        <p class="muted">Stores cannot delete or reset their own data. A new Windows computer sends a request here and can open the store only after you approve it. Approving a request carries it out immediately.</p>
         <div style="overflow:auto"><table class="list">
           <thead><tr><th>Store</th><th>Request</th><th>Requested by</th><th>When</th><th></th></tr></thead>
           <tbody>${(state.requests || []).map((r) => `<tr>
             <td><b>${esc(r.tenant_name)}</b><div class="store-link">s/${esc(r.tenant_slug)}</div></td>
-            <td>${r.kind === 'reset_account' ? '<b>Reset all account data</b>' : r.kind === 'restore' ? '<b>Restore backup</b>' : esc(r.kind.replace('_', ' '))}<div class="store-link">${esc(r.label)}</div></td>
+            <td>${r.kind === 'reset_account' ? '<b>Reset all account data</b>' : r.kind === 'restore' ? '<b>Restore backup</b>' : r.kind === 'device_add' ? '<b>Add a new computer</b>' : esc(r.kind.replace('_', ' '))}<div class="store-link">${esc(r.label)}</div>${r.kind === 'device_add' ? `<div class="store-link" dir="ltr">PC id: ${esc(String(r.requested_by || '').slice(0, 18))}...</div>` : ''}</td>
             <td>${esc(r.requested_by)}</td><td>${fmtDateTime(r.ts)}</td>
             <td><div class="actions"><button class="btn danger sm" data-approve="${r.tenant_id}:${r.id}">Approve</button>
               <button class="btn line sm" data-reject="${r.tenant_id}:${r.id}">Reject</button></div></td>
@@ -162,11 +163,11 @@ function render() {
             <div class="field"><span>Modules this store can use</span><div class="modules">
               ${state.featureDefs.map((f) => `<label><input type="checkbox" name="features" value="${esc(f.key)}" ${f.defaultOff ? '' : 'checked'}> ${esc(f.label)}</label>`).join('')}
             </div></div>
-            <label class="field"><span>Store password</span><input name="password" minlength="8" autocomplete="new-password" placeholder="Leave blank and the owner sets their own"></label>
+            <label class="field"><span>Store password</span><input name="password" minlength="8" autocomplete="new-password" placeholder="Leave blank to generate a secure password"></label>
             <div class="err" id="create-err" hidden></div>
             <button class="btn" style="width:100%">Create subscription</button>
           </form>
-          <p class="admin-note">The customer signs in at the store link with this email and password. Access stops when the subscription end date passes.</p>
+          <p class="admin-note">The customer signs in at the store link with this email and password. Access stops when the subscription end date passes. Accounts are created here only, never from the store page or the desktop app.</p>
           <p class="admin-note">Grocery, supermarket, pharmacy and wholesale stores get the Windows app prompt after sign-in. Cafés, restaurants and other small businesses can use the browser or the Windows app.</p>
         </div>
       </div>
@@ -201,13 +202,16 @@ function render() {
       if (verb === 'approve') {
         const msg = row?.kind === 'restore'
           ? 'Approve this restore? Current products, sales and settings will be replaced by the backup, and the store opens with the restored data.'
-          : 'Approve this request? The data is deleted right away.';
+          : row?.kind === 'device_add'
+            ? 'Approve this computer? The new Windows computer can then sign in to the store.'
+            : 'Approve this request? The data is deleted right away.';
         if (!confirm(msg)) return;
       }
       try { await api('POST', `/api/admin/tenants/${tid}/requests/${rid}/${verb}`, {}); await loadTenants(); render(); }
       catch (e) { alert(e.message); }
     }));
   }
+  $app.querySelectorAll('[data-edit-account]').forEach((b) => b.addEventListener('click', () => editAccount(Number(b.dataset.editAccount))));
   $app.querySelectorAll('[data-reset]').forEach((b) => b.addEventListener('click', () => resetPassword(Number(b.dataset.reset))));
   $app.querySelectorAll('[data-unbind]').forEach((b) => b.addEventListener('click', async () => {
     const tenant = state.tenants.find((x) => x.id === Number(b.dataset.unbind));
@@ -241,17 +245,16 @@ function render() {
 }
 
 function renderAuth() {
-  const setup = state.needsSetup;
   $app.innerHTML = `
     <div class="login-wrap"><div class="login-box">
       <img class="admin-logo" src="/brand/social/sns-pos-primary-horizontal-1700x780.png" alt="SnS POS" width="230" height="106">
-      <h1>${setup ? 'Create the platform admin' : 'Platform sign in'}</h1>
-      <p class="muted">${setup ? 'Choose the owner username and password for this console.' : 'Enter your platform admin username and password.'}</p>
+      <h1>Platform sign in</h1>
+      <p class="muted">Enter your platform admin username and password.</p>
       <div class="err" id="auth-err" hidden></div>
       <form id="auth-form">
-        <input type="text" id="auth-user" minlength="3" maxlength="40" autocomplete="username" placeholder="Username" value="${esc(setup ? '' : state.username)}" required>
-        <input type="password" id="auth-pass" minlength="${setup ? 8 : 1}" autocomplete="${setup ? 'new-password' : 'current-password'}" placeholder="Password" required>
-        <button class="btn brass" style="width:100%">${setup ? 'Create admin' : 'Sign in'}</button>
+        <input type="text" id="auth-user" minlength="3" maxlength="40" autocomplete="username" placeholder="Username" value="${esc(state.username)}" required>
+        <input type="password" id="auth-pass" autocomplete="current-password" placeholder="Password" required>
+        <button class="btn brass" style="width:100%">Sign in</button>
       </form>
     </div></div>`;
   document.getElementById('auth-form').addEventListener('submit', async (event) => {
@@ -260,7 +263,6 @@ function renderAuth() {
     const password = document.getElementById('auth-pass').value;
     const err = document.getElementById('auth-err');
     try {
-      if (setup) await api('POST', '/api/admin/setup', { username, password });
       const res = await api('POST', '/api/admin/login', { username, password });
       state.csrf = res.csrf;
       state.username = username;
@@ -308,9 +310,45 @@ async function createStore(event) {
       const status = document.getElementById('installer-status');
       if (status) status.textContent = `${res.tenant.name} uses the Windows app. The owner will see the download prompt after sign-in.`;
     }
-    if (res.invited) showInvite(`${res.tenant.name} · ${res.tenant.email}`, `${location.origin}/s/${res.tenant.slug}/`, res.tenant.email);
-    else showSecret('Subscription created', `${res.tenant.name} · ${res.tenant.email}`, res.password, `${location.origin}/s/${res.tenant.slug}/`);
+    showSecret('Subscription created', `${res.tenant.name} · ${res.tenant.email}`, res.password, `${location.origin}/s/${res.tenant.slug}/`);
   } catch (e) { err.textContent = e.message; err.hidden = false; }
+}
+
+function editAccount(id) {
+  const tenant = state.tenants.find((x) => x.id === id);
+  if (!tenant) return;
+  $modal.innerHTML = `<div class="modal-back"><div class="modal">
+    <h2>Edit account</h2>
+    <p class="muted">Change the store name, owner name, owner email or phone. The store link s/${esc(tenant.slug)} stays the same.</p>
+    <form id="account-edit-form">
+      <label class="field"><span>Store name</span><input name="name" required maxlength="120" value="${esc(tenant.name || '')}"></label>
+      <label class="field"><span>Owner name</span><input name="owner" maxlength="120" value="${esc(tenant.owner || '')}"></label>
+      <label class="field"><span>Owner email (used to sign in)</span><input name="email" type="email" required maxlength="120" dir="ltr" value="${esc(tenant.email || '')}"></label>
+      <label class="field"><span>Owner phone</span><input name="phone" type="tel" maxlength="30" dir="ltr" value="${esc(tenant.phone || '')}"></label>
+      <p class="admin-note">The owner signs in with this email and the current password. The Windows app also accepts the new email on the next online sign-in.</p>
+      <div class="err" id="account-edit-err" hidden></div>
+      <div class="row" style="margin-top:12px">
+        <button class="btn" type="submit">Save account</button>
+        <button class="btn line" type="button" id="close-account-edit">Cancel</button>
+      </div>
+    </form>
+  </div></div>`;
+  document.getElementById('close-account-edit').addEventListener('click', () => { $modal.innerHTML = ''; });
+  document.getElementById('account-edit-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const values = new FormData(event.currentTarget);
+    try {
+      await api('POST', `/api/admin/tenants/${id}/account`, {
+        name: values.get('name'), owner: values.get('owner'), email: values.get('email'), phone: values.get('phone'),
+      });
+      $modal.innerHTML = '';
+      await loadTenants();
+      render();
+    } catch (e) {
+      const err = document.getElementById('account-edit-err');
+      err.textContent = e.message; err.hidden = false;
+    }
+  });
 }
 
 function resetPassword(id) {
@@ -458,20 +496,6 @@ function editAccess(id) {
       render();
     } catch (e) { alert(e.message); }
   });
-}
-
-function showInvite(name, url, email) {
-  $modal.innerHTML = `<div class="modal-back"><div class="modal">
-    <h2>Invitation created</h2>
-    <p class="muted">${esc(name)}</p>
-    <div class="secret"><div class="muted">Store link</div><div><a href="${esc(url)}" target="_blank" rel="noopener">${esc(url)}</a></div></div>
-    <div class="secret"><div class="muted">Owner email</div><code>${esc(email)}</code></div>
-    <p class="admin-note">No password is set yet. The owner opens the store link, enters this email, and creates their own password. You can set a password for them at any time from the store row.</p>
-    <div class="row" style="margin-top:12px">
-      <button class="btn line" id="close-secret">Close</button>
-    </div>
-  </div></div>`;
-  document.getElementById('close-secret').addEventListener('click', () => { $modal.innerHTML = ''; });
 }
 
 function showSecret(title, name, password, url) {

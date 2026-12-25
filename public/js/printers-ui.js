@@ -72,6 +72,13 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
       const res = await printing.listSystemPrinters();
       sysPrinters = res.printers || [];
       if (!res.ok) sysError = res.error || L('تعذر قراءة قائمة الطابعات.', 'Could not read the printer list.');
+      // Pick the receipt printer automatically the first time, so receipts do not
+      // go to a label printer or the Windows default (for example a PDF printer).
+      if (res.ok && !printing.getWindowsPrinter?.()) {
+        const pick = sysPrinters.find((p) => p.active && p.recommended && (p.kind === '80' || p.kind === '58'))
+          || sysPrinters.find((p) => p.active && (p.kind === '80' || p.kind === '58'));
+        if (pick) printing.setWindowsPrinter(pick.name);
+      }
     } catch (e) { sysError = e?.message || L('تعذر قراءة قائمة الطابعات.', 'Could not read the printer list.'); }
     sysLoading = false; sysLoaded = true;
     renderPrintersSection();
@@ -346,8 +353,13 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
       toast(L('تم اختيار طابعة الإيصالات', 'Receipt printer selected'));
     }));
     document.querySelectorAll('[data-wp-test]').forEach((b) => b.addEventListener('click', async () => {
-      const html = `<!doctype html><html><head><meta charset="utf-8"><style>@page{size:80mm auto;margin:0}body{font-family:system-ui,sans-serif;width:72mm;margin:0 auto;padding:4mm 0;font-size:12px;text-align:center}h1{font-size:16px;margin:0 0 4px}hr{border:0;border-top:1px dashed #000}</style></head><body><h1>SnS POS</h1><div>${L('طباعة اختبار', 'Test print')}</div><hr><div>${L('إذا قرأت هذا، الطابعة جاهزة.', 'If you can read this, the printer is ready.')}</div><hr><div>SnS POS</div></body></html>`;
-      const res = await printing.printWithWindowsPrinter(html, { deviceName: b.dataset.wpTest });
+      const name = b.dataset.wpTest;
+      const info = sysPrinters.find((x) => x.name === name);
+      const w = info?.kind === '58' ? 58 : 80;
+      const h = Math.round(w * 1.6);
+      // A full-width receipt test page, big enough to judge real print size.
+      const html = `<!doctype html><html><head><meta charset="utf-8"><style>*{box-sizing:border-box}html,body{margin:0;padding:0;background:#fff}@page{size:${w}mm ${h}mm;margin:0}body{font-family:system-ui,'Segoe UI',Tahoma,sans-serif;width:${w}mm;padding:4mm 3mm;font-size:13px;line-height:1.5;color:#000;text-align:center}h1{font-size:19px;margin:0 0 2px}.muted{font-size:11.5px}.line{border-top:1px dashed #000;margin:4mm 0}.row{display:flex;justify-content:space-between;font-size:12.5px}</style></head><body><h1>SnS POS</h1><div class="muted">${L('اختبار طابعة الإيصالات', 'Receipt printer test')}</div><div class="line"></div><div>${L('إذا قرأت هذا النص بوضوح كامل، الطابعة جاهزة.', 'If you can read this text clearly, the printer is ready.')}</div><div class="line"></div><div class="row"><span>${L('عرض الورق', 'Paper width')}</span><b>${w} mm</b></div><div class="row"><span>${L('حجم الخط', 'Text size')}</span><b>13 px</b></div><div class="line"></div><div class="muted">${L('صفحة اختبار فقط. إيصال البيع يظهر من زر الطباعة في الفاتورة.', 'Test page only. A sale receipt prints from the Print button on the invoice.')}</div></body></html>`;
+      const res = await printing.printWithWindowsPrinter(html, { deviceName: name, widthMm: w, heightMm: h });
       toast(res.ok ? L('تم إرسال صفحة الاختبار', 'Test page sent') : (res.error || L('تعذرت الطباعة', 'The print did not start')), !res.ok);
     }));
     document.querySelectorAll('input[name="print-mode"]').forEach((el) => el.addEventListener('change', () => {

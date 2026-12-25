@@ -40,6 +40,7 @@ public partial class MainShell : UserControl
         NavSuppliers.Content = Loc.T("الموردون", "Suppliers");
         NavCash.Content = Loc.T("الصندوق", "Cash register");
         NavExpenses.Content = Loc.T("المصروفات", "Expenses");
+        NavAssets.Content = Loc.T("الأصول", "Assets");
         NavReports.Content = Loc.T("التقارير", "Reports");
         NavInsights.Content = Loc.T("المركز الذكي", "Smart Center");
         NavEmployees.Content = Loc.T("الموظفون", "Employees");
@@ -113,6 +114,7 @@ public partial class MainShell : UserControl
             ("page:suppliers", Loc.T("الموردون", "Suppliers"), ""),
             ("page:cash", Loc.T("الصندوق", "Cash register"), ""),
             ("page:expenses", Loc.T("المصروفات", "Expenses"), ""),
+            ("page:assets", Loc.T("الأصول", "Assets"), ""),
             ("page:reports", Loc.T("التقارير", "Reports"), ""),
             ("page:insights", Loc.T("المركز الذكي", "Smart Center"), ""),
             ("page:employees", Loc.T("الموظفون", "Employees"), ""),
@@ -199,6 +201,10 @@ public partial class MainShell : UserControl
                 case "expenses":
                     TitleText.Text = Loc.T("المصروفات", "Expenses");
                     PageHost.Content = new ExpensesView(_session);
+                    break;
+                case "assets":
+                    TitleText.Text = Loc.T("الأصول", "Assets");
+                    PageHost.Content = new AssetsView(_session);
                     break;
                 case "reports":
                     TitleText.Text = Loc.T("التقارير", "Reports");

@@ -66,6 +66,7 @@
             <TextBlock x:Name="GroupMoney" Style="{StaticResource SideGroup}" />
             <Button x:Name="NavCash" Style="{StaticResource SideButton}" Click="Nav_Click" Tag="cash" />
             <Button x:Name="NavExpenses" Style="{StaticResource SideButton}" Click="Nav_Click" Tag="expenses" />
+            <Button x:Name="NavAssets" Style="{StaticResource SideButton}" Click="Nav_Click" Tag="assets" />
             <Button x:Name="NavReports" Style="{StaticResource SideButton}" Click="Nav_Click" Tag="reports" />
             <Button x:Name="NavInsights" Style="{StaticResource SideButton}" Click="Nav_Click" Tag="insights" />
             <TextBlock x:Name="GroupAdmin" Style="{StaticResource SideGroup}" />

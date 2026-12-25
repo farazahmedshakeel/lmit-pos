@@ -30,27 +30,6 @@ let mainWindow = null;
 let localServer = null;
 let serverClosed = false;
 
-async function createVerifiedBackup() {
-  if (!localServer) return null;
-  try {
-    const backup = localServer.createBackup('manual');
-    const folder = path.join(localServer.dataDir, 'backups');
-    const res = await dialog.showMessageBox(mainWindow, {
-      type: 'info',
-      title: 'Backup complete',
-      message: 'A verified backup was created.',
-      detail: `${backup.name}\n${(backup.size / 1048576).toFixed(2)} MB`,
-      buttons: ['Open Backup Folder', 'Close'],
-      defaultId: 0, cancelId: 1, noLink: true,
-    });
-    if (res.response === 0) await shell.openPath(folder);
-    return backup;
-  } catch (error) {
-    dialog.showErrorBox('Backup failed', error?.message || String(error));
-    return null;
-  }
-}
-
 function resolveDataDir() {
   if (process.env.SNS_DATA_DIR) return process.env.SNS_DATA_DIR;
   const candidates = [];
@@ -74,20 +53,6 @@ function buildMenu() {
     {
       label: '&File',
       submenu: [
-        {
-          label: 'Create Verified Backup Now',
-          accelerator: 'CmdOrCtrl+Shift+B',
-          click: () => { createVerifiedBackup(); },
-        },
-        {
-          label: 'Open Backup Folder',
-          click: () => { if (localServer) shell.openPath(path.join(localServer.dataDir, 'backups')); },
-        },
-        {
-          label: 'Open Data Folder',
-          click: () => { if (localServer) shell.openPath(localServer.dataDir); },
-        },
-        { type: 'separator' },
         { label: 'Exit', accelerator: 'Alt+F4', role: 'quit' },
       ],
     },
@@ -165,46 +130,6 @@ function rankPrinter(p) {
 }
 
 function registerDesktopIpc() {
-  ipcMain.handle('sns:save-file', async (_event, payload = {}) => {
-    try {
-      const safeName = path.basename(String(payload.defaultName || 'sns-file.txt')).replace(/[<>:"/\\|?*]/g, '-') || 'sns-file.txt';
-      const ext = path.extname(safeName).replace('.', '').toLowerCase();
-      const filters = ext === 'csv' ? [{ name: 'CSV file', extensions: ['csv'] }]
-        : ext === 'json' ? [{ name: 'SnS backup', extensions: ['json'] }] : undefined;
-      const result = await dialog.showSaveDialog(mainWindow, {
-        title: 'Save file',
-        defaultPath: path.join(app.getPath('documents'), safeName),
-        filters,
-      });
-      if (result.canceled || !result.filePath) return { ok: false, canceled: true };
-      fs.mkdirSync(path.dirname(result.filePath), { recursive: true });
-      fs.writeFileSync(result.filePath, String(payload.text ?? ''), 'utf8');
-      return { ok: true, path: result.filePath };
-    } catch (error) {
-      return { ok: false, error: error?.message || String(error) };
-    }
-  });
-
-  ipcMain.handle('sns:open-file', async (_event, payload = {}) => {
-    try {
-      const result = await dialog.showOpenDialog(mainWindow, {
-        title: payload.title || 'Open file',
-        properties: ['openFile'],
-        filters: Array.isArray(payload.filters) ? payload.filters : undefined,
-      });
-      if (result.canceled || !result.filePaths?.length) return { ok: false, canceled: true };
-      const filePath = result.filePaths[0];
-      return { ok: true, name: path.basename(filePath), path: filePath, text: fs.readFileSync(filePath, 'utf8') };
-    } catch (error) {
-      return { ok: false, error: error?.message || String(error) };
-    }
-  });
-
-  ipcMain.handle('sns:backup-db', async () => {
-    const backup = await createVerifiedBackup();
-    return backup ? { ok: true, backup } : { ok: false };
-  });
-
   ipcMain.handle('sns:printers', async () => {
     if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, printers: [], error: 'The POS window is not ready.' };
     try {
@@ -223,17 +148,26 @@ function registerDesktopIpc() {
   ipcMain.handle('sns:print-html', async (_event, payload = {}) => {
     const html = String(payload.html || '');
     if (!html) return { ok: false, error: 'Nothing to print.' };
-    const deviceName = String(payload.deviceName || '');
     const widthMm = Number(payload.widthMm) || 80;
     const heightMm = Number(payload.heightMm) || 0;
-    let pageSize = payload.pageSize || null;
-    if (!pageSize) {
-      if (widthMm === 210) pageSize = 'A4';
-      else if (heightMm > 0) pageSize = { width: Math.round(widthMm * 1000), height: Math.round(heightMm * 1000) };
+    const requestedPageSize = payload.pageSize || null;
+    const contentPx = Math.max(120, Math.round((widthMm * 96) / 25.4));
+    // Pick a printer when the app has none saved: use the receipt printer, not a
+    // random Windows default (which may be a label printer or a PDF printer).
+    let deviceName = String(payload.deviceName || '');
+    if (!deviceName && mainWindow && !mainWindow.isDestroyed()) {
+      try {
+        const raw = await mainWindow.webContents.getPrintersAsync();
+        const ranked = raw.map(rankPrinter).sort((a, b) => b.score - a.score);
+        const best = ranked.find((p) => p.active && (p.kind === '80' || p.kind === '58'));
+        if (best) deviceName = best.name;
+      } catch { /* use the Windows default printer */ }
     }
     const win = new BrowserWindow({
-      width: Math.max(360, Math.round((widthMm * 96) / 25.4) + 60),
-      height: 900,
+      width: contentPx,
+      height: 1200,
+      useContentSize: true,
+      frame: false,
       show: false,
       title: 'SnS PoS print',
       webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: false },
@@ -249,14 +183,30 @@ function registerDesktopIpc() {
         new Promise((resolve) => setTimeout(resolve, 3000)),
       ]);
       await new Promise((resolve) => setTimeout(resolve, 150));
+      // Measure the page at the real paper width. A receipt must use its full
+      // height, otherwise the printer shrinks or clips it into a small slip.
+      const measuredMm = await win.webContents.executeJavaScript(
+        "Math.ceil(Math.max(document.body ? document.body.scrollHeight : 0, document.documentElement.scrollHeight) * 25.4 / 96)",
+      ).catch(() => 0);
+      let pageSize = requestedPageSize;
+      if (!pageSize) {
+        if (widthMm === 210) pageSize = 'A4';
+        else {
+          const need = Math.max(heightMm, Number(measuredMm) || 0) + 2;
+          if (need > 0) pageSize = { width: Math.round(widthMm * 1000), height: Math.round(Math.min(3000, need) * 1000) };
+        }
+      } else if (typeof pageSize === 'object') {
+        pageSize = { width: Math.round(Number(pageSize.width)), height: Math.round(Number(pageSize.height)) };
+      }
       const options = {
         silent: true,
         printBackground: true,
-        margins: pageSize === 'A4' ? { marginType: 'default' } : { marginType: 'none' },
+        margins: { marginType: 'none' },
+        scaleFactor: 100,
         ...(deviceName ? { deviceName } : {}),
       };
       if (pageSize && typeof pageSize === 'object') {
-        options.pageSize = { width: Math.round(Number(pageSize.width)), height: Math.round(Number(pageSize.height)) };
+        options.pageSize = pageSize;
       } else if (typeof pageSize === 'string' && pageSize) {
         options.pageSize = pageSize;
       } else {
@@ -311,14 +261,18 @@ function createWindow(baseUrl) {
     win.show();
   });
   win.on('closed', () => { mainWindow = null; });
+  // Windows shutdown/logoff does not always reach will-quit. Save a backup now.
+  win.on('session-end', () => {
+    try { localServer?.createBackup('shutdown'); } catch { /* never block shutdown */ }
+  });
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//i.test(url) && !url.startsWith(baseUrl)) shell.openExternal(url);
+    if (/^(https?:\/\/|mailto:)/i.test(url) && !url.startsWith(baseUrl)) shell.openExternal(url);
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (event, url) => {
     if (!url.startsWith(baseUrl)) {
       event.preventDefault();
-      if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+      if (/^(https?:\/\/|mailto:)/i.test(url)) shell.openExternal(url);
     }
   });
   win.loadURL(baseUrl);

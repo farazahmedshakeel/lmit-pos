@@ -166,6 +166,27 @@ public static class SelfTestRunner
             await api.DeleteAsync($"/api/printers/{printerId}");
             log.Add("printers: create/list/status/delete ok");
 
+            // Movable and immovable assets: create, list, update and delete.
+            var movable = await api.PostAsync<AssetResponse>("/api/assets", new { kind = "movable", name = "Selftest fridge", category = "Equipment", branch_id = branchId, cost = 150000, current_value = 120000, status = "in_use" });
+            var assetId = movable.Asset?.Id ?? throw new Exception("Asset creation did not return an id.");
+            await api.PostAsync<AssetResponse>("/api/assets", new { kind = "immovable", name = "Selftest shop", category = "Building", branch_id = branchId, cost = 5000000, current_value = 5000000, status = "in_use" });
+            var assets = await api.GetAsync<AssetsResponse>($"/api/assets?branch={branchId}");
+            if (!assets.Assets.Any((a) => a.Id == assetId) || assets.Totals.Immovable <= 0) throw new Exception("Assets list is not correct.");
+            await api.PutAsync<AssetResponse>($"/api/assets/{assetId}", new { name = "Selftest fridge updated", current_value = 110000 });
+            await api.DeleteAsync($"/api/assets/{assetId}");
+            log.Add("assets: create/list/update/delete ok");
+
+            // Receipt templates must render content for both printer pipelines.
+            var sample = PrintService.SampleDetail("Selftest");
+            var receiptSettings = (await api.GetAsync<SettingsResponse>("/api/settings")).Settings;
+            var receiptDoc = PrintService.BuildReceiptFor(sample, receiptSettings);
+            if (receiptDoc.Blocks.Count == 0 || receiptDoc.PageWidth <= 0) throw new Exception("The receipt template is empty.");
+            var selftestBranchName = state.Branches.FirstOrDefault((b) => b.Id == branchId)?.Name ?? "";
+            var saleDoc = PrinterDispatch.BuildSaleDoc(sample, receiptSettings, selftestBranchName, false, "receipt");
+            if (saleDoc["items"] is not System.Text.Json.Nodes.JsonArray docItems || docItems.Count == 0 || saleDoc["totals"] is not System.Text.Json.Nodes.JsonArray docTotals || docTotals.Count == 0)
+                throw new Exception("The ESC/POS receipt document is missing items or totals.");
+            log.Add("receipt templates: ok");
+
             var backup = await Backend.Current.CreateBackupAsync();
             if (!backup.Ok || backup.Backup is null) throw new Exception("Verified database backup failed: " + backup.Message);
             log.Add("backup: " + backup.Backup.Name);
@@ -200,7 +221,7 @@ public static class SelfTestRunner
         window.RootHost.Content = shell;
         await Task.Delay(900);
         log.Add("ui: shell + dashboard loaded");
-        var keys = new[] { "pos", "products", "sales", "customers", "suppliers", "purchases", "cash", "expenses", "reports", "insights", "employees", "branches", "settings", "advanced", "dashboard" };
+        var keys = new[] { "pos", "products", "sales", "customers", "suppliers", "purchases", "cash", "expenses", "assets", "reports", "insights", "employees", "branches", "settings", "advanced", "dashboard" };
         foreach (var key in keys)
         {
             shell.ShowPageForTest(key);

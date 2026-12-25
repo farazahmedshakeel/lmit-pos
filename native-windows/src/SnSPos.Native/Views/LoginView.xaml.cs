@@ -99,10 +99,10 @@ public partial class LoginView : UserControl
         {
             if (_setup)
             {
-                object body = new { email = ident.ToLowerInvariant(), password = secret, storeUrl };
+                object body = new { url = storeUrl, email = ident.ToLowerInvariant(), secret };
                 try
                 {
-                    var setup = await _api.PostAsync<JsonElement>("/api/setup", body);
+                    var setup = await _api.PostAsync<JsonElement>("/local-cloud/enrol", body);
                     if (setup.ValueKind == JsonValueKind.Object
                         && setup.TryGetProperty("pending", out var pending)
                         && pending.ValueKind == JsonValueKind.True)
@@ -113,6 +113,10 @@ public partial class LoginView : UserControl
                             : message!);
                         return;
                     }
+                    if (setup.ValueKind == JsonValueKind.Object
+                        && setup.TryGetProperty("csrf", out var csrfProp)
+                        && csrfProp.ValueKind == JsonValueKind.String)
+                        _api.Csrf = csrfProp.GetString() ?? "";
                 }
                 catch (ApiException ex) when (ex.Code == "already_setup") { /* account exists on this computer: sign in */ }
                 _setup = false;
