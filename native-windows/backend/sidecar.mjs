@@ -27,6 +27,9 @@ function pickDataDir() {
   const candidates = process.platform === 'win32'
     ? [
         path.join(process.env.ProgramData || 'C:\\ProgramData', folderName),
+        // Same folder as the Electron app when ProgramData is not writable.
+        path.join(process.env.APPDATA || os.homedir(), folderName, 'data'),
+        path.join(process.env.APPDATA || os.homedir(), 'sns-pos-desktop', 'data'),
         path.join(process.env.LOCALAPPDATA || os.homedir(), folderName, 'data'),
       ]
     : [path.join(os.homedir(), '.sns-pos')];

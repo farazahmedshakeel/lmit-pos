@@ -18,6 +18,37 @@
     <SolidColorBrush x:Key="Ok" Color="#2F6B45" />
     <SolidColorBrush x:Key="Line" Color="#D8D5C9" />
 
+    <!-- Vector SnS app mark (same geometry as desktop/public/brand/favicon.svg). -->
+    <DrawingImage x:Key="AppMark">
+      <DrawingImage.Drawing>
+        <DrawingGroup>
+          <GeometryDrawing Brush="#0E2B2D">
+            <GeometryDrawing.Geometry>
+              <RectangleGeometry Rect="0,0,64,64" RadiusX="13" RadiusY="13" />
+            </GeometryDrawing.Geometry>
+          </GeometryDrawing>
+          <GeometryDrawing Brush="#38C6A5">
+            <GeometryDrawing.Geometry>
+              <PathGeometry Figures="M45 9 H54 V17 H43 L21 28 Q16 31 21 35 L42 45 Q49 49 43 54 L24 62 L10 55 L15 47 L24 51 L34 46 L16 37 Q7 32 12 23 L35 11 Q39 9 45 9Z" />
+            </GeometryDrawing.Geometry>
+          </GeometryDrawing>
+          <GeometryDrawing Brush="#F7F7F3">
+            <GeometryDrawing.Geometry>
+              <PathGeometry Figures="M40 8 H53 Q57 8 57 12 V24 H49 V16 H40Z" />
+            </GeometryDrawing.Geometry>
+          </GeometryDrawing>
+          <GeometryDrawing>
+            <GeometryDrawing.Pen>
+              <Pen Brush="#087A70" Thickness="2" StartLineCap="Round" EndLineCap="Round" />
+            </GeometryDrawing.Pen>
+            <GeometryDrawing.Geometry>
+              <PathGeometry Figures="M43 13 H53 M43 17 H53 M43 21 H50" />
+            </GeometryDrawing.Geometry>
+          </GeometryDrawing>
+        </DrawingGroup>
+      </DrawingImage.Drawing>
+    </DrawingImage>
+
     <Style TargetType="Window">
       <Setter Property="FontFamily" Value="Segoe UI, Noto Naskh Arabic, Arial" />
       <Setter Property="FontSize" Value="14" />

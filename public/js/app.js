@@ -1724,7 +1724,7 @@ function renderAuth() {
         : setup ? `<p class="muted auth-hint">${setupText('أول تشغيل لجهاز جديد يحتاج اتصالاً بالإنترنت لإكمال إنشاء الحساب.', 'The first setup on a new install needs an internet connection to create the account.')}</p>` : ''}
       <div class="err" id="auth-err" hidden></div>
       <form id="auth-form">
-        ${desktopSetup ? `<input type="text" id="auth-store" dir="ltr" autocomplete="off" placeholder="${ar ? 'رابط المتجر (اختياري)' : 'Store link (optional)'}">` : ''}
+        ${desktopSetup ? `<input type="url" id="auth-store" dir="ltr" autocomplete="off" required placeholder="${ar ? 'رابط المتجر (https://.../s/store)' : 'Store link (https://.../s/store)'}">` : ''}
         ${setup
           ? `<input type="email" id="auth-ident" autocomplete="email" dir="ltr" placeholder="${t('email')}" required value="${esc(state.invitedEmail || '')}">`
           : `<input type="text" id="auth-ident" autocomplete="username" dir="ltr" placeholder="${t('login_ident')}">`}

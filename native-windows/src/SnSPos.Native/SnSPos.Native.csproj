@@ -18,6 +18,7 @@
   </ItemGroup>
   <ItemGroup>
     <Resource Include="..\..\..\desktop\public\brand\social\sns-pos-primary-horizontal-trim.png" Link="Assets\logo.png" />
+    <Resource Include="..\..\..\desktop\public\brand\social\sns-pos-sidebar-dark-1700x780.png" Link="Assets\sidebar-logo.png" />
     <Resource Include="..\..\..\desktop\public\brand\app-icon-256x256.png" Link="Assets\icon.png" />
   </ItemGroup>
   <ItemGroup>

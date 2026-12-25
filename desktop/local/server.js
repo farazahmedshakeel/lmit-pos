@@ -582,6 +582,59 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       return done.ok;
     } catch { return false; }
   }
+  function localSalesCount() {
+    try { return Number(store.sqlite.exec('SELECT COUNT(*) AS n FROM sales').toArray()[0]?.n) || 0; } catch { return 0; }
+  }
+  // Copy the online store settings and data onto a fresh install after first sign-in.
+  async function pullSettingsFromCloud(c) {
+    if (!c.base || !c.cookie || typeof internetFetch !== 'function') return false;
+    const links = cloudEndpoints(c.base);
+    try {
+      const res = await fetchCloud(`${links.apiBase}/settings`, { headers: { cookie: c.cookie } });
+      if (!res.ok) { try { await res.arrayBuffer(); } catch { /* ignore */ } return false; }
+      const data = await res.json().catch(() => ({}));
+      const settings = data?.settings;
+      if (!settings || typeof settings !== 'object') return false;
+      for (const key of ['seller', 'store', 'receipt', 'alerts']) {
+        const value = settings[key];
+        if (value && typeof value === 'object' && !Array.isArray(value)) store.pos.setSetting(key, value);
+      }
+      if (typeof settings.prefix === 'string' && settings.prefix) store.pos.setSetting('prefix', settings.prefix);
+      const firstBranch = Array.isArray(data.branches) ? data.branches[0] : null;
+      if (firstBranch?.name) {
+        const only = store.sqlite.exec('SELECT id,name FROM branches').toArray();
+        if (only.length === 1 && ['SnS POS', 'Main branch'].includes(only[0].name))
+          store.sqlite.exec('UPDATE branches SET name=? WHERE id=?', String(firstBranch.name).slice(0, 120), only[0].id);
+      }
+      return true;
+    } catch { return false; }
+  }
+  async function pullBasicDataFromCloud(c) {
+    if (!c.base || !c.cookie || typeof internetFetch !== 'function') return false;
+    const links = cloudEndpoints(c.base);
+    try {
+      const res = await fetchCloud(`${links.apiBase}/sync/data`, { headers: { cookie: c.cookie } }, 20000);
+      if (!res.ok) { try { await res.arrayBuffer(); } catch { /* ignore */ } return false; }
+      const body = await res.json().catch(() => ({}));
+      const data = body?.data;
+      if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+      if (!Array.isArray(data.sales) && !Array.isArray(data.customers) && !data.settings) return false;
+      store.pos.restoreBackup({ name: 'cloud-sync' }, data);
+      return true;
+    } catch { return false; }
+  }
+  async function requestCloudDevice(base, cookie, csrf) {
+    let name = 'Windows PC';
+    try { name = os.hostname() || name; } catch { /* keep */ }
+    const res = await fetchCloud(`${base}/devices/request`, {
+      method: 'POST', headers: { 'content-type': 'application/json', cookie, 'x-csrf-token': csrf || '' },
+      body: JSON.stringify({ device_id: deviceId, name }),
+    }, 8000);
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 404 || res.status === 405) return { status: 'approved', legacy: true };
+    if (!res.ok) throw new Error(data?.error?.message || 'Could not send the computer request to the platform admin.');
+    return { status: data.status || data.device?.status || 'pending', deviceId };
+  }
   // ---------- end-of-day cloud sync ----------
   // The Windows app sends one small daily summary to the online store at the end
   // of the day. Sales are never uploaded one by one. A day that could not be
@@ -930,7 +983,11 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
             const info = await portal.json().catch(() => ({}));
             if (!portal.ok) {
               const code = info.error?.code || 'no_store';
-              reply(portal.status === 404 ? 404 : portal.status === 403 ? 403 : 400,
+              if (portal.status === 404) {
+                reply(400, { error: { code: 'store_link_required', message: 'Enter your store link. Open your store page in the browser and copy the address. It ends with /s/your-store.' } });
+                return;
+              }
+              reply(portal.status === 403 ? 403 : 400,
                 { error: { code, message: info.error?.message || 'No store is registered for this email. Check the email or contact support.' } });
               return;
             }
@@ -956,7 +1013,17 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
             body: JSON.stringify({ machine_id: deviceId, machine_name: deviceName }),
           });
           const actData = await activation.json().catch(() => ({}));
-          if (!activation.ok) {
+          let activated = activation.ok;
+          if (!activation.ok && (activation.status === 404 || activation.status === 405)) {
+            // Older online worker without machine binding: ask the platform admin to approve this computer.
+            const device = await requestCloudDevice(links.apiBase, cookie, data.csrf || '');
+            if (device.status !== 'approved') {
+              reply(202, { pending: true, code: 'device_pending', message: 'This new computer was sent to the platform admin for approval. After the admin accepts it, sign in again.' });
+              return;
+            }
+            activated = true;
+          }
+          if (!activated) {
             const code = actData.error?.code || 'activation_failed';
             const message = code === 'machine_bound'
               ? 'This store already works on another computer. View sales on the web, or ask support to move the store.'
@@ -966,10 +1033,16 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
           }
           const c = {
             base: links.apiBase, storeUrl: links.storeUrl, email, cookie, csrf: data.csrf || '',
-            setupSynced: false, lastSyncError: '', machineId: deviceId, machineName: deviceName,
+            // The store already exists online, so never push local default values over it.
+            setupSynced: true, lastSyncError: '', machineId: deviceId, machineName: deviceName,
             hasData: !!actData.hasData, storeName: actData.store_name || '',
           };
           writeCloud(c);
+          try {
+            const gotSettings = await pullSettingsFromCloud(c);
+            if (localSalesCount() === 0) await pullBasicDataFromCloud(c);
+            if (gotSettings) store.pos.setSetting('onboarding_done', true);
+          } catch { /* keep the account */ }
           store.pos.setSetting('account', { pass: await store.pos.hashPassword(password), email });
           lastOnlineAt = Date.now();
           saveOnline();

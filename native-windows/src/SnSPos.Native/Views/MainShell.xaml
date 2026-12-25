@@ -44,7 +44,7 @@
     <Border Grid.Column="0" Background="{StaticResource Forest900}">
       <DockPanel Margin="12,10">
         <StackPanel DockPanel.Dock="Top">
-          <Image Source="/Assets/logo.png" Height="38" Stretch="Uniform" Margin="0,2,0,2" />
+          <Image Source="pack://application:,,,/SnSPos.Native;component/Assets/sidebar-logo.png" Width="128" Height="79" Stretch="Uniform" HorizontalAlignment="Center" Margin="0,2,0,2" />
           <TextBlock x:Name="EditionText" Foreground="{StaticResource Brass300}" FontSize="11" HorizontalAlignment="Center" />
         </StackPanel>
         <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
@@ -86,7 +86,10 @@
             <ComboBox x:Name="BranchBox" Width="170" Margin="0,0,10,0" Visibility="Collapsed" SelectionChanged="BranchBox_SelectionChanged" />
             <TextBlock x:Name="BranchText" Foreground="{StaticResource Muted}" FontSize="13" VerticalAlignment="Center" FlowDirection="LeftToRight" />
           </StackPanel>
-          <TextBlock x:Name="TitleText" FontSize="21" FontWeight="Bold" VerticalAlignment="Center" />
+          <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+            <Image Source="{StaticResource AppMark}" Width="26" Height="26" Stretch="Uniform" Margin="0,0,8,0" />
+            <TextBlock x:Name="TitleText" FontSize="21" FontWeight="Bold" VerticalAlignment="Center" />
+          </StackPanel>
         </DockPanel>
       </Border>
       <ContentControl x:Name="PageHost" Margin="16" />

@@ -1,12 +1,15 @@
 <Window x:Class="SnSPos.Native.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="SnS PoS" Height="900" Width="1440" MinHeight="700" MinWidth="1024"
-        WindowStartupLocation="CenterScreen" Background="#0E2B2D">
+        Title="SnS PoS" Width="1280" Height="800" MinWidth="900" MinHeight="560"
+        WindowState="Maximized" WindowStartupLocation="CenterScreen"
+        Icon="pack://application:,,,/SnSPos.Native;component/Assets/icon.png"
+        Background="#0E2B2D">
   <Grid>
     <ContentControl x:Name="RootHost" />
     <Border x:Name="LoadingLayer" Background="#0E2B2D">
       <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+        <Image Source="{StaticResource AppMark}" Width="76" Height="76" Stretch="Uniform" Margin="0,0,0,16" />
         <TextBlock Text="SnS PoS" Foreground="#E8CFA4" FontSize="30" FontWeight="Bold" HorizontalAlignment="Center" />
         <TextBlock x:Name="LoadingText" Text="Starting..." Foreground="#E2E0D6" Margin="0,14,0,0" HorizontalAlignment="Center" />
       </StackPanel>
