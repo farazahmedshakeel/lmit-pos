@@ -531,7 +531,7 @@ export class Pos extends DurableObject {
   }
   receiptSettings() {
     const receipt = { ...DEFAULT_SETTINGS.receipt, ...this.getSetting('receipt') };
-    if (!['80', 'a4'].includes(receipt.width)) receipt.width = '80';
+    if (!['80', '58', 'a4'].includes(receipt.width)) receipt.width = '80';
     if (!['auto', 'ar', 'en'].includes(receipt.lang)) receipt.lang = 'auto';
     return receipt;
   }
@@ -1576,7 +1576,7 @@ export class Pos extends DurableObject {
             thank_you_ar: this.vStr(r.thank_you_ar ?? current.thank_you_ar ?? '', 'thank_you_ar', { max: 160 }),
             thank_you_en: this.vStr(r.thank_you_en ?? current.thank_you_en ?? '', 'thank_you_en', { max: 160 }),
             show_logo: r.show_logo ?? current.show_logo,
-            width: ['80', 'a4'].includes(r.width) ? r.width : current.width,
+            width: ['80', '58', 'a4'].includes(r.width) ? r.width : current.width,
             font: ['s', 'm', 'l'].includes(r.font) ? r.font : current.font,
             lang: ['auto', 'ar', 'en'].includes(r.lang) ? r.lang : current.lang,
             layout: ['classic', 'compact', 'modern'].includes(r.layout) ? r.layout : current.layout,

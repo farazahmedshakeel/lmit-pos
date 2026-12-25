@@ -3370,7 +3370,7 @@ async function waitForReceiptAssets(root) {
 async function printReceiptDocument(settings, root) {
   await waitForReceiptAssets(root);
   if (settings.receipt?.width === 'a4') applyPrintPage('a4');
-  else applyPrintPage('80', receiptPageHeightMm(root));
+  else applyPrintPage(settings.receipt?.width === '58' ? '58' : '80', receiptPageHeightMm(root));
   await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   window.print();
 }
@@ -3399,9 +3399,10 @@ async function printSaleReceiptDirect(sale, items, settings = state.settings, op
   const t2 = (a, e) => (state.lang === 'ar' ? a : e);
   const net = printing ? await printing.printSaleReceipt(sale, items, { duplicate }) : { fallback: true };
   if (!net.fallback) {
-    if (net.ok) toast(net.duplicate ? net.message : t2('تمت الطباعة', 'Printed'));
-    else toast(net.error || t2('تعذرت الطباعة. راجع الطابعة في الإعدادات.', 'The print did not start. Check the printer in Settings.'), true);
-    return !!net.ok;
+    if (net.ok) { toast(net.duplicate ? net.message : t2('تمت الطباعة', 'Printed')); return true; }
+    // A network printer that did not answer must not block the Windows printer.
+    // The printing service already showed the network error once.
+    if (!(printing?.isDesktop?.() && window.snsDesktop?.printHtml)) return false;
   }
   const temp = document.createElement('div');
   temp.innerHTML = receiptHtml(sale, items, settings);
@@ -5549,7 +5550,7 @@ async function handoverForm(done) {
   });
 }
 
-function printClosing(session) {
+async function printClosing(session) {
   if (!session) return;
   const settings = state.settings.seller || {};
   const html = `<!doctype html><html dir="${state.lang === 'ar' ? 'rtl' : 'ltr'}"><head><meta charset="utf-8">
@@ -5579,24 +5580,32 @@ function printClosing(session) {
     </table>
     <div class="sns-doc-foot">SnS POS · Every sale, clearly managed.</div>
     <script>window.onload=()=>window.print();</script></body></html>`;
-  const send = async () => {
-    // A network printer configured for this branch receives a structured register report.
-    if (printing) {
-      const printer = printing.defaultPrinter(state.branchId);
-      if (printer && printer.transport !== 'browser') {
-        const res = await printing.printDocument(printer, printing.buildReportDoc(session), { type: 'register_report' });
-        if (res.ok) toast(state.lang === 'ar' ? 'تمت طباعة تقرير الصندوق' : 'Register report printed');
-        return;
-      }
-    }
-    await openPaperPrint(html, false);
-  };
   const fail = (e) => toast(e?.message || (state.lang === 'ar' ? 'تعذرت الطباعة' : 'The print did not start'), true);
-  if (printing && printing.getPreview && printing.getPreview('report')) {
-    showPrintPreview({ title: state.lang === 'ar' ? 'معاينة تقرير الصندوق' : 'Register report preview', html, lang: state.lang, onPrint: () => { send().catch(fail); } });
+  const previewOn = !!(printing && printing.getPreview && printing.getPreview('report'));
+  const netPrinter = printing ? printing.defaultPrinter(state.branchId) : null;
+  // A network printer configured for this branch receives a structured register report.
+  if (netPrinter && netPrinter.transport !== 'browser') {
+    const sendNet = async () => {
+      const res = await printing.printDocument(netPrinter, printing.buildReportDoc(session), { type: 'register_report' });
+      if (res.ok) toast(state.lang === 'ar' ? 'تمت طباعة تقرير الصندوق' : 'Register report printed');
+    };
+    if (previewOn) {
+      showPrintPreview({ title: state.lang === 'ar' ? 'معاينة تقرير الصندوق' : 'Register report preview', html, lang: state.lang, onPrint: () => { sendNet().catch(fail); } });
+      return;
+    }
+    try { await sendNet(); } catch (e) { fail(e); }
     return;
   }
-  send().catch(fail);
+  // Choose the paper before the preview so the preview matches the printed document.
+  const paper = await pickPaper(state.lang);
+  if (!paper) return;
+  const styled = withPaper(html, paper, false);
+  const sendPaper = async () => { await openPaperPrint(html, false, paper, true); };
+  if (previewOn) {
+    showPrintPreview({ title: state.lang === 'ar' ? 'معاينة تقرير الصندوق' : 'Register report preview', html: styled, lang: state.lang, onPrint: () => { sendPaper().catch(fail); } });
+    return;
+  }
+  await sendPaper().catch(fail);
 }
 
 // ---------- employees ----------
@@ -6028,8 +6037,8 @@ function printReport() {
     <script>window.onload=()=>window.print();</script></body></html>`;
   openPaperPrint(html, true);
 }
-async function openPaperPrint(html, stack) {
-  const paper = await pickPaper(state.lang);
+async function openPaperPrint(html, stack, fixedPaper = null, skipPreview = false) {
+  const paper = fixedPaper || await pickPaper(state.lang);
   if (!paper) return;
   const styled = withPaper(html, paper, stack);
   const send = async () => {
@@ -6048,7 +6057,7 @@ async function openPaperPrint(html, stack) {
     w.document.write(styled);
     w.document.close();
   };
-  if (printing && printing.getPreview && printing.getPreview('report')) {
+  if (!skipPreview && printing && printing.getPreview && printing.getPreview('report')) {
     showPrintPreview({
       title: state.lang === 'ar' ? 'معاينة التقرير' : 'Report preview',
       html: styled,
@@ -6338,17 +6347,31 @@ function wireTaxReturn() {
   document.getElementById('tax-print')?.addEventListener('click', async () => {
     if (!state.taxReport) return;
     const html = taxReportHtml(state.taxReport);
-    const send = async () => {
-      if (printing && printing.isDesktop && printing.isDesktop()) {
+    const desktop = !!(printing && printing.isDesktop && printing.isDesktop());
+    const previewOn = !!(printing && printing.getPreview && printing.getPreview('report'));
+    const fail = (e) => toast(e?.message || setupText('تعذرت الطباعة', 'The print did not start'), true);
+    if (desktop) {
+      const send = async () => {
         const res = await printing.printWithWindowsPrinter(html, { deviceName: printing.getWindowsPrinter(), widthMm: 210 });
         toast(res.ok ? setupText('تم إرسال الإقرار للطباعة', 'Tax return sent to the printer') : (res.error || setupText('تعذرت الطباعة', 'The print did not start')), !res.ok);
-      } else openPaperPrint(html, true);
-    };
-    if (printing && printing.getPreview && printing.getPreview('report')) {
-      showPrintPreview({ title: setupText('معاينة الإقرار الضريبي', 'VAT return preview'), html, lang: state.lang, onPrint: () => { send().catch((e) => toast(e?.message || 'The print did not start', true)); } });
+      };
+      if (previewOn) {
+        showPrintPreview({ title: setupText('معاينة الإقرار الضريبي', 'VAT return preview'), html, lang: state.lang, onPrint: () => { send().catch(fail); } });
+        return;
+      }
+      await send();
       return;
     }
-    await send();
+    // Choose the paper before the preview so the preview matches the printed document.
+    const paper = await pickPaper(state.lang);
+    if (!paper) return;
+    const webHtml = html.replace('</body>', '<script>window.onload=()=>window.print();</script></body>');
+    const styled = withPaper(webHtml, paper, true);
+    if (previewOn) {
+      showPrintPreview({ title: setupText('معاينة الإقرار الضريبي', 'VAT return preview'), html: styled, lang: state.lang, onPrint: () => { openPaperPrint(webHtml, true, paper, true).catch(fail); } });
+      return;
+    }
+    await openPaperPrint(webHtml, true, paper, true).catch(fail);
   });
   document.getElementById('tax-csv')?.addEventListener('click', () => {
     if (!state.taxReport) return;
@@ -6449,6 +6472,8 @@ wireSettings = function () {
 
 // ---------- router wiring ----------
 document.addEventListener('keydown', (event) => {
+  // The preview overlay handles its own Escape key. Do not close a form under it.
+  if (document.querySelector('.print-preview-back')) return;
   const orig = event.target;
   const inField = orig instanceof HTMLElement && (orig.matches('input,textarea,select') || orig.isContentEditable);
   if (inField && $modal.innerHTML) {

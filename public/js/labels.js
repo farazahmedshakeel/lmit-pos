@@ -117,8 +117,8 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
     const makeHtml = (forPreview) => {
       const guideCss = forPreview
         ? (sheet
-          ? 'body{background:#e9e6dd;padding:4mm}.lb{outline:.2mm dashed #999}'
-          : 'body{background:#e9e6dd;padding:4mm;display:flex;flex-direction:column;align-items:center;gap:2mm}.lb{outline:.2mm dashed #999}')
+          ? 'body{background:#e9e6dd;padding:6mm}.sheet{box-sizing:border-box;width:210mm;min-height:297mm;background:#fff;box-shadow:0 0 0 .2mm #bbb;margin:0 auto}.lb{outline:.2mm dashed #999}'
+          : 'body{background:#e9e6dd;padding:4mm;display:flex;flex-direction:column;align-items:center}.lb{outline:.2mm dashed #999}')
         : '';
       return `<!doctype html><html dir="${ar ? 'rtl' : 'ltr'}"><head><meta charset="utf-8"><title>${L('ملصقات', 'Labels')}</title><style>body{margin:0}${css}${pageCss}${guideCss}</style></head><body>${sheet ? `<div class="sheet">${labels}</div>` : labels}</body></html>`;
     };
