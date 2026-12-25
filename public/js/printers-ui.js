@@ -123,7 +123,7 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
     if (!can('settings.manage')) return '';
     const list = state.printers || [];
     const desktop = isDesktop();
-    const mode = printing.getPrintMode?.() || 'auto';
+    const pv = (kind, label) => `<label><input type="checkbox" data-print-preview="${kind}" ${printing.getPreview?.(kind) ? 'checked' : ''}> ${label}</label>`;
     const winCard = desktop ? `<div class="card" id="win-printers-card">
       <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
         <div><h2 style="margin:0">${L('طابعات Windows', 'Windows printers')}</h2>
@@ -131,10 +131,11 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
         <button class="btn line sm" id="wp-refresh">${L('تحديث', 'Refresh')}</button>
       </div>
       <div class="wpr-list" id="wp-list">${sysLoaded || sysLoading ? winListHtml() : `<p class="muted">${L('جار قراءة طابعات Windows...', 'Reading Windows printers...')}</p>`}</div>
-      <div class="print-mode-row" role="radiogroup" aria-label="${L('وقت المعاينة', 'Print preview timing')}">
-        <span>${L('الطباعة', 'Printing')}</span>
-        <label><input type="radio" name="print-mode" value="auto" ${mode === 'auto' ? 'checked' : ''}> ${L('في الخلفية مباشرة', 'Print in background')}</label>
-        <label><input type="radio" name="print-mode" value="preview" ${mode === 'preview' ? 'checked' : ''}> ${L('اعرض المعاينة أولاً', 'Show preview first')}</label>
+      <div class="print-mode-row print-preview-row">
+        <span>${L('معاينة قبل الطباعة', 'Preview before printing')}</span>
+        ${pv('receipt', L('الإيصال', 'Receipt'))}
+        ${pv('label', L('الملصقات', 'Labels'))}
+        ${pv('report', L('التقارير', 'Reports'))}
       </div>
       <p class="muted" style="font-size:12px;margin:6px 0 0">${L('الطابعة المختارة: ', 'Selected printer: ')}<b id="wp-chosen">${esc(printing.getWindowsPrinter?.() || L('الطابعة الافتراضية في Windows', 'Windows default printer'))}</b></p>
     </div>` : '';
@@ -362,10 +363,15 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
       const res = await printing.printWithWindowsPrinter(html, { deviceName: name, widthMm: w, heightMm: h });
       toast(res.ok ? L('تم إرسال صفحة الاختبار', 'Test page sent') : (res.error || L('تعذرت الطباعة', 'The print did not start')), !res.ok);
     }));
-    document.querySelectorAll('input[name="print-mode"]').forEach((el) => el.addEventListener('change', () => {
-      printing.setPrintMode(el.value);
-      toast(el.value === 'preview' ? L('ستظهر المعاينة قبل الطباعة', 'The receipt preview will show first') : L('ستُطبع الإيصالات في الخلفية', 'Receipts will print in the background'));
-    }));
+    document.querySelectorAll('[data-print-preview]').forEach((el) => {
+      if (el.dataset.ppBound) return;
+      el.dataset.ppBound = '1';
+      el.addEventListener('change', () => {
+        printing.setPreview?.(el.dataset.printPreview, el.checked);
+        document.querySelectorAll(`[data-print-preview="${el.dataset.printPreview}"]`).forEach((x) => { x.checked = el.checked; });
+        toast(el.checked ? L('ستظهر المعاينة قبل الطباعة', 'The preview will show before printing') : L('سيتم الطباعة مباشرة', 'It will print directly'));
+      });
+    });
     document.querySelectorAll('[data-pq]').forEach((b) => b.addEventListener('click', () => {
       const box = document.getElementById('pq-hint');
       if (!box) return;

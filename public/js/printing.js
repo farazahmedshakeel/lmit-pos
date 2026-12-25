@@ -42,7 +42,32 @@ export function getPrintMode() {
   try { return localStorage.getItem(PRINT_MODE_KEY) === 'preview' ? 'preview' : 'auto'; } catch { return 'auto'; }
 }
 export function setPrintMode(mode) {
-  try { localStorage.setItem(PRINT_MODE_KEY, mode === 'preview' ? 'preview' : 'auto'); } catch { /* ignore */ }
+  try {
+    const m = mode === 'preview' ? 'preview' : 'auto';
+    localStorage.setItem(PRINT_MODE_KEY, m);
+    localStorage.setItem(PREVIEW_KEYS.receipt, m === 'preview' ? '1' : '0');
+  } catch { /* ignore */ }
+}
+// Independent print preview switches: receipt, report and label.
+const PREVIEW_KEYS = { receipt: 'pos_preview_receipt', report: 'pos_preview_report', label: 'pos_preview_label' };
+export function getPreview(kind) {
+  try {
+    const key = PREVIEW_KEYS[kind];
+    if (!key) return false;
+    const v = localStorage.getItem(key);
+    if (v === '1') return true;
+    if (v === '0') return false;
+    // First run after upgrade: keep the old receipt preview choice.
+    return kind === 'receipt' && getPrintMode() === 'preview';
+  } catch { return false; }
+}
+export function setPreview(kind, on) {
+  try {
+    const key = PREVIEW_KEYS[kind];
+    if (!key) return;
+    localStorage.setItem(key, on ? '1' : '0');
+    if (kind === 'receipt') localStorage.setItem(PRINT_MODE_KEY, on ? 'preview' : 'auto');
+  } catch { /* ignore */ }
 }
 export async function listWindowsPrinters() {
   if (!isDesktopPOS()) return { ok: false, printers: [], error: 'System printers are available in the Windows app.' };
@@ -495,7 +520,7 @@ export function initPrinting(ctx) {
     dispatch, runJob, printSaleReceipt, printDocument, retryJob, testReceipt,
     eposXml, starXml, getAgentConfig, setAgentConfig,
     isDesktop: isDesktopPOS, listSystemPrinters: listWindowsPrinters, printWithWindowsPrinter,
-    getWindowsPrinter, setWindowsPrinter, getPrintMode, setPrintMode,
+    getWindowsPrinter, setWindowsPrinter, getPrintMode, setPrintMode, getPreview, setPreview,
   };
 }
 

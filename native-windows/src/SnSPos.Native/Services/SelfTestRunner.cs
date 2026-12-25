@@ -306,10 +306,42 @@ public static class SelfTestRunner
             log.Add("ui receipt preview: width switch, QR and live rebuild ok");
             await Task.Delay(100);
         }
+        // Print preview switches: independent values must survive a save/reload cycle.
+        {
+            var prefs = UiPrefs.Current;
+            var oldReceipt = prefs.ReceiptPreview;
+            var oldLabel = prefs.LabelPreview;
+            var oldReport = prefs.ReportPreview;
+            var oldMode = prefs.PrintMode;
+            prefs.SetPreview("receipt", true);
+            prefs.SetPreview("label", false);
+            prefs.SetPreview("report", true);
+            prefs.Save();
+            UiPrefs.Reload();
+            if (!UiPrefs.Current.ShowReceiptPreview || UiPrefs.Current.ShowLabelPreview || !UiPrefs.Current.ShowReportPreview)
+                throw new Exception("Print preview settings did not persist after reload.");
+            UiPrefs.Current.SetPreview("receipt", false);
+            UiPrefs.Current.SetPreview("label", true);
+            UiPrefs.Current.SetPreview("report", false);
+            UiPrefs.Current.Save();
+            UiPrefs.Reload();
+            if (UiPrefs.Current.ShowReceiptPreview || !UiPrefs.Current.ShowLabelPreview || UiPrefs.Current.ShowReportPreview)
+                throw new Exception("Print preview settings are not independent.");
+            var restore = UiPrefs.Current;
+            restore.ReceiptPreview = oldReceipt;
+            restore.LabelPreview = oldLabel;
+            restore.ReportPreview = oldReport;
+            restore.PrintMode = oldMode;
+            restore.Save();
+            UiPrefs.Reload();
+            log.Add("print preview prefs: independent switches persist across reload ok");
+        }
         // New native windows build without errors (not shown).
         foreach (var (name, factory) in new (string, Func<Window>)[]
         {
             ("label designer", () => new LabelDesignerWindow(session)),
+            ("label roll preview", () => new LabelRollPreviewWindow(null, new[] { new Product { Id = 1, NameAr = "منتج", NameEn = "Item", Barcode = "123456789012", Price = 1150 } }, new LabelPrefs(), session.Settings)),
+            ("document preview", () => new DocumentPreviewWindow(null, "Preview test", PrintService.BuildReceiptFor(PrintService.SampleDetail("Selftest"), session.Settings), () => false)),
             ("printers", () => new PrintersWindow(session)),
             ("automation", () => new AutomationWindow(session)),
             ("alerts", () => new AlertsWindow(session)),

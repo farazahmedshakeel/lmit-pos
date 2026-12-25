@@ -22,6 +22,24 @@ public sealed class UiPrefs
 {
     [JsonPropertyName("windows_printer")] public string WindowsPrinter { get; set; } = "";
     [JsonPropertyName("print_mode")] public string PrintMode { get; set; } = "auto";
+    // Three independent preview switches. Null means "not saved yet": the receipt
+    // switch then falls back to the old print mode so existing installs keep their choice.
+    [JsonPropertyName("receipt_preview")] public bool? ReceiptPreview { get; set; }
+    [JsonPropertyName("label_preview")] public bool? LabelPreview { get; set; }
+    [JsonPropertyName("report_preview")] public bool? ReportPreview { get; set; }
+    [JsonIgnore] public bool ShowReceiptPreview => ReceiptPreview ?? (PrintMode == "preview");
+    [JsonIgnore] public bool ShowLabelPreview => LabelPreview ?? false;
+    [JsonIgnore] public bool ShowReportPreview => ReportPreview ?? false;
+
+    public void SetPreview(string kind, bool on)
+    {
+        switch (kind)
+        {
+            case "receipt": ReceiptPreview = on; PrintMode = on ? "preview" : "auto"; break;
+            case "label": LabelPreview = on; break;
+            case "report": ReportPreview = on; break;
+        }
+    }
     [JsonPropertyName("agent_url")] public string AgentUrl { get; set; } = "http://127.0.0.1:17890";
     [JsonPropertyName("agent_token")] public string AgentToken { get; set; } = "";
     [JsonPropertyName("label")] public LabelPrefs Label { get; set; } = new();

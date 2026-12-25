@@ -69,7 +69,8 @@ public partial class SalesView : UserControl
     {
         var detail = await GetSelectedDetailAsync();
         if (detail is null) return;
-        PrintService.PrintReceipt(Window.GetWindow(this), detail, _session.Settings);
+        var err = await ReceiptPrinting.PrintWithPreviewAsync(Window.GetWindow(this), _session, detail);
+        if (!string.IsNullOrWhiteSpace(err)) StatusText.Text = err;
     }
 
     private async void Void_Click(object sender, RoutedEventArgs e)

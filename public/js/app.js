@@ -5,6 +5,7 @@ import { pickPaper, withPaper, thermalCss } from './paper.js';
 import { initOffline, newRef, enqueue, pendingCount } from './offline.js';
 import { parseProductRows } from './import.js';
 import { initPrinting } from './printing.js';
+import { showPrintPreview } from './print-preview.js';
 import { initPrintersUI } from './printers-ui.js';
 import { initAlerts } from './alerts.js';
 import { initRecovery } from './recovery.js';
@@ -2497,7 +2498,7 @@ function wirePos() {
   document.getElementById('cart-resume')?.addEventListener('click', pendingInvoicesModal);
   document.getElementById('pos-print')?.addEventListener('click', f2Action);
   document.getElementById('pos-reprint')?.addEventListener('click', () => {
-    if (state.lastSale?.sale) showReceipt(state.lastSale.sale, state.lastSale.items, true);
+    if (state.lastSale?.sale) printOrPreviewReceipt(state.lastSale.sale, state.lastSale.items);
     else toast(t('no_data'), true);
   });
   document.getElementById('pos-cash')?.addEventListener('click', openCashPanel);
@@ -2795,7 +2796,7 @@ function openRegisterForm(done) {
 function f2Action() {
   if (state.cart.length) return checkout();
   if (state.lastSale?.sale) {
-    showReceipt(state.lastSale.sale, state.lastSale.items, true);
+    printOrPreviewReceipt(state.lastSale.sale, state.lastSale.items);
     return;
   }
   toast(t('pos_empty'), true);
@@ -2825,7 +2826,8 @@ async function previousInvoicesModal() {
     document.querySelectorAll('[data-print-sale],[data-view-sale]').forEach((b) => b.addEventListener('click', async () => {
       try {
         const detail = await api('GET', `/api/sales/${b.dataset.printSale || b.dataset.viewSale}`);
-        showReceipt(detail.sale, detail.items);
+        if (b.dataset.printSale) await printOrPreviewReceipt(detail.sale, detail.items);
+        else showReceipt(detail.sale, detail.items);
       } catch (e) { toast(e.message, true); }
     }));
   } catch (e) { toast(e.message, true); }
@@ -2999,10 +3001,7 @@ async function submitSale(extra = {}, opts = {}) {
     await loadData();
     render();
     if (opts.silentReceipt) toast(t('sale_completed'));
-    else {
-      const preview = printing && printing.getPrintMode && printing.getPrintMode() === 'preview';
-      showReceipt(res.sale, res.items, !preview);
-    }
+    else await printOrPreviewReceipt(res.sale, res.items);
     // The completed bill is no longer an open draft.
     try { recovery?.clear(); } catch { /* ignore */ }
   } catch (e) {
@@ -3393,6 +3392,50 @@ async function standaloneReceiptHtml(settings, root) {
   // standalone receipt inside that wrapper and force it visible for printing.
   const fixCss = `@media print{body>*{display:block!important}.receipt{width:${width}mm!important;max-width:none!important;margin:0!important;border:0!important;box-shadow:none!important}}`;
   return `<!doctype html><html><head><meta charset="utf-8"><style>${receiptCssCache}\n${pageCss}\n${bodyCss}\n${fixCss}</style></head><body><div id="modal-root">${root.outerHTML}</div></body></html>`;
+}
+
+async function printSaleReceiptDirect(sale, items, settings = state.settings, opts = {}) {
+  const duplicate = !!opts.duplicate;
+  const t2 = (a, e) => (state.lang === 'ar' ? a : e);
+  const net = printing ? await printing.printSaleReceipt(sale, items, { duplicate }) : { fallback: true };
+  if (!net.fallback) {
+    if (net.ok) toast(net.duplicate ? net.message : t2('تمت الطباعة', 'Printed'));
+    else toast(net.error || t2('تعذرت الطباعة. راجع الطابعة في الإعدادات.', 'The print did not start. Check the printer in Settings.'), true);
+    return !!net.ok;
+  }
+  const temp = document.createElement('div');
+  temp.innerHTML = receiptHtml(sale, items, settings);
+  const root = temp.firstElementChild;
+  if (!root) { toast(t2('لا يوجد إيصال للطباعة.', 'There is no receipt to print.'), true); return false; }
+  if (printing && printing.isDesktop && printing.isDesktop() && window.snsDesktop?.printHtml) {
+    temp.style.cssText = 'position:fixed;left:-9999px;top:0;visibility:hidden';
+    document.body.appendChild(temp);
+    try {
+      const html = await standaloneReceiptHtml(settings, root);
+      if (!html) throw new Error(t2('لا يوجد إيصال للطباعة.', 'There is no receipt to print.'));
+      const widthMm = settings.receipt?.width === 'a4' ? 210 : settings.receipt?.width === '58' ? 58 : 80;
+      const heightMm = settings.receipt?.width === 'a4' ? 0 : receiptPageHeightMm(root);
+      const res = await printing.printWithWindowsPrinter(html, { deviceName: printing.getWindowsPrinter(), widthMm, heightMm });
+      if (res && res.ok) { toast(t2('تمت الطباعة', 'Printed')); return true; }
+      toast((res && res.error) || t2('تعذرت الطباعة. راجع الطابعة في الإعدادات.', 'The print did not start. Check the printer in Settings.'), true);
+      return false;
+    } catch (e) {
+      toast(e?.message || t2('تعذرت الطباعة. راجع الطابعة في الإعدادات.', 'The print did not start. Check the printer in Settings.'), true);
+      return false;
+    } finally { temp.remove(); }
+  }
+  // Plain web page: the system print dialog is the only print path.
+  showReceipt(sale, items, true, settings);
+  return true;
+}
+
+async function printOrPreviewReceipt(sale, items, opts = {}) {
+  const settings = opts.settings || state.settings;
+  if (printing && printing.getPreview && printing.getPreview('receipt')) {
+    showReceipt(sale, items, false, settings);
+    return true;
+  }
+  return printSaleReceiptDirect(sale, items, settings, opts);
 }
 
 function showReceipt(sale, items, autoPrint = false, settings = state.settings) {
@@ -4303,12 +4346,13 @@ function viewSettings() {
 
     ${can('settings.manage') ? `<section class="${panel('receipt')} settings-block" data-spanel="receipt" id="settings-receipt">
       ${sectionHead('03', t('settings_group_receipt'), t('settings_group_receipt_hint'))}
-      <div class="card" style="margin-bottom:10px">
-        <h2>${setupText('معاينة الإيصال قبل الطباعة', 'Receipt preview before printing')}</h2>
-        <p class="muted" style="font-size:12.5px">${setupText('اختر هل يظهر الإيصال أولاً للمعاينة أم يُطبع مباشرة في الخلفية.', 'Choose if the receipt shows first for review or prints directly in the background.')}</p>
-        <div class="print-mode-row" role="radiogroup" aria-label="${setupText('معاينة الإيصال', 'Receipt preview')}">
-          <label><input type="radio" name="receipt-preview-mode" value="preview" ${printing && printing.getPrintMode && printing.getPrintMode() === 'preview' ? 'checked' : ''}> ${setupText('إظهار المعاينة قبل الطباعة', 'Show preview before printing')}</label>
-          <label><input type="radio" name="receipt-preview-mode" value="auto" ${!printing || !printing.getPrintMode || printing.getPrintMode() !== 'preview' ? 'checked' : ''}> ${setupText('الطباعة في الخلفية', 'Print in the background')}</label>
+      <div class="card" style="margin-bottom:10px" id="print-preview-settings">
+        <h2>${setupText('معاينات الطباعة', 'Print previews')}</h2>
+        <p class="muted" style="font-size:12.5px">${setupText('اختر لكل نوع هل يظهر أولاً للمعاينة أم يُطبع مباشرة. تُحفظ الإعدادات على هذا الجهاز.', 'Choose for each type if it shows first for review or prints directly. Settings are saved on this device.')}</p>
+        <div class="print-mode-row print-preview-row">
+          <label><input type="checkbox" data-print-preview="receipt" ${printing && printing.getPreview && printing.getPreview('receipt') ? 'checked' : ''}> ${setupText('معاينة إيصال العميل قبل الطباعة', 'Customer receipt preview before printing')}</label>
+          <label><input type="checkbox" data-print-preview="label" ${printing && printing.getPreview && printing.getPreview('label') ? 'checked' : ''}> ${setupText('معاينة ملصقات المنتجات قبل الطباعة', 'Label print preview before printing')}</label>
+          <label><input type="checkbox" data-print-preview="report" ${printing && printing.getPreview && printing.getPreview('report') ? 'checked' : ''}> ${setupText('معاينة التقارير قبل الطباعة', 'Report print preview before printing')}</label>
         </div>
       </div>
       ${designerCard()}
@@ -5507,15 +5551,6 @@ async function handoverForm(done) {
 
 function printClosing(session) {
   if (!session) return;
-  // A network printer configured for this branch receives a structured register report.
-  if (printing) {
-    const printer = printing.defaultPrinter(state.branchId);
-    if (printer && printer.transport !== 'browser') {
-      printing.printDocument(printer, printing.buildReportDoc(session), { type: 'register_report' })
-        .then((res) => { if (res.ok) toast(state.lang === 'ar' ? 'تمت طباعة تقرير الصندوق' : 'Register report printed'); });
-      return;
-    }
-  }
   const settings = state.settings.seller || {};
   const html = `<!doctype html><html dir="${state.lang === 'ar' ? 'rtl' : 'ltr'}"><head><meta charset="utf-8">
     <title>${t('closing_report')}</title><style>
@@ -5544,7 +5579,24 @@ function printClosing(session) {
     </table>
     <div class="sns-doc-foot">SnS POS · Every sale, clearly managed.</div>
     <script>window.onload=()=>window.print();</script></body></html>`;
-  openPaperPrint(html, false);
+  const send = async () => {
+    // A network printer configured for this branch receives a structured register report.
+    if (printing) {
+      const printer = printing.defaultPrinter(state.branchId);
+      if (printer && printer.transport !== 'browser') {
+        const res = await printing.printDocument(printer, printing.buildReportDoc(session), { type: 'register_report' });
+        if (res.ok) toast(state.lang === 'ar' ? 'تمت طباعة تقرير الصندوق' : 'Register report printed');
+        return;
+      }
+    }
+    await openPaperPrint(html, false);
+  };
+  const fail = (e) => toast(e?.message || (state.lang === 'ar' ? 'تعذرت الطباعة' : 'The print did not start'), true);
+  if (printing && printing.getPreview && printing.getPreview('report')) {
+    showPrintPreview({ title: state.lang === 'ar' ? 'معاينة تقرير الصندوق' : 'Register report preview', html, lang: state.lang, onPrint: () => { send().catch(fail); } });
+    return;
+  }
+  send().catch(fail);
 }
 
 // ---------- employees ----------
@@ -5980,20 +6032,32 @@ async function openPaperPrint(html, stack) {
   const paper = await pickPaper(state.lang);
   if (!paper) return;
   const styled = withPaper(html, paper, stack);
-  // Windows app: print straight to the chosen printer, without a pop-up window.
-  if (window.snsDesktop?.printHtml && printing && printing.isDesktop && printing.isDesktop()) {
-    const widthMm = paper === 'a4' ? 210 : paper === '58' ? 58 : 80;
-    const clean = styled.replace(/<script>[\s\S]*?<\/script>/gi, '');
-    const res = await printing.printWithWindowsPrinter(clean, {
-      deviceName: printing.getWindowsPrinter(), widthMm, pageSize: paper === 'a4' ? 'A4' : null,
+  const send = async () => {
+    // Windows app: print straight to the chosen printer, without a pop-up window.
+    if (window.snsDesktop?.printHtml && printing && printing.isDesktop && printing.isDesktop()) {
+      const widthMm = paper === 'a4' ? 210 : paper === '58' ? 58 : 80;
+      const clean = styled.replace(/<script>[\s\S]*?<\/script>/gi, '');
+      const res = await printing.printWithWindowsPrinter(clean, {
+        deviceName: printing.getWindowsPrinter(), widthMm, pageSize: paper === 'a4' ? 'A4' : null,
+      });
+      toast(res?.ok ? (state.lang === 'ar' ? 'تم إرسال المستند للطباعة' : 'Document sent to the printer') : (res?.error || (state.lang === 'ar' ? 'تعذرت الطباعة' : 'The print did not start')), !res?.ok);
+      return;
+    }
+    const w = window.open('', '_blank');
+    if (!w) { toast(state.lang === 'ar' ? 'اسمح بالنوافذ المنبثقة للطباعة' : 'Allow pop-ups to print', true); return; }
+    w.document.write(styled);
+    w.document.close();
+  };
+  if (printing && printing.getPreview && printing.getPreview('report')) {
+    showPrintPreview({
+      title: state.lang === 'ar' ? 'معاينة التقرير' : 'Report preview',
+      html: styled,
+      lang: state.lang,
+      onPrint: () => { send().catch((e) => toast(e?.message || 'The print did not start', true)); },
     });
-    toast(res?.ok ? (state.lang === 'ar' ? 'تم إرسال المستند للطباعة' : 'Document sent to the printer') : (res?.error || (state.lang === 'ar' ? 'تعذرت الطباعة' : 'The print did not start')), !res?.ok);
     return;
   }
-  const w = window.open('', '_blank');
-  if (!w) { toast(state.lang === 'ar' ? 'اسمح بالنوافذ المنبثقة للطباعة' : 'Allow pop-ups to print', true); return; }
-  w.document.write(styled);
-  w.document.close();
+  await send();
 }
 
 // ---------- receipt designer ----------
@@ -6274,10 +6338,17 @@ function wireTaxReturn() {
   document.getElementById('tax-print')?.addEventListener('click', async () => {
     if (!state.taxReport) return;
     const html = taxReportHtml(state.taxReport);
-    if (printing && printing.isDesktop && printing.isDesktop()) {
-      const res = await printing.printWithWindowsPrinter(html, { deviceName: printing.getWindowsPrinter(), widthMm: 210 });
-      toast(res.ok ? setupText('تم إرسال الإقرار للطباعة', 'Tax return sent to the printer') : (res.error || setupText('تعذرت الطباعة', 'The print did not start')), !res.ok);
-    } else openPaperPrint(html, true);
+    const send = async () => {
+      if (printing && printing.isDesktop && printing.isDesktop()) {
+        const res = await printing.printWithWindowsPrinter(html, { deviceName: printing.getWindowsPrinter(), widthMm: 210 });
+        toast(res.ok ? setupText('تم إرسال الإقرار للطباعة', 'Tax return sent to the printer') : (res.error || setupText('تعذرت الطباعة', 'The print did not start')), !res.ok);
+      } else openPaperPrint(html, true);
+    };
+    if (printing && printing.getPreview && printing.getPreview('report')) {
+      showPrintPreview({ title: setupText('معاينة الإقرار الضريبي', 'VAT return preview'), html, lang: state.lang, onPrint: () => { send().catch((e) => toast(e?.message || 'The print did not start', true)); } });
+      return;
+    }
+    await send();
   });
   document.getElementById('tax-csv')?.addEventListener('click', () => {
     if (!state.taxReport) return;
@@ -6295,21 +6366,21 @@ function wireTaxReturn() {
 }
 
 function wireReceiptPreviewToggle() {
-  const all = () => Array.from(document.querySelectorAll('input[name="receipt-preview-mode"], input[name="print-mode"]'));
-  const radios = all();
-  if (!radios.length) return;
-  const sync = () => {
-    const mode = printing && printing.getPrintMode ? printing.getPrintMode() : 'auto';
-    all().forEach((r) => { r.checked = r.value === mode; });
-  };
-  radios.forEach((r) => r.addEventListener('change', () => {
-    if (!r.checked) return;
-    if (printing && printing.setPrintMode) printing.setPrintMode(r.value);
-    sync();
-    toast(r.value === 'preview'
-      ? setupText('ستظهر المعاينة قبل الطباعة', 'The receipt preview will show first')
-      : setupText('ستُطبع الإيصالات في الخلفية', 'Receipts will print in the background'));
-  }));
+  const boxes = () => Array.from(document.querySelectorAll('[data-print-preview]'));
+  const sync = () => boxes().forEach((b) => {
+    b.checked = !!(printing && printing.getPreview && printing.getPreview(b.dataset.printPreview));
+  });
+  boxes().forEach((b) => {
+    if (b.dataset.ppBound) return;
+    b.dataset.ppBound = '1';
+    b.addEventListener('change', () => {
+      if (printing && printing.setPreview) printing.setPreview(b.dataset.printPreview, b.checked);
+      sync();
+      toast(b.checked
+        ? setupText('ستظهر المعاينة قبل الطباعة.', 'The preview will show before printing.')
+        : setupText('سيتم الطباعة مباشرة.', 'It will print directly.'));
+    });
+  });
   sync();
 }
 async function wireCloudSync() {

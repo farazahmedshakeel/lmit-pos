@@ -147,8 +147,9 @@
           <TextBlock x:Name="PrintersHint" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,8" />
           <TextBlock x:Name="PrintersChosen" TextWrapping="Wrap" Margin="0,0,0,8" />
           <WrapPanel Margin="0,0,0,8">
-            <RadioButton x:Name="PrintModeAutoBox" GroupName="PrintMode" Margin="0,0,18,4" Checked="PrintMode_Checked" />
-            <RadioButton x:Name="PrintModePreviewBox" GroupName="PrintMode" Margin="0,0,18,4" Checked="PrintMode_Checked" />
+            <CheckBox x:Name="ReceiptPreviewBox" Margin="0,0,18,4" Checked="Preview_Changed" Unchecked="Preview_Changed" />
+            <CheckBox x:Name="LabelPreviewBox" Margin="0,0,18,4" Checked="Preview_Changed" Unchecked="Preview_Changed" />
+            <CheckBox x:Name="ReportPreviewBox" Margin="0,0,18,4" Checked="Preview_Changed" Unchecked="Preview_Changed" />
           </WrapPanel>
           <WrapPanel>
             <Button x:Name="ManagePrintersButton" Style="{StaticResource PrimaryButton}" Click="ManagePrinters_Click" Margin="0,0,8,0" />

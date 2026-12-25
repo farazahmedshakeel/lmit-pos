@@ -33,14 +33,16 @@ public sealed class ReceiptPreviewWindow : Window
         Margin = new Thickness(0, 4, 0, 16),
     };
     private readonly Button _duplicateButton;
+    private readonly Func<bool, Task<string>>? _printAction;
     private SaleDetailResponse _detail;
     private SettingsData _settings;
     private bool _duplicate;
 
-    public ReceiptPreviewWindow(SaleDetailResponse detail, SettingsData settings, bool showDuplicate = true)
+    public ReceiptPreviewWindow(SaleDetailResponse detail, SettingsData settings, bool showDuplicate = true, Func<bool, Task<string>>? printAction = null)
     {
         _detail = detail;
         _settings = settings;
+        _printAction = printAction;
         Title = Loc.T("معاينة الإيصال", "Receipt preview");
         Width = 620;
         Height = 840;
@@ -133,12 +135,29 @@ public sealed class ReceiptPreviewWindow : Window
         UpdateLayout();
     }
 
-    private void Print(bool duplicate)
+    private async void Print(bool duplicate)
     {
         _status.Foreground = Ui.Res("Muted");
         _status.Text = "";
         try
         {
+            if (_printAction is not null)
+            {
+                var error = await _printAction(duplicate);
+                if (string.IsNullOrWhiteSpace(error))
+                {
+                    _status.Foreground = Ui.Res("Ok");
+                    _status.Text = duplicate
+                        ? Loc.T("تم إرسال النسخة المكررة إلى الطابعة.", "Duplicate sent to the printer.")
+                        : Loc.T("تم إرسال الإيصال إلى الطابعة.", "Receipt sent to the printer.");
+                }
+                else
+                {
+                    _status.Foreground = Ui.Res("Danger");
+                    _status.Text = error;
+                }
+                return;
+            }
             var ok = PrintService.PrintReceipt(this, _detail, _settings, duplicate);
             if (ok)
             {

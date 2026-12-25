@@ -1,5 +1,6 @@
 import { code128Svg } from './code128.js';
-import { isDesktopPOS, listWindowsPrinters, getWindowsPrinter, printWithWindowsPrinter } from './printing.js';
+import { isDesktopPOS, listWindowsPrinters, getWindowsPrinter, printWithWindowsPrinter, getPreview } from './printing.js';
+import { showPrintPreview } from './print-preview.js';
 
 const SIZES = { '50x30': [50, 30], '40x30': [40, 30], '38x25': [38, 25], '58x40': [58, 40], '70x40': [70, 40] };
 
@@ -82,17 +83,7 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
     if (printerEl) cfg.printer = printerEl.value;
     localStorage.setItem('label_cfg', JSON.stringify(cfg));
   };
-  const printLabels = async () => {
-    read();
-    const chosen = products.filter((p) => pick.has(p.id));
-    if (!chosen.length) { toast(L('اختر صنفاً واحداً على الأقل', 'Select at least one item'), true); return; }
-    const [w, h] = SIZES[cfg.size];
-    const labels = chosen.flatMap((p) => Array.from({ length: cfg.copies }, () => labelHtml(p))).join('');
-    const sheet = cfg.layout === 'sheet';
-    const pageCss = sheet
-      ? `@page{size:A4;margin:0}.sheet{padding:8mm;display:flex;flex-wrap:wrap;gap:2mm;align-content:flex-start}.lb{border:.2mm dashed #bbb}`
-      : `@page{size:${w}mm ${h}mm;margin:0}.lb{page-break-after:always}.lb:last-child{page-break-after:auto}`;
-    const html = `<!doctype html><html dir="${ar ? 'rtl' : 'ltr'}"><head><meta charset="utf-8"><title>${L('ملصقات', 'Labels')}</title><style>body{margin:0}${css}${pageCss}</style></head><body>${sheet ? `<div class="sheet">${labels}</div>` : labels}</body></html>`;
+  const sendLabels = async (html, w, h, sheet) => {
     // The Windows app prints straight to the selected printer without a pop-up window.
     if (isDesktopPOS() && window.snsDesktop?.printHtml) {
       const res = await printWithWindowsPrinter(html, {
@@ -112,6 +103,36 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
     const startPrint = () => setTimeout(() => { try { win.focus(); win.print(); } catch { /* window closed */ } }, 250);
     if (/^(complete|interactive)$/.test(win.document.readyState)) startPrint();
     else win.addEventListener('load', startPrint, { once: true });
+  };
+  const printLabels = async () => {
+    read();
+    const chosen = products.filter((p) => pick.has(p.id));
+    if (!chosen.length) { toast(L('اختر صنفاً واحداً على الأقل', 'Select at least one item'), true); return; }
+    const [w, h] = SIZES[cfg.size];
+    const labels = chosen.flatMap((p) => Array.from({ length: cfg.copies }, () => labelHtml(p))).join('');
+    const sheet = cfg.layout === 'sheet';
+    const pageCss = sheet
+      ? `@page{size:A4;margin:0}.sheet{padding:8mm;display:flex;flex-wrap:wrap;gap:2mm;align-content:flex-start}.lb{border:.2mm dashed #bbb}`
+      : `@page{size:${w}mm ${h}mm;margin:0}.lb{page-break-after:always}.lb:last-child{page-break-after:auto}`;
+    const makeHtml = (forPreview) => {
+      const guideCss = forPreview
+        ? (sheet
+          ? 'body{background:#e9e6dd;padding:4mm}.lb{outline:.2mm dashed #999}'
+          : 'body{background:#e9e6dd;padding:4mm;display:flex;flex-direction:column;align-items:center;gap:2mm}.lb{outline:.2mm dashed #999}')
+        : '';
+      return `<!doctype html><html dir="${ar ? 'rtl' : 'ltr'}"><head><meta charset="utf-8"><title>${L('ملصقات', 'Labels')}</title><style>body{margin:0}${css}${pageCss}${guideCss}</style></head><body>${sheet ? `<div class="sheet">${labels}</div>` : labels}</body></html>`;
+    };
+    const html = makeHtml(false);
+    if (getPreview('label')) {
+      showPrintPreview({
+        title: L('معاينة ملصقات الباركود', 'Barcode label preview'),
+        html: makeHtml(true),
+        lang: ar ? 'ar' : 'en',
+        onPrint: () => { sendLabels(html, w, h, sheet); },
+      });
+      return;
+    }
+    await sendLabels(html, w, h, sheet);
   };
   const bind = () => {
     document.querySelectorAll('.lb-grid select, .lb-grid input[type=checkbox]:not([data-lb-id]), #lb-copies').forEach((el) => el.addEventListener('change', () => { read(); render(); }));

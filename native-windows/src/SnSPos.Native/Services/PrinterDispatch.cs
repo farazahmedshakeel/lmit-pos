@@ -456,6 +456,24 @@ public static class PrinterDispatch
 /// <summary>Picks the right receipt pipeline: network printers first (agent/ePOS/Star), then Windows printing.</summary>
 public static class ReceiptPrinting
 {
+    /// <summary>Customer receipt flow. Shows the real receipt preview first when the
+    /// receipt preview switch is ON; otherwise prints directly with the same pipeline.</summary>
+    public static async Task<string> PrintWithPreviewAsync(Window? owner, AppSession session, SaleDetailResponse detail, bool duplicate = false, string? type = null)
+    {
+        if (UiPrefs.Current.ShowReceiptPreview && !App.SelfTest)
+        {
+            Views.ReceiptPreviewWindow? win = null;
+            win = new Views.ReceiptPreviewWindow(detail, session.Settings, showDuplicate: true,
+                printAction: (dup) => PrintSaleAsync(win, session, detail, dup, type))
+            {
+                Owner = owner,
+            };
+            win.ShowDialog();
+            return "";
+        }
+        return await PrintSaleAsync(owner, session, detail, duplicate, type);
+    }
+
     public static async Task<string> PrintSaleAsync(Window? owner, AppSession session, SaleDetailResponse detail, bool duplicate = false, string? type = null)
     {
         try

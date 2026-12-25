@@ -121,9 +121,10 @@ public partial class SettingsView : UserControl
         LivePreviewHint.Text = Loc.T("تتحدث تلقائياً مع كل تغيير", "Updates as you edit the template");
 
         PrintersTitle.Text = Loc.T("الأجهزة والطابعات", "Devices and printers");
-        PrintersHint.Text = Loc.T("اختر طابعة Windows للإيصالات، واضبط وقت المعاينة، وأدر طابعات الشبكة ووكيل الطباعة وسجل الطباعة.", "Choose the Windows receipt printer, set the preview timing, and manage network printers, the print agent and print history.");
-        PrintModeAutoBox.Content = Loc.T("الطباعة في الخلفية مباشرة", "Print in background");
-        PrintModePreviewBox.Content = Loc.T("اعرض المعاينة أولاً", "Show preview first");
+        PrintersHint.Text = Loc.T("اختر طابعة Windows للإيصالات، واضبط معاينات الطباعة، وأدر طابعات الشبكة ووكيل الطباعة وسجل الطباعة.", "Choose the Windows receipt printer, set the print previews, and manage network printers, the print agent and print history.");
+        ReceiptPreviewBox.Content = Loc.T("معاينة إيصال العميل قبل الطباعة", "Customer receipt preview before printing");
+        LabelPreviewBox.Content = Loc.T("معاينة ملصقات المنتجات قبل الطباعة", "Label print preview before printing");
+        ReportPreviewBox.Content = Loc.T("معاينة التقارير قبل الطباعة", "Report print preview before printing");
         ManagePrintersButton.Content = Loc.T("إدارة الطابعات", "Manage printers");
         ManageAlertsButton.Content = Loc.T("التنبيهات التشغيلية", "Operational alerts");
         PrintersCard.Visibility = CanManage ? Visibility.Visible : Visibility.Collapsed;
@@ -187,24 +188,32 @@ public partial class SettingsView : UserControl
         };
     }
 
+    private bool _loadingPrefs;
+
     private void RefreshPrinterPrefs()
     {
         var prefs = UiPrefs.Current;
         PrintersChosen.Text = Loc.T("الطابعة المختارة: ", "Selected printer: ") + (string.IsNullOrWhiteSpace(prefs.WindowsPrinter) ? Loc.T("الطابعة الافتراضية في Windows", "Windows default printer") : prefs.WindowsPrinter);
-        PrintModeAutoBox.IsChecked = prefs.PrintMode != "preview";
-        PrintModePreviewBox.IsChecked = prefs.PrintMode == "preview";
+        _loadingPrefs = true;
+        ReceiptPreviewBox.IsChecked = prefs.ShowReceiptPreview;
+        LabelPreviewBox.IsChecked = prefs.ShowLabelPreview;
+        ReportPreviewBox.IsChecked = prefs.ShowReportPreview;
+        _loadingPrefs = false;
     }
 
-    private void PrintMode_Checked(object sender, RoutedEventArgs e)
+    private void Preview_Changed(object sender, RoutedEventArgs e)
     {
-        if (!IsInitialized || PrintersMsg is null) return;
-        var preview = PrintModePreviewBox.IsChecked == true;
-        if (UiPrefs.Current.PrintMode == (preview ? "preview" : "auto")) return;
-        UiPrefs.Current.PrintMode = preview ? "preview" : "auto";
-        UiPrefs.Current.Save();
-        PrintersMsg.Text = preview
-            ? Loc.T("ستظهر معاينة الإيصال قبل الطباعة.", "The receipt preview will show before printing.")
-            : Loc.T("ستُطبع الإيصالات في الخلفية مباشرة.", "Receipts will print in the background.");
+        if (_loadingPrefs || !IsInitialized || PrintersMsg is null) return;
+        var prefs = UiPrefs.Current;
+        var receipt = ReceiptPreviewBox.IsChecked == true;
+        var label = LabelPreviewBox.IsChecked == true;
+        var report = ReportPreviewBox.IsChecked == true;
+        if (prefs.ShowReceiptPreview == receipt && prefs.ShowLabelPreview == label && prefs.ShowReportPreview == report) return;
+        prefs.SetPreview("receipt", receipt);
+        prefs.SetPreview("label", label);
+        prefs.SetPreview("report", report);
+        prefs.Save();
+        PrintersMsg.Text = Loc.T("تم حفظ إعدادات المعاينة. تُطبّق على الطباعة القادمة.", "Preview settings saved. They apply to the next print.");
     }
 
     private void ManagePrinters_Click(object sender, RoutedEventArgs e)

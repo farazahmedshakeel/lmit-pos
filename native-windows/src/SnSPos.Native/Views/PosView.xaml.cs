@@ -378,13 +378,8 @@ public partial class PosView : UserControl
             try { await _session.ReloadProductsAsync(); FilterProducts(); } catch { /* sale is saved */ }
             if (_session.Settings.Receipt.AutoPrint)
             {
-                if (UiPrefs.Current.PrintMode == "preview")
-                    new ReceiptPreviewWindow(res, _session.Settings) { Owner = Window.GetWindow(this) }.ShowDialog();
-                else
-                {
-                    var printErr = await ReceiptPrinting.PrintSaleAsync(Window.GetWindow(this), _session, res);
-                    if (!string.IsNullOrWhiteSpace(printErr)) ShowErr(printErr);
-                }
+                var printErr = await ReceiptPrinting.PrintWithPreviewAsync(Window.GetWindow(this), _session, res);
+                if (!string.IsNullOrWhiteSpace(printErr)) ShowErr(printErr);
             }
         }
         catch (ApiException ex) { ShowErr(ex.Message); }
@@ -400,12 +395,7 @@ public partial class PosView : UserControl
     private async void PrintLast_Click(object sender, RoutedEventArgs e)
     {
         if (_lastSale is null) return;
-        if (UiPrefs.Current.PrintMode == "preview")
-        {
-            new ReceiptPreviewWindow(_lastSale, _session.Settings) { Owner = Window.GetWindow(this) }.ShowDialog();
-            return;
-        }
-        var err = await ReceiptPrinting.PrintSaleAsync(Window.GetWindow(this), _session, _lastSale);
+        var err = await ReceiptPrinting.PrintWithPreviewAsync(Window.GetWindow(this), _session, _lastSale);
         if (!string.IsNullOrWhiteSpace(err)) ShowErr(err);
     }
 

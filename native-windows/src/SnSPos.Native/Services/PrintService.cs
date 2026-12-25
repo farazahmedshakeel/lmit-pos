@@ -925,8 +925,19 @@ public static class PrintService
 
     public static bool PrintReport(Window owner, string title, DateTime from, DateTime to, ReportResponse report, SettingsData settings)
     {
-        var doc = BuildReport(title, from, to, report, settings, A4Width, A4Height);
-        return Print(doc, title);
+        return PreviewOrPrint(owner, title, () => BuildReport(title, from, to, report, settings, A4Width, A4Height));
+    }
+
+    /// <summary>Show the print preview first when the report preview setting is ON.
+    /// The preview shows the same FlowDocument that Print sends to the printer.</summary>
+    private static bool PreviewOrPrint(Window? owner, string title, Func<FlowDocument> build, string? printerName = null, bool fitHeightToPage = false)
+    {
+        if (UiPrefs.Current.ShowReportPreview && !App.SelfTest)
+        {
+            var preview = new Views.DocumentPreviewWindow(owner, title, build(), () => Print(build(), title, printerName, fitHeightToPage));
+            return preview.ShowDialog() == true;
+        }
+        return Print(build(), title, printerName, fitHeightToPage);
     }
 
     public static FlowDocument BuildTable(string title, string subtitle, IReadOnlyList<string> headers, IReadOnlyList<string[]> rows, SettingsData settings, double pageWidth, double pageHeight)
@@ -980,8 +991,7 @@ public static class PrintService
 
     public static bool PrintTable(Window owner, string title, string subtitle, IReadOnlyList<string> headers, IReadOnlyList<string[]> rows, SettingsData settings, string? printerName = null)
     {
-        var doc = BuildTable(title, subtitle, headers, rows, settings, A4Width, A4Height);
-        return Print(doc, title, printerName);
+        return PreviewOrPrint(owner, title, () => BuildTable(title, subtitle, headers, rows, settings, A4Width, A4Height), printerName);
     }
 
     public static bool PrintClosing(Window owner, CashSession s, SettingsData settings)

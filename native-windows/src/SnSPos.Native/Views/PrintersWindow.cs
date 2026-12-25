@@ -46,8 +46,9 @@ public sealed class PrintersWindow : Window
     private readonly Border _hintBox = new() { Background = Ui.Res("Cream100"), CornerRadius = new CornerRadius(8), Padding = new Thickness(12), Margin = new Thickness(0, 8, 0, 0), Visibility = Visibility.Collapsed };
     private readonly TextBlock _hintText = new() { TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock _status = Ui.Status();
-    private readonly RadioButton _modeAuto = new() { Content = Loc.T("الطباعة في الخلفية مباشرة", "Print in background"), Margin = new Thickness(0, 0, 18, 0), IsChecked = UiPrefs.Current.PrintMode != "preview" };
-    private readonly RadioButton _modePreview = new() { Content = Loc.T("اعرض المعاينة أولاً", "Show preview first"), Margin = new Thickness(0, 0, 18, 0), IsChecked = UiPrefs.Current.PrintMode == "preview" };
+    private readonly CheckBox _previewReceipt = new() { Content = Loc.T("الإيصال", "Receipt"), Margin = new Thickness(0, 0, 16, 0), IsChecked = UiPrefs.Current.ShowReceiptPreview };
+    private readonly CheckBox _previewLabel = new() { Content = Loc.T("الملصقات", "Labels"), Margin = new Thickness(0, 0, 16, 0), IsChecked = UiPrefs.Current.ShowLabelPreview };
+    private readonly CheckBox _previewReport = new() { Content = Loc.T("التقارير", "Reports"), Margin = new Thickness(0, 0, 16, 0), IsChecked = UiPrefs.Current.ShowReportPreview };
 
     private bool CanManage => string.Equals(_session.State.User?.Role, "owner", StringComparison.OrdinalIgnoreCase)
         || (_session.State.User?.Permissions.Contains("settings.manage") ?? false);
@@ -80,9 +81,10 @@ public sealed class PrintersWindow : Window
         winCard.Children.Add(winHead);
         winCard.Children.Add(_winPanel);
         var modeRow = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
-        modeRow.Children.Add(new TextBlock { Text = Loc.T("الطباعة: ", "Printing: "), VerticalAlignment = VerticalAlignment.Center, Foreground = Ui.Res("Muted") });
-        modeRow.Children.Add(_modeAuto);
-        modeRow.Children.Add(_modePreview);
+        modeRow.Children.Add(new TextBlock { Text = Loc.T("معاينة قبل الطباعة: ", "Preview before printing: "), VerticalAlignment = VerticalAlignment.Center, Foreground = Ui.Res("Muted") });
+        modeRow.Children.Add(_previewReceipt);
+        modeRow.Children.Add(_previewLabel);
+        modeRow.Children.Add(_previewReport);
         winCard.Children.Add(modeRow);
         var chosenRow = new WrapPanel { Margin = new Thickness(0, 2, 0, 0) };
         var testChosen = Ui.Button(Loc.T("طباعة صفحة اختبار", "Test page"), "LineButton", (_, _) => TestChosenPrinter(), 0);
@@ -134,8 +136,12 @@ public sealed class PrintersWindow : Window
 
         body.Children.Add(_status);
         Content = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = body };
-        _modeAuto.Checked += (_, _) => SetMode("auto");
-        _modePreview.Checked += (_, _) => SetMode("preview");
+        _previewReceipt.Checked += (_, _) => SetPreview();
+        _previewReceipt.Unchecked += (_, _) => SetPreview();
+        _previewLabel.Checked += (_, _) => SetPreview();
+        _previewLabel.Unchecked += (_, _) => SetPreview();
+        _previewReport.Checked += (_, _) => SetPreview();
+        _previewReport.Unchecked += (_, _) => SetPreview();
         Loaded += async (_, _) =>
         {
             if (CanManage) await LoadAsync();
@@ -337,13 +343,18 @@ public sealed class PrintersWindow : Window
         TestWindowsPrinter(chosen);
     }
 
-    private void SetMode(string mode)
+    private void SetPreview()
     {
-        UiPrefs.Current.PrintMode = mode == "preview" ? "preview" : "auto";
-        UiPrefs.Current.Save();
-        SetStatus(mode == "preview"
-            ? Loc.T("ستظهر معاينة الإيصال قبل الطباعة.", "The receipt preview will show before printing.")
-            : Loc.T("ستُطبع الإيصالات في الخلفية مباشرة.", "Receipts will print in the background."));
+        var prefs = UiPrefs.Current;
+        var receipt = _previewReceipt.IsChecked == true;
+        var label = _previewLabel.IsChecked == true;
+        var report = _previewReport.IsChecked == true;
+        if (prefs.ShowReceiptPreview == receipt && prefs.ShowLabelPreview == label && prefs.ShowReportPreview == report) return;
+        prefs.SetPreview("receipt", receipt);
+        prefs.SetPreview("label", label);
+        prefs.SetPreview("report", report);
+        prefs.Save();
+        SetStatus(Loc.T("تم حفظ إعدادات المعاينة. تُطبّق على الطباعة القادمة.", "Preview settings saved. They apply to the next print."));
     }
 
     // ---------- Connect hints ----------

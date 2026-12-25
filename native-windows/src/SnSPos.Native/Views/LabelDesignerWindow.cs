@@ -239,6 +239,16 @@ public sealed class LabelDesignerWindow : Window
             _status.Foreground = Ui.Res("Danger");
             return;
         }
+        if (UiPrefs.Current.ShowLabelPreview && !App.SelfTest)
+        {
+            var preview = new LabelRollPreviewWindow(this, chosen, _cfg, _session.Settings);
+            if (preview.ShowDialog() != true)
+            {
+                _status.Text = Loc.T("تم إلغاء الطباعة.", "Print cancelled.");
+                try { _status.Foreground = Ui.Res("Muted"); } catch { /* keep */ }
+                return;
+            }
+        }
         if (LabelPrinter.Print(chosen, _cfg, _session.Settings, out var error))
             _status.Text = Loc.T("تم إرسال الملصقات للطباعة.", "Labels sent to the printer.");
         else

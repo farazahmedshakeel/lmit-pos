@@ -1,5 +1,6 @@
 import { pickPaper, withPaper } from './paper.js';
-import { isDesktopPOS, getWindowsPrinter, printWithWindowsPrinter } from './printing.js';
+import { isDesktopPOS, getWindowsPrinter, printWithWindowsPrinter, getPreview } from './printing.js';
+import { showPrintPreview } from './print-preview.js';
 // Smart Center and Business Automation Center. Self-contained UI; the app passes in its helpers.
 const TABS = ['overview', 'stock', 'monitor', 'reconcile', 'ask'];
 const AUTOMATIONS = [
@@ -194,19 +195,26 @@ export function initSmart(ctx) {
       <style>body{font-family:system-ui,sans-serif;padding:24px;color:#111}table{width:100%;border-collapse:collapse;margin:8px 0 16px}th,td{border-bottom:1px solid #ccc;padding:6px;text-align:start}
       .tot td{font-weight:700;border-top:2px solid #111}</style></head><body><h1>${esc(title)}</h1>${body}</body></html>`;
     const styled = withPaper(html, paper, false);
-    // Windows app: print straight to the chosen printer, without a pop-up window.
-    if (isDesktopPOS() && window.snsDesktop?.printHtml) {
-      const widthMm = paper === 'a4' ? 210 : paper === '58' ? 58 : 80;
-      const res = await printWithWindowsPrinter(styled, {
-        deviceName: getWindowsPrinter(), widthMm, pageSize: paper === 'a4' ? 'A4' : null,
-      });
-      toast(res?.ok ? L('تم إرسال المستند للطباعة', 'Document sent to the printer') : (res?.error || L('تعذرت الطباعة', 'The print did not start')), !res?.ok);
+    const send = async () => {
+      // Windows app: print straight to the chosen printer, without a pop-up window.
+      if (isDesktopPOS() && window.snsDesktop?.printHtml) {
+        const widthMm = paper === 'a4' ? 210 : paper === '58' ? 58 : 80;
+        const res = await printWithWindowsPrinter(styled, {
+          deviceName: getWindowsPrinter(), widthMm, pageSize: paper === 'a4' ? 'A4' : null,
+        });
+        toast(res?.ok ? L('تم إرسال المستند للطباعة', 'Document sent to the printer') : (res?.error || L('تعذرت الطباعة', 'The print did not start')), !res?.ok);
+        return;
+      }
+      const w = window.open('', '_blank');
+      if (!w) { toast(L('اسمح بالنوافذ المنبثقة للطباعة', 'Allow pop-ups to print'), true); return; }
+      w.document.write(styled);
+      w.document.close(); w.focus(); setTimeout(() => w.print(), 250);
+    };
+    if (getPreview('report')) {
+      showPrintPreview({ title, html: styled, lang: state.lang, onPrint: () => { send().catch((e) => toast(e?.message || L('تعذرت الطباعة', 'The print did not start'), true)); } });
       return;
     }
-    const w = window.open('', '_blank');
-    if (!w) { toast(L('اسمح بالنوافذ المنبثقة للطباعة', 'Allow pop-ups to print'), true); return; }
-    w.document.write(styled);
-    w.document.close(); w.focus(); setTimeout(() => w.print(), 250);
+    await send();
   }
   function dailyReport(d) {
     const t = d.daily.today;

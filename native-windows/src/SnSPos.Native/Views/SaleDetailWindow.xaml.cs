@@ -28,7 +28,7 @@ public partial class SaleDetailWindow : Window
 
     private void Preview_Click(object sender, RoutedEventArgs e)
     {
-        new ReceiptPreviewWindow(_detail, _session.Settings) { Owner = this }.ShowDialog();
+        new ReceiptPreviewWindow(_detail, _session.Settings, printAction: (dup) => ReceiptPrinting.PrintSaleAsync(this, _session, _detail, dup)) { Owner = this }.ShowDialog();
     }
 
     private async void Print_Click(object sender, RoutedEventArgs e)
@@ -38,7 +38,7 @@ public partial class SaleDetailWindow : Window
         {
             // A copy printed again later is marked as a copy and uses the same
             // printer route (network agent/ePOS/Star or Windows) as a new sale.
-            var err = await ReceiptPrinting.PrintSaleAsync(this, _session, _detail, duplicate: true);
+            var err = await ReceiptPrinting.PrintWithPreviewAsync(this, _session, _detail, duplicate: true);
             if (!string.IsNullOrWhiteSpace(err))
                 Ui.Alert(this, err, Loc.T("تعذرت الطباعة", "Print did not start"), error: true);
         }
