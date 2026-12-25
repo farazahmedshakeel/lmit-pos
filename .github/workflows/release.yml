@@ -134,10 +134,10 @@ jobs:
           $current = '${{ steps.ver.outputs.tag }}'
           $rels = gh release list --limit 100 --json tagName | ConvertFrom-Json
           $keep = @($current)
-          $previous = $rels | Where-Object { $_.tagName -ne $current } | Select-Object -First 1 -ExpandProperty tagName
+          $previous = $rels | Where-Object { $_.tagName -ne $current -and $_.tagName -notlike 'native-*' } | Select-Object -First 1 -ExpandProperty tagName
           if ($previous) { $keep += $previous }
           foreach ($r in $rels) {
-            if ($keep -notcontains $r.tagName) {
+            if ($r.tagName -notlike 'native-*' -and $keep -notcontains $r.tagName) {
               Write-Host "Deleting old release $($r.tagName)"
               gh release delete $r.tagName --yes --cleanup-tag
             }
