@@ -65,7 +65,7 @@ public sealed class PrintersWindow : Window
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
 
         var body = new StackPanel { Margin = new Thickness(16) };
-        body.Children.Add(Ui.SectionTitle(Loc.T("إعدادات الطباعة", "Printing setup")));
+        body.Children.Add(Ui.PageHeader(Loc.T("الأجهزة والطابعات", "Devices and printers"), Loc.T("إعدادات الطباعة والطابعات المتصلة بالجهاز.", "Printing setup and printers connected to this computer.")));
 
         // Windows printers
         var winCard = new StackPanel();
@@ -575,7 +575,7 @@ public sealed class PrintersWindow : Window
 
     private async Task DeletePrinterAsync(PrinterInfo printer)
     {
-        if (MessageBox.Show(Loc.T($"حذف الطابعة \"{printer.Name}\"؟", $"Delete printer \"{printer.Name}\"?"), "SnS PoS", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+        if (!Ui.Confirm(Window.GetWindow(this), Loc.T($"حذف الطابعة \"{printer.Name}\"؟", $"Delete printer \"{printer.Name}\"?"), Loc.T("حذف طابعة", "Delete printer"), danger: true, confirmText: Loc.T("حذف", "Delete"))) return;
         try
         {
             await _session.Api.DeleteAsync($"/api/printers/{printer.Id}");

@@ -42,12 +42,15 @@ public sealed class BranchesView : UserControl
         _grid.MouseDoubleClick += (_, _) => { if (_grid.SelectedItem is Branch b) BranchForm(b); };
 
         var root = new DockPanel();
+        var header = Ui.PageHeader(Loc.T("الفروع", "Branches"), Loc.T("إدارة فروع المتجر وتحويل المخزون بينها.", "Manage store branches and transfer stock between them."));
+        DockPanel.SetDock(header, Dock.Top);
+        root.Children.Add(header);
         var top = new Border { Style = (Style)Application.Current.Resources["Card"], Padding = new Thickness(12), Margin = new Thickness(0, 0, 0, 12), Child = bar };
         DockPanel.SetDock(top, Dock.Top);
         root.Children.Add(top);
         DockPanel.SetDock(_status, Dock.Bottom);
         root.Children.Add(_status);
-        root.Children.Add(_grid);
+        root.Children.Add(Ui.TableCard(_grid));
         Content = root;
         Loaded += async (_, _) => await LoadAsync();
     }

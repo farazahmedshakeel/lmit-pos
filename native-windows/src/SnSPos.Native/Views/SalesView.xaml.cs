@@ -76,9 +76,9 @@ public partial class SalesView : UserControl
     {
         if (Grid.SelectedItem is not Sale s) { StatusText.Text = Loc.T("اختر فاتورة أولاً.", "Select a sale first."); return; }
         if (s.Status == "voided") { StatusText.Text = Loc.T("هذه الفاتورة ملغاة مسبقاً.", "This sale is already voided."); return; }
-        if (MessageBox.Show(
+        if (!Ui.Confirm(Window.GetWindow(this),
                 Loc.T($"إلغاء الفاتورة {s.Number}؟ سيعود المخزون وتُحذف من المبيعات. لا يمكن التراجع.", $"Void sale {s.Number}? Stock returns and the sale leaves sales totals. This cannot be undone."),
-                "SnS PoS", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+                Loc.T("إلغاء الفاتورة", "Void sale"), danger: true, confirmText: Loc.T("إلغاء الفاتورة", "Void sale"))) return;
         try
         {
             await _session.Api.PostAsync<JsonElement>($"/api/sales/{s.Id}/void", new { });

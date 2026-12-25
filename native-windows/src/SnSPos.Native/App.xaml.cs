@@ -32,10 +32,10 @@ public partial class App : Application
             Current.Shutdown(1);
             return;
         }
-        MessageBox.Show(
+        Views.Ui.Alert(Current?.MainWindow,
             Loc.T("حدث خطأ غير متوقع. بياناتك محفوظة. أعد تشغيل التطبيق وحاول مرة أخرى.\n\n" + e.Exception.Message,
                   "Something went wrong. Your data is safe. Restart the app and try again.\n\n" + e.Exception.Message),
-            Loc.T("خطأ", "Error"), MessageBoxButton.OK, MessageBoxImage.Error);
+            Loc.T("خطأ", "Error"), error: true);
         e.Handled = true;
     }
 }

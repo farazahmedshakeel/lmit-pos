@@ -17,6 +17,8 @@ public partial class DashboardView : UserControl
         _session = session;
         _navigate = navigate;
         FlowDirection = Loc.Direction;
+        DashTitle.Text = Loc.T("لوحة التحكم", "Dashboard");
+        DashSubtitle.Text = Loc.T("نظرة سريعة على مبيعات المتجر ومخزونه.", "A quick view of store sales and stock.");
         AttentionTitle.Text = Loc.T("يحتاج انتباهك", "Needs your attention");
         AttentionButton.Content = Loc.T("المركز الذكي", "Smart Center");
         FromPicker.SelectedDate = DateTime.Today;

@@ -48,6 +48,9 @@ public sealed class AdvancedView : UserControl
         panel.Children.Add(Ui.Card(diagCard));
 
         var root = new DockPanel();
+        var header = Ui.PageHeader(Loc.T("إعدادات متقدمة", "Advanced settings"), Loc.T("حالة النظام والتشخيص والدعم الفني.", "System status, diagnostics and technical support."));
+        DockPanel.SetDock(header, Dock.Top);
+        root.Children.Add(header);
         DockPanel.SetDock(_status, Dock.Bottom);
         root.Children.Add(_status);
         root.Children.Add(new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = panel });

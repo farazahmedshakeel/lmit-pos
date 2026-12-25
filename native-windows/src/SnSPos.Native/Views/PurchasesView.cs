@@ -51,12 +51,15 @@ public sealed class PurchasesView : UserControl
         _grid.MouseDoubleClick += (_, _) => _ = DetailAsync();
 
         var root = new DockPanel();
+        var header = Ui.PageHeader(Loc.T("المشتريات", "Purchases"), Loc.T("فواتير الشراء من الموردين ودفعاتها.", "Supplier purchase invoices and payments."));
+        DockPanel.SetDock(header, Dock.Top);
+        root.Children.Add(header);
         var top = new Border { Style = (Style)Application.Current.Resources["Card"], Padding = new Thickness(12), Margin = new Thickness(0, 0, 0, 12), Child = bar };
         DockPanel.SetDock(top, Dock.Top);
         root.Children.Add(top);
         DockPanel.SetDock(_status, Dock.Bottom);
         root.Children.Add(_status);
-        root.Children.Add(_grid);
+        root.Children.Add(Ui.TableCard(_grid));
         Content = root;
         Loaded += async (_, _) => await LoadAsync();
     }

@@ -3,167 +3,41 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              StartupUri="MainWindow.xaml">
   <Application.Resources>
-    <SolidColorBrush x:Key="Forest900" Color="#10282C" />
-    <SolidColorBrush x:Key="Forest800" Color="#174A4E" />
-    <SolidColorBrush x:Key="Forest700" Color="#14615F" />
-    <SolidColorBrush x:Key="Forest600" Color="#2C7C74" />
-    <SolidColorBrush x:Key="Cream50" Color="#F7F6F1" />
-    <SolidColorBrush x:Key="Cream100" Color="#ECEBE4" />
-    <SolidColorBrush x:Key="Cream200" Color="#E2E0D6" />
-    <SolidColorBrush x:Key="Brass500" Color="#9B7626" />
-    <SolidColorBrush x:Key="Brass300" Color="#E8CFA4" />
-    <SolidColorBrush x:Key="Ink" Color="#1C2523" />
-    <SolidColorBrush x:Key="Muted" Color="#5E6B66" />
-    <SolidColorBrush x:Key="Danger" Color="#B23A2C" />
-    <SolidColorBrush x:Key="Ok" Color="#2F6B45" />
-    <SolidColorBrush x:Key="Line" Color="#D8D5C9" />
+    <ResourceDictionary>
+      <ResourceDictionary.MergedDictionaries>
+        <ResourceDictionary Source="Themes/Theme.xaml" />
+      </ResourceDictionary.MergedDictionaries>
 
-    <!-- Vector SnS app mark (same geometry as desktop/public/brand/favicon.svg). -->
-    <DrawingImage x:Key="AppMark">
-      <DrawingImage.Drawing>
-        <DrawingGroup>
-          <GeometryDrawing Brush="#0E2B2D">
-            <GeometryDrawing.Geometry>
-              <RectangleGeometry Rect="0,0,64,64" RadiusX="13" RadiusY="13" />
-            </GeometryDrawing.Geometry>
-          </GeometryDrawing>
-          <GeometryDrawing Brush="#38C6A5">
-            <GeometryDrawing.Geometry>
-              <PathGeometry Figures="M45 9 H54 V17 H43 L21 28 Q16 31 21 35 L42 45 Q49 49 43 54 L24 62 L10 55 L15 47 L24 51 L34 46 L16 37 Q7 32 12 23 L35 11 Q39 9 45 9Z" />
-            </GeometryDrawing.Geometry>
-          </GeometryDrawing>
-          <GeometryDrawing Brush="#F7F7F3">
-            <GeometryDrawing.Geometry>
-              <PathGeometry Figures="M40 8 H53 Q57 8 57 12 V24 H49 V16 H40Z" />
-            </GeometryDrawing.Geometry>
-          </GeometryDrawing>
-          <GeometryDrawing>
-            <GeometryDrawing.Pen>
-              <Pen Brush="#087A70" Thickness="2" StartLineCap="Round" EndLineCap="Round" />
-            </GeometryDrawing.Pen>
-            <GeometryDrawing.Geometry>
-              <PathGeometry Figures="M43 13 H53 M43 17 H53 M43 21 H50" />
-            </GeometryDrawing.Geometry>
-          </GeometryDrawing>
-        </DrawingGroup>
-      </DrawingImage.Drawing>
-    </DrawingImage>
-
-    <Style TargetType="Window">
-      <Setter Property="FontFamily" Value="Segoe UI, Noto Naskh Arabic, Arial" />
-      <Setter Property="FontSize" Value="14" />
-      <Setter Property="Background" Value="{StaticResource Cream50}" />
-      <Setter Property="Foreground" Value="{StaticResource Ink}" />
-    </Style>
-    <Style TargetType="UserControl">
-      <Setter Property="FontFamily" Value="Segoe UI, Noto Naskh Arabic, Arial" />
-      <Setter Property="FontSize" Value="14" />
-    </Style>
-    <Style TargetType="Button" x:Key="PrimaryButton">
-      <Setter Property="Background" Value="{StaticResource Forest700}" />
-      <Setter Property="Foreground" Value="White" />
-      <Setter Property="Padding" Value="16,9" />
-      <Setter Property="BorderThickness" Value="0" />
-      <Setter Property="Cursor" Value="Hand" />
-      <Setter Property="FontWeight" Value="SemiBold" />
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="Button">
-            <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="7" Padding="{TemplateBinding Padding}">
-              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
-            </Border>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="bd" Property="Opacity" Value="0.9" /></Trigger>
-              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="bd" Property="Opacity" Value="0.45" /></Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-    </Style>
-    <Style TargetType="Button" x:Key="BrassButton" BasedOn="{StaticResource PrimaryButton}">
-      <Setter Property="Background" Value="{StaticResource Brass500}" />
-    </Style>
-    <Style TargetType="Button" x:Key="LineButton" BasedOn="{StaticResource PrimaryButton}">
-      <Setter Property="Background" Value="White" />
-      <Setter Property="Foreground" Value="{StaticResource Ink}" />
-      <Setter Property="BorderBrush" Value="{StaticResource Line}" />
-      <Setter Property="BorderThickness" Value="1" />
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="Button">
-            <Border x:Name="bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="7" Padding="{TemplateBinding Padding}">
-              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
-            </Border>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="bd" Property="Background" Value="{StaticResource Cream100}" /></Trigger>
-              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="bd" Property="Opacity" Value="0.45" /></Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-    </Style>
-    <Style TargetType="Button" x:Key="DangerButton" BasedOn="{StaticResource PrimaryButton}">
-      <Setter Property="Background" Value="{StaticResource Danger}" />
-    </Style>
-    <Style TargetType="TextBox">
-      <Setter Property="Padding" Value="8,7" />
-      <Setter Property="BorderBrush" Value="{StaticResource Line}" />
-      <Setter Property="BorderThickness" Value="1" />
-      <Setter Property="Background" Value="White" />
-      <Setter Property="VerticalContentAlignment" Value="Center" />
-    </Style>
-    <Style TargetType="PasswordBox">
-      <Setter Property="Padding" Value="8,7" />
-      <Setter Property="BorderBrush" Value="{StaticResource Line}" />
-      <Setter Property="BorderThickness" Value="1" />
-      <Setter Property="Background" Value="White" />
-      <Setter Property="VerticalContentAlignment" Value="Center" />
-    </Style>
-    <Style TargetType="ComboBox">
-      <Setter Property="Padding" Value="6,5" />
-      <Setter Property="MinHeight" Value="32" />
-    </Style>
-    <Style TargetType="DataGrid">
-      <Setter Property="Background" Value="White" />
-      <Setter Property="BorderBrush" Value="{StaticResource Line}" />
-      <Setter Property="BorderThickness" Value="1" />
-      <Setter Property="RowHeight" Value="34" />
-      <Setter Property="GridLinesVisibility" Value="Horizontal" />
-      <Setter Property="HorizontalGridLinesBrush" Value="{StaticResource Cream200}" />
-      <Setter Property="HeadersVisibility" Value="Column" />
-      <Setter Property="AutoGenerateColumns" Value="False" />
-      <Setter Property="CanUserAddRows" Value="False" />
-      <Setter Property="CanUserDeleteRows" Value="False" />
-      <Setter Property="IsReadOnly" Value="True" />
-      <Setter Property="SelectionMode" Value="Single" />
-      <Setter Property="AlternatingRowBackground" Value="#FBFAF6" />
-    </Style>
-    <Style TargetType="DataGridColumnHeader">
-      <Setter Property="Background" Value="{StaticResource Cream100}" />
-      <Setter Property="Foreground" Value="{StaticResource Forest900}" />
-      <Setter Property="FontWeight" Value="SemiBold" />
-      <Setter Property="Padding" Value="8,7" />
-      <Setter Property="BorderThickness" Value="0,0,0,1" />
-      <Setter Property="BorderBrush" Value="{StaticResource Line}" />
-    </Style>
-    <Style x:Key="Card" TargetType="Border">
-      <Setter Property="Background" Value="White" />
-      <Setter Property="BorderBrush" Value="{StaticResource Line}" />
-      <Setter Property="BorderThickness" Value="1" />
-      <Setter Property="CornerRadius" Value="12" />
-      <Setter Property="Padding" Value="16" />
-    </Style>
-    <Style x:Key="FieldLabel" TargetType="TextBlock">
-      <Setter Property="Foreground" Value="{StaticResource Muted}" />
-      <Setter Property="FontSize" Value="12.5" />
-      <Setter Property="Margin" Value="0,0,0,4" />
-    </Style>
-    <Style x:Key="ErrBox" TargetType="TextBlock">
-      <Setter Property="Background" Value="#FBEAE8" />
-      <Setter Property="Foreground" Value="{StaticResource Danger}" />
-      <Setter Property="Padding" Value="10,8" />
-      <Setter Property="TextWrapping" Value="Wrap" />
-      <Setter Property="Visibility" Value="Collapsed" />
-    </Style>
+      <!-- Vector SnS app mark (same geometry as desktop/public/brand/favicon.svg). -->
+      <DrawingImage x:Key="AppMark">
+        <DrawingImage.Drawing>
+          <DrawingGroup>
+            <GeometryDrawing Brush="#0E2B2D">
+              <GeometryDrawing.Geometry>
+                <RectangleGeometry Rect="0,0,64,64" RadiusX="13" RadiusY="13" />
+              </GeometryDrawing.Geometry>
+            </GeometryDrawing>
+            <GeometryDrawing Brush="#38C6A5">
+              <GeometryDrawing.Geometry>
+                <PathGeometry Figures="M45 9 H54 V17 H43 L21 28 Q16 31 21 35 L42 45 Q49 49 43 54 L24 62 L10 55 L15 47 L24 51 L34 46 L16 37 Q7 32 12 23 L35 11 Q39 9 45 9Z" />
+              </GeometryDrawing.Geometry>
+            </GeometryDrawing>
+            <GeometryDrawing Brush="#F7F7F3">
+              <GeometryDrawing.Geometry>
+                <PathGeometry Figures="M40 8 H53 Q57 8 57 12 V24 H49 V16 H40Z" />
+              </GeometryDrawing.Geometry>
+            </GeometryDrawing>
+            <GeometryDrawing>
+              <GeometryDrawing.Pen>
+                <Pen Brush="#087A70" Thickness="2" StartLineCap="Round" EndLineCap="Round" />
+              </GeometryDrawing.Pen>
+              <GeometryDrawing.Geometry>
+                <PathGeometry Figures="M43 13 H53 M43 17 H53 M43 21 H50" />
+              </GeometryDrawing.Geometry>
+            </GeometryDrawing>
+          </DrawingGroup>
+        </DrawingImage.Drawing>
+      </DrawingImage>
+    </ResourceDictionary>
   </Application.Resources>
 </Application>

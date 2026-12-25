@@ -1,6 +1,9 @@
 using System.IO;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Documents;
 using SnSPos.Native.Views;
 
 namespace SnSPos.Native.Services;
@@ -181,6 +184,29 @@ public static class SelfTestRunner
             var receiptSettings = (await api.GetAsync<SettingsResponse>("/api/settings")).Settings;
             var receiptDoc = PrintService.BuildReceiptFor(sample, receiptSettings);
             if (receiptDoc.Blocks.Count == 0 || receiptDoc.PageWidth <= 0) throw new Exception("The receipt template is empty.");
+            // 58mm and 80mm widths must produce different paper sizes, and the
+            // receipt must carry the ZATCA QR image built from the stored payload.
+            var settings80 = CloneSettings(receiptSettings);
+            settings80.Receipt.Width = "80";
+            var settings58 = CloneSettings(receiptSettings);
+            settings58.Receipt.Width = "58";
+            var doc80 = PrintService.BuildReceiptFor(sample, settings80);
+            var doc58 = PrintService.BuildReceiptFor(sample, settings58);
+            if (Math.Abs(doc80.PageWidth - 302.36) > 2) throw new Exception("80mm receipt width is not correct: " + doc80.PageWidth);
+            if (Math.Abs(doc58.PageWidth - 219.21) > 2) throw new Exception("58mm receipt width is not correct: " + doc58.PageWidth);
+            if (!HasQrImage(doc58) || !HasQrImage(doc80)) throw new Exception("Receipt QR image is missing.");
+            var receiptTextAr = DocumentText(doc58);
+            if (!receiptTextAr.Contains("قهوة عربية") && !receiptTextAr.Contains("Arabic coffee")) throw new Exception("Receipt item text is missing.");
+            if (!receiptTextAr.Contains("TOTAL") && !receiptTextAr.Contains("الإجمالي")) throw new Exception("Receipt total is missing.");
+            // Changing the template must rebuild the document (different blocks/layout).
+            var settingsModern = CloneSettings(settings58);
+            settingsModern.Receipt.Layout = "modern";
+            settingsModern.Receipt.Width = "a4";
+            var docA4 = PrintService.BuildReceiptFor(sample, settingsModern);
+            if (docA4.PageWidth <= doc80.PageWidth || !HasQrImage(docA4)) throw new Exception("A4 receipt template is not complete.");
+            var sampleQr = PrintService.QrImage(sample.Sale.Qr);
+            if (sampleQr is null) throw new Exception("Sample receipt QR did not render.");
+            if (PrintService.QrImage("") is not null) throw new Exception("Empty QR payload must not render.");
             var selftestBranchName = state.Branches.FirstOrDefault((b) => b.Id == branchId)?.Name ?? "";
             var saleDoc = PrinterDispatch.BuildSaleDoc(sample, receiptSettings, selftestBranchName, false, "receipt");
             if (saleDoc["items"] is not System.Text.Json.Nodes.JsonArray docItems || docItems.Count == 0 || saleDoc["totals"] is not System.Text.Json.Nodes.JsonArray docTotals || docTotals.Count == 0)
@@ -215,6 +241,14 @@ public static class SelfTestRunner
         return ok ? 0 : 1;
     }
 
+    private static SettingsData CloneSettings(SettingsData source)
+        => JsonSerializer.Deserialize<SettingsData>(JsonSerializer.Serialize(source)) ?? new SettingsData();
+
+    private static bool HasQrImage(FlowDocument doc)
+        => doc.Blocks.OfType<BlockUIContainer>().Any((b) => b.Child is Image img && AutomationProperties.GetName(img) == "receipt-qr");
+
+    private static string DocumentText(FlowDocument doc) => new TextRange(doc.ContentStart, doc.ContentEnd).Text;
+
     private static async Task UiSmokeAsync(ApiClient api, ApiState state, MainWindow window, List<string> log)
     {
         var shell = new MainShell(api, state, () => Task.CompletedTask);
@@ -239,6 +273,27 @@ public static class SelfTestRunner
             insights.ShowTabForTest(tab);
             await Task.Delay(250);
             log.Add("ui smart tab " + tab + ": ok");
+        }
+        // Receipt preview rebuilds from live sale data and settings changes.
+        {
+            var preview = new ReceiptPreviewWindow(PrintService.SampleDetail("Selftest"), session.Settings);
+            var first = preview.ReceiptDocument ?? throw new Exception("Receipt preview has no document.");
+            var preview58 = CloneSettings(session.Settings);
+            preview58.Receipt.Width = "58";
+            preview58.Receipt.Lang = "en";
+            preview.UpdateReceipt(PrintService.SampleDetail("Selftest"), preview58);
+            var second = preview.ReceiptDocument ?? throw new Exception("Receipt preview lost its document on update.");
+            if (Math.Abs(second.PageWidth - 219.21) > 2) throw new Exception("Receipt preview did not apply the 58mm setting: " + second.PageWidth);
+            if (!HasQrImage(second)) throw new Exception("Receipt preview QR is missing.");
+            var preview80 = CloneSettings(session.Settings);
+            preview80.Receipt.Width = "80";
+            preview.UpdateReceipt(PrintService.SampleDetail("Selftest"), preview80, showDuplicate: false);
+            var third = preview.ReceiptDocument ?? throw new Exception("Receipt preview lost its document on second update.");
+            if (Math.Abs(third.PageWidth - 302.36) > 2) throw new Exception("Receipt preview did not apply the 80mm setting: " + third.PageWidth);
+            if (first == second) throw new Exception("Receipt preview did not rebuild on settings change.");
+            preview.Close();
+            log.Add("ui receipt preview: width switch, QR and live rebuild ok");
+            await Task.Delay(100);
         }
         // New native windows build without errors (not shown).
         foreach (var (name, factory) in new (string, Func<Window>)[]

@@ -41,9 +41,9 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            MessageBox.Show(
+            Views.Ui.Alert(this,
                 Loc.T("تعذر تشغيل خدمة نقاط البيع المحلية.\n\n", "Could not start the local POS service.\n\n") + ex.Message,
-                "SnS PoS", MessageBoxButton.OK, MessageBoxImage.Error);
+                "SnS PoS", error: true);
             Close();
         }
     }

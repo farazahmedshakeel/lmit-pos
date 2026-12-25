@@ -86,7 +86,7 @@
           </Grid>
           <WrapPanel Margin="0,0,0,8">
             <StackPanel Margin="0,0,14,8"><TextBlock x:Name="WidthLabel" Style="{StaticResource FieldLabel}" />
-              <ComboBox x:Name="WidthBox" Width="96"><ComboBoxItem Content="80" /><ComboBoxItem Content="a4" /></ComboBox></StackPanel>
+              <ComboBox x:Name="WidthBox" Width="96"><ComboBoxItem Content="80" /><ComboBoxItem Content="58" /><ComboBoxItem Content="a4" /></ComboBox></StackPanel>
             <StackPanel Margin="0,0,14,8"><TextBlock x:Name="FontLabel" Style="{StaticResource FieldLabel}" />
               <ComboBox x:Name="FontBox" Width="80"><ComboBoxItem Content="s" /><ComboBoxItem Content="m" /><ComboBoxItem Content="l" /></ComboBox></StackPanel>
             <StackPanel Margin="0,0,14,8"><TextBlock x:Name="ReceiptLangLabel" Style="{StaticResource FieldLabel}" />
@@ -120,10 +120,23 @@
             <CheckBox x:Name="ShowBarcodeBox" Margin="0,0,20,8" />
           </WrapPanel>
           <TextBlock x:Name="ReceiptMsg" Foreground="{StaticResource Ok}" TextWrapping="Wrap" Margin="0,0,0,8" />
+          <Border Background="{StaticResource Cream100}" CornerRadius="10" Padding="12" Margin="0,0,0,12">
+            <StackPanel>
+              <DockPanel Margin="0,0,0,8">
+                <TextBlock x:Name="LivePreviewHint" DockPanel.Dock="Right" Foreground="{StaticResource Muted}" FontSize="12" VerticalAlignment="Center" />
+                <TextBlock x:Name="LivePreviewTitle" FontWeight="SemiBold" Foreground="{StaticResource Forest900}" VerticalAlignment="Center" />
+              </DockPanel>
+              <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                <Border Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="4" HorizontalAlignment="Center">
+                  <FlowDocumentScrollViewer x:Name="LivePreviewViewer" Height="430" BorderThickness="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" IsToolBarVisible="False" Focusable="False" Background="White" />
+                </Border>
+              </ScrollViewer>
+            </StackPanel>
+          </Border>
           <WrapPanel>
             <Button x:Name="SaveReceiptButton" Style="{StaticResource PrimaryButton}" Click="SaveReceipt_Click" Margin="0,0,8,0" />
             <Button x:Name="TestPrintButton" Style="{StaticResource LineButton}" Click="TestPrint_Click" Margin="0,0,8,0" />
-            <Button x:Name="ReceiptPreviewButton" Style="{StaticResource LineButton}" Click="ReceiptPreview_Click" />
+            <Button x:Name="ReceiptPreviewButton" Style="{StaticResource LineButton}" Click="ReceiptPreview_Click" Margin="0,0,8,0" />
           </WrapPanel>
         </StackPanel>
       </Border>

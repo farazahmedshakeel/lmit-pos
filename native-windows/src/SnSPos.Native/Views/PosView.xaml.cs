@@ -473,7 +473,7 @@ public partial class PosView : UserControl
             form.Error.Visibility = Visibility.Collapsed;
             if (_cart.Count > 0)
             {
-                if (MessageBox.Show(Loc.T("سيتم تعليق الفاتورة الحالية ثم استئناف الفاتورة المختارة.", "The current invoice will be held, then the selected invoice will resume."), "SnS PoS", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+                if (!Ui.Confirm(form, Loc.T("سيتم تعليق الفاتورة الحالية ثم استئناف الفاتورة المختارة.", "The current invoice will be held, then the selected invoice will resume."), Loc.T("استئناف فاتورة", "Resume invoice"), confirmText: Loc.T("متابعة", "Continue"))) return;
                 if (!await HoldCurrentAsync(false)) return;
             }
             try { await _session.Api.DeleteAsync($"/api/held/{h.Id}?branch={_session.BranchId}"); }
@@ -536,7 +536,7 @@ public partial class PosView : UserControl
         var delete = Ui.Button(Loc.T("حذف", "Delete"), "LineButton", async (_, _) =>
         {
             if (grid.SelectedItem is not HeldItem h) { form.ShowError(Loc.T("اختر فاتورة معلقة أولاً.", "Select a held invoice first.")); return; }
-            if (MessageBox.Show(Loc.T("حذف هذه الفاتورة المعلقة؟", "Delete this held invoice?"), "SnS PoS", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+            if (!Ui.Confirm(form, Loc.T("حذف هذه الفاتورة المعلقة؟", "Delete this held invoice?"), Loc.T("حذف فاتورة معلقة", "Delete held invoice"), danger: true, confirmText: Loc.T("حذف", "Delete"))) return;
             try
             {
                 await _session.Api.DeleteAsync($"/api/held/{h.Id}?branch={_session.BranchId}");

@@ -10,7 +10,7 @@ public static class InputDialog
         var window = new Window
         {
             Title = title,
-            Width = 390,
+            Width = 410,
             SizeToContent = SizeToContent.Height,
             WindowStartupLocation = owner is null ? WindowStartupLocation.CenterScreen : WindowStartupLocation.CenterOwner,
             Owner = owner,
@@ -19,23 +19,30 @@ public static class InputDialog
             FlowDirection = Loc.Direction,
             Background = (System.Windows.Media.Brush)Application.Current.Resources["Cream50"],
         };
-        var panel = new StackPanel { Margin = new Thickness(18) };
-        var label = new TextBlock { Text = title, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10) };
-        var box = new TextBox { Text = initial, FlowDirection = FlowDirection.LeftToRight };
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 14, 0, 0) };
-        var ok = new Button { Content = Loc.T("حفظ", "Save"), Style = (Style)Application.Current.Resources["PrimaryButton"], Margin = new Thickness(0, 0, 8, 0) };
-        var cancel = new Button { Content = Loc.T("إلغاء", "Cancel"), Style = (Style)Application.Current.Resources["LineButton"] };
+        var border = new Border
+        {
+            Style = (Style)Application.Current.Resources["Card"],
+            Padding = new Thickness(20),
+            Margin = new Thickness(18),
+        };
+        var panel = new StackPanel();
+        var label = new TextBlock { Text = title, Style = (Style)Application.Current.Resources["FieldLabel"], TextWrapping = TextWrapping.Wrap };
+        var box = new TextBox { Text = initial, FlowDirection = FlowDirection.LeftToRight, Margin = new Thickness(0, 2, 0, 0) };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 16, 0, 0) };
+        var ok = new Button { Content = Loc.T("حفظ", "Save"), Style = (Style)Application.Current.Resources["PrimaryButton"], Margin = new Thickness(0, 0, 8, 0), MinWidth = 92 };
+        var cancel = new Button { Content = Loc.T("إلغاء", "Cancel"), Style = (Style)Application.Current.Resources["LineButton"], MinWidth = 92 };
         string? result = null;
         ok.Click += (_, _) => { result = box.Text; window.DialogResult = true; };
         cancel.Click += (_, _) => { window.DialogResult = false; };
         box.KeyDown += (_, e) => { if (e.Key == System.Windows.Input.Key.Enter) { result = box.Text; window.DialogResult = true; } };
+        box.Loaded += (_, _) => { box.Focus(); box.SelectAll(); };
         buttons.Children.Add(ok);
         buttons.Children.Add(cancel);
         panel.Children.Add(label);
         panel.Children.Add(box);
         panel.Children.Add(buttons);
-        window.Content = panel;
-        window.Loaded += (_, _) => { box.Focus(); box.SelectAll(); };
+        border.Child = panel;
+        window.Content = border;
         return window.ShowDialog() == true ? result : null;
     }
 }

@@ -25,10 +25,10 @@ public sealed class AssetsView : UserControl
         var add = Ui.Button(Loc.T("أصل جديد", "New asset"), "PrimaryButton", (_, _) => AssetForm(), 8);
         var del = Ui.Button(Loc.T("حذف", "Delete"), "LineButton", async (_, _) => await DeleteAsync(), 8);
         var edit = Ui.Button(Loc.T("تعديل", "Edit"), "LineButton", (_, _) => EditSelected(), 8);
-        refresh.Margin = new Thickness(0, 18, 8, 0);
-        add.Margin = new Thickness(0, 18, 8, 0);
-        edit.Margin = new Thickness(0, 18, 8, 0);
-        del.Margin = new Thickness(0, 18, 8, 0);
+        refresh.Margin = new Thickness(0, 0, 8, 4);
+        add.Margin = new Thickness(0, 0, 8, 4);
+        edit.Margin = new Thickness(0, 0, 8, 4);
+        del.Margin = new Thickness(0, 0, 8, 4);
         var bar = new WrapPanel();
         bar.Children.Add(refresh);
         bar.Children.Add(add);
@@ -41,7 +41,7 @@ public sealed class AssetsView : UserControl
         Ui.Col(_grid, Loc.T("القيمة الحالية", "Current value"), nameof(AssetItem.ValueText), 0.9);
         Ui.Col(_grid, Loc.T("الحالة", "Status"), nameof(AssetItem.StatusText), 0.8);
 
-        var totals = new WrapPanel { Margin = new Thickness(2, 0, 0, 10) };
+        var totals = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
         void AddTotal(string label, TextBlock value)
         {
             totals.Children.Add(new TextBlock { Text = label + ": ", Foreground = Ui.Res("Muted"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 0) });
@@ -50,17 +50,19 @@ public sealed class AssetsView : UserControl
         AddTotal(Loc.T("الأصول المتحركة", "Movable assets"), _movableText);
         AddTotal(Loc.T("الأصول الثابتة", "Immovable assets"), _immovableText);
 
+        var topContent = new StackPanel();
+        topContent.Children.Add(bar);
+        topContent.Children.Add(totals);
         var root = new DockPanel();
-        var top = new Border { Style = (Style)Application.Current.Resources["Card"], Padding = new Thickness(12), Margin = new Thickness(0, 0, 0, 12), Child = bar };
+        var header = Ui.PageHeader(Loc.T("الأصول", "Assets"), Loc.T("سجل أصول المتجر وقيمتها الحالية.", "Store assets and their current value."));
+        DockPanel.SetDock(header, Dock.Top);
+        root.Children.Add(header);
+        var top = new Border { Style = (Style)Application.Current.Resources["Card"], Padding = new Thickness(12), Margin = new Thickness(0, 0, 0, 12), Child = topContent };
         DockPanel.SetDock(top, Dock.Top);
         root.Children.Add(top);
         DockPanel.SetDock(_status, Dock.Bottom);
         root.Children.Add(_status);
-        var body = new DockPanel();
-        DockPanel.SetDock(totals, Dock.Top);
-        body.Children.Add(totals);
-        body.Children.Add(_grid);
-        root.Children.Add(body);
+        root.Children.Add(Ui.TableCard(_grid));
         Content = root;
         Loaded += async (_, _) => await LoadAsync();
     }
@@ -142,8 +144,8 @@ public sealed class AssetsView : UserControl
     private async Task DeleteAsync()
     {
         if (_grid.SelectedItem is not AssetItem a) { _status.Text = Loc.T("اختر أصلاً أولاً.", "Select an asset first."); return; }
-        if (MessageBox.Show(Loc.T($"حذف الأصل \"{a.Name}\"؟", $"Delete asset \"{a.Name}\"?"),
-                "SnS PoS", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+        if (!Ui.Confirm(Window.GetWindow(this), Loc.T($"حذف الأصل \"{a.Name}\"؟", $"Delete asset \"{a.Name}\"?"),
+                Loc.T("حذف أصل", "Delete asset"), danger: true, confirmText: Loc.T("حذف", "Delete"))) return;
         try
         {
             await _session.Api.DeleteAsync($"/api/assets/{a.Id}");

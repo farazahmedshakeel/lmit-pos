@@ -35,6 +35,8 @@ public partial class SettingsView : UserControl
     private string _zatcaError = "";
     private bool _zatcaBusy;
     private bool _zatcaLoaded;
+    private bool _filling;
+    private bool _previewWired;
 
     private Window? Owner => Window.GetWindow(this);
     private bool IsOwner => string.Equals(_session.State.User?.Role, "owner", StringComparison.OrdinalIgnoreCase);
@@ -115,6 +117,8 @@ public partial class SettingsView : UserControl
         SaveReceiptButton.Content = Loc.T("حفظ تصميم الإيصال", "Save receipt design");
         TestPrintButton.Content = Loc.T("طباعة إيصال تجريبي", "Test print");
         ReceiptPreviewButton.Content = Loc.T("معاينة الإيصال", "Preview receipt");
+        LivePreviewTitle.Text = Loc.T("المعاينة المباشرة", "Live preview");
+        LivePreviewHint.Text = Loc.T("تتحدث تلقائياً مع كل تغيير", "Updates as you edit the template");
 
         PrintersTitle.Text = Loc.T("الأجهزة والطابعات", "Devices and printers");
         PrintersHint.Text = Loc.T("اختر طابعة Windows للإيصالات، واضبط وقت المعاينة، وأدر طابعات الشبكة ووكيل الطباعة وسجل الطباعة.", "Choose the Windows receipt printer, set the preview timing, and manage network printers, the print agent and print history.");
@@ -174,8 +178,10 @@ public partial class SettingsView : UserControl
 
         FillFields();
         RefreshPrinterPrefs();
+        WireLivePreview();
         Loaded += async (_, _) =>
         {
+            UpdateLivePreview();
             await LoadCloudStatusAsync();
             await LoadZatcaAsync();
         };
@@ -239,6 +245,14 @@ public partial class SettingsView : UserControl
 
     private void FillFields()
     {
+        _filling = true;
+        try { FillFieldsCore(); }
+        finally { _filling = false; }
+        UpdateLivePreview();
+    }
+
+    private void FillFieldsCore()
+    {
         var s = _session.Settings;
         var seller = s.Seller;
         var store = s.Store;
@@ -282,7 +296,7 @@ public partial class SettingsView : UserControl
         ThankYouArBox.Text = string.IsNullOrEmpty(receipt.ThankYouAr) ? receipt.FooterAr : receipt.ThankYouAr;
         ThankYouEnBox.Text = string.IsNullOrEmpty(receipt.ThankYouEn) ? receipt.FooterEn : receipt.ThankYouEn;
         ReceiptPhoneBox.Text = receipt.Phone;
-        SelectCombo(WidthBox, receipt.Width == "a4" ? "a4" : "80");
+        SelectCombo(WidthBox, receipt.Width == "a4" ? "a4" : receipt.Width == "58" ? "58" : "80");
         SelectCombo(FontBox, string.IsNullOrEmpty(receipt.Font) ? "m" : receipt.Font);
         SelectCombo(LangBox, string.IsNullOrEmpty(receipt.Lang) ? "auto" : receipt.Lang);
         SelectCombo(LayoutBox, receipt.Layout is "classic" or "modern" ? receipt.Layout : "classic");
@@ -414,6 +428,37 @@ public partial class SettingsView : UserControl
     }
 
     // ---------- receipt design ----------
+    private void WireLivePreview()
+    {
+        if (_previewWired) return;
+        _previewWired = true;
+        foreach (var box in new[] { ReceiptHeaderAr, ReceiptHeaderEn, ReceiptFooterAr, ReceiptFooterEn, ThankYouArBox, ThankYouEnBox, ReceiptPhoneBox, NameBox, VatBox, CrnBox, BranchNameBox, WebsiteBox, AddressBox, PhoneBox, LogoBox })
+            box.TextChanged += (_, _) => UpdateLivePreview();
+        foreach (var box in new[] { WidthBox, FontBox, LangBox, LayoutBox, LogoPosBox, AlignBox, SpacingBox })
+            box.SelectionChanged += (_, _) => UpdateLivePreview();
+        foreach (var box in new[] { ShowLogoBox, ShowHijriBox, VatLinesBox, ShowCashierBox, ShowCustomerBox, ShowBranchBox, ShowItemSkuBox, ShowVatNoBox, ShowCrnBox, ShowAddressBox, ShowPhoneBox, ShowEmailBox, ShowPaymentBox, ShowBarcodeBox })
+        {
+            box.Checked += (_, _) => UpdateLivePreview();
+            box.Unchecked += (_, _) => UpdateLivePreview();
+        }
+    }
+
+    private void UpdateLivePreview()
+    {
+        if (_filling || !IsInitialized || LivePreviewViewer is null) return;
+        try
+        {
+            var sampleSettings = BuildReceiptSampleSettings();
+            var detail = PrintService.SampleDetail(_session.State.User?.Name ?? Loc.T("كاشير", "Cashier"));
+            var doc = PrintService.BuildReceiptFor(detail, sampleSettings);
+            LivePreviewViewer.Document = doc;
+            LivePreviewViewer.Width = Math.Max(200, doc.PageWidth) + 2;
+        }
+        catch { /* keep the last good preview */ }
+    }
+
+    private static string WidthValue(ComboBox box) => ComboText(box) switch { "a4" => "a4", "58" => "58", _ => "80" };
+
     private object ReadReceipt() => new
     {
         header_ar = ReceiptHeaderAr.Text.Trim(),
@@ -422,7 +467,7 @@ public partial class SettingsView : UserControl
         footer_en = ReceiptFooterEn.Text.Trim(),
         thank_you_ar = ThankYouArBox.Text.Trim(),
         thank_you_en = ThankYouEnBox.Text.Trim(),
-        width = ComboText(WidthBox) == "a4" ? "a4" : "80",
+        width = WidthValue(WidthBox),
         font = ComboText(FontBox),
         lang = ComboText(LangBox),
         layout = ComboText(LayoutBox),
@@ -475,7 +520,7 @@ public partial class SettingsView : UserControl
             HeaderAr = ReceiptHeaderAr.Text.Trim(), HeaderEn = ReceiptHeaderEn.Text.Trim(),
             FooterAr = ReceiptFooterAr.Text.Trim(), FooterEn = ReceiptFooterEn.Text.Trim(),
             ThankYouAr = ThankYouArBox.Text.Trim(), ThankYouEn = ThankYouEnBox.Text.Trim(),
-            Width = ComboText(WidthBox) == "a4" ? "a4" : "80", Font = ComboText(FontBox), Lang = ComboText(LangBox),
+            Width = WidthValue(WidthBox), Font = ComboText(FontBox), Lang = ComboText(LangBox),
             Layout = ComboText(LayoutBox), LogoPos = ComboText(LogoPosBox), Align = ComboText(AlignBox), Spacing = ComboText(SpacingBox),
             Phone = ReceiptPhoneBox.Text.Trim(), AutoPrint = receipt.AutoPrint,
             ShowLogo = ShowLogoBox.IsChecked == true, ShowHijri = ShowHijriBox.IsChecked == true, ShowVatLines = VatLinesBox.IsChecked == true,
@@ -488,13 +533,13 @@ public partial class SettingsView : UserControl
         var sampleSettings = new SettingsData
         {
             Prefix = baseSettings.Prefix,
-            Store = baseSettings.Store,
+            Store = new StoreData { Phone = PhoneBox.Text.Trim(), Email = baseSettings.Store.Email, Currency = baseSettings.Store.Currency },
             Receipt = rc,
             Seller = new SellerData
             {
-                Name = seller.Name, Vat = seller.Vat, Crn = CrnBox.Text.Trim(), BranchName = BranchNameBox.Text.Trim(),
-                Website = WebsiteBox.Text.Trim(), Address = seller.Address, Street = seller.Street, Building = seller.Building,
-                District = seller.District, City = seller.City, Postal = seller.Postal, Logo = seller.Logo,
+                Name = NameBox.Text.Trim(), Vat = VatBox.Text.Trim(), Crn = CrnBox.Text.Trim(), BranchName = BranchNameBox.Text.Trim(),
+                Website = WebsiteBox.Text.Trim(), Address = AddressBox.Text.Trim(), Street = seller.Street, Building = seller.Building,
+                District = seller.District, City = seller.City, Postal = seller.Postal, Logo = LogoBox.Text.Trim(),
             },
         };
         return sampleSettings;
@@ -934,9 +979,9 @@ public partial class SettingsView : UserControl
             SetMsg(BackupMsg, Loc.T("هذا الملف ليس نسخة احتياطية من SnS. اختر الملف الذي حفظته سابقاً.", "That file is not a SnS backup. Choose the backup file you saved earlier."), false);
             return;
         }
-        if (MessageBox.Show(
+        if (!Ui.Confirm(Window.GetWindow(this),
                 Loc.T($"استعادة نسخة احتياطية؟\n\nالمنتجات: {products}\nالمبيعات: {sales}\n\nتستبدل الاستعادة البيانات الحالية بمحتوى الملف. لا يمكن التراجع.", $"Restore this backup?\n\nProducts: {products}\nSales: {sales}\n\nRestoring replaces the current products, sales and settings. This cannot be undone."),
-                Loc.T("استعادة نسخة احتياطية", "Restore backup"), MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+                Loc.T("استعادة نسخة احتياطية", "Restore backup"), danger: true, confirmText: Loc.T("استعادة", "Restore"))) return;
         BackupMsg.Text = Loc.T("جارٍ الاستعادة...", "Restoring...");
         try
         {
@@ -959,7 +1004,7 @@ public partial class SettingsView : UserControl
                 throw new Exception(result.Message.Length > 0 ? result.Message : Loc.T("تعذر إنشاء النسخة الاحتياطية.", "Could not create the backup."));
             var size = (result.Backup.Size / 1048576.0).ToString("0.00", CultureInfo.InvariantCulture);
             SetMsg(BackupMsg, Loc.T($"تم إنشاء نسخة قاعدة بيانات موثوقة: {result.Backup.Name} ({size} MB)", $"Verified database backup created: {result.Backup.Name} ({size} MB)"));
-            if (MessageBox.Show(Loc.T("فتح مجلد النسخ؟", "Open backup folder?"), "SnS PoS", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
+            if (Ui.Confirm(Window.GetWindow(this), Loc.T("فتح مجلد النسخ؟", "Open backup folder?"), Loc.T("نسخة احتياطية", "Backup"), confirmText: Loc.T("فتح المجلد", "Open folder")))
                 OpenFolder(result.Folder);
         }
         catch (Exception ex) { SetMsg(BackupMsg, ex.Message, false); }
@@ -1046,7 +1091,7 @@ public partial class SettingsView : UserControl
         try
         {
             await _session.Api.PostAsync<JsonElement>("/api/password", new { current, next, email });
-            MessageBox.Show(Loc.T("تم تغيير كلمة المرور. سجّل الدخول من جديد.", "Password changed. Sign in again."), "SnS PoS", MessageBoxButton.OK, MessageBoxImage.Information);
+            Ui.Alert(Window.GetWindow(this), Loc.T("تم تغيير كلمة المرور. سجّل الدخول من جديد.", "Password changed. Sign in again."), Loc.T("كلمة المرور", "Password"));
             SessionStore.Clear();
             _session.Api.Csrf = "";
             await _reloadApp();

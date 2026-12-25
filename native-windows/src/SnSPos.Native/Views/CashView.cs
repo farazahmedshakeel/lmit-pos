@@ -35,6 +35,9 @@ public sealed class CashView : UserControl
             Child = refresh, HorizontalAlignment = HorizontalAlignment.Left,
         };
         var root = new DockPanel();
+        var header = Ui.PageHeader(Loc.T("الصندوق", "Cash register"), Loc.T("جلسة الصندوق الحالية والحركات النقدية.", "Current register session and cash movements."));
+        DockPanel.SetDock(header, Dock.Top);
+        root.Children.Add(header);
         DockPanel.SetDock(top, Dock.Top);
         root.Children.Add(top);
         DockPanel.SetDock(_status, Dock.Bottom);

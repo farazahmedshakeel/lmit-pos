@@ -83,12 +83,17 @@ public sealed class PartyView : UserControl
         _grid.MouseDoubleClick += (_, _) => { if (Selected() is Row r) PartyForm(r); };
 
         var root = new DockPanel();
+        var header = Ui.PageHeader(
+            Loc.T(customers ? "العملاء" : "الموردون", customers ? "Customers" : "Suppliers"),
+            Loc.T(customers ? "بيانات العملاء وأرصدتهم وكشوف حساباتهم." : "بيانات الموردين وأرصدتهم وكشوف حساباتهم.", customers ? "Customer details, balances and statements." : "Supplier details, balances and statements."));
+        DockPanel.SetDock(header, Dock.Top);
+        root.Children.Add(header);
         var top = new Border { Style = (Style)Application.Current.Resources["Card"], Padding = new Thickness(12), Margin = new Thickness(0, 0, 0, 12), Child = bar };
         DockPanel.SetDock(top, Dock.Top);
         root.Children.Add(top);
         DockPanel.SetDock(_status, Dock.Bottom);
         root.Children.Add(_status);
-        root.Children.Add(_grid);
+        root.Children.Add(Ui.TableCard(_grid));
         Content = root;
         Loaded += async (_, _) => await LoadAsync();
     }
@@ -237,7 +242,7 @@ public sealed class PartyView : UserControl
         var question = archive
             ? Loc.T($"أرشفة \"{row.Name}\"؟ لن يظهر في القوائم النشطة.", $"Archive \"{row.Name}\"? It leaves active lists.")
             : Loc.T($"إعادة تنشيط \"{row.Name}\"?", $"Restore \"{row.Name}\"?");
-        if (MessageBox.Show(question, "SnS PoS", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+        if (!Ui.Confirm(Window.GetWindow(this), question, Loc.T("تأكيد", "Confirm"), confirmText: Loc.T("متابعة", "Continue"))) return;
         try
         {
             var body = new Dictionary<string, object?>

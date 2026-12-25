@@ -1,61 +1,107 @@
 <UserControl x:Class="SnSPos.Native.Views.DashboardView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-  <ScrollViewer VerticalScrollBarVisibility="Auto">
+  <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
     <StackPanel>
-      <DockPanel Margin="0,0,0,12">
-        <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
-          <TextBlock x:Name="FromLabel" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="{StaticResource Muted}" />
-          <DatePicker x:Name="FromPicker" Width="135" />
-          <TextBlock x:Name="ToLabel" VerticalAlignment="Center" Margin="12,0,6,0" Foreground="{StaticResource Muted}" />
-          <DatePicker x:Name="ToPicker" Width="135" />
-          <Button x:Name="RefreshButton" Style="{StaticResource PrimaryButton}" Click="Refresh_Click" Margin="12,0,0,0" />
+      <Grid Margin="0,0,0,14">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*" />
+          <ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+        <StackPanel VerticalAlignment="Center">
+          <TextBlock x:Name="DashTitle" Style="{StaticResource PageTitle}" />
+          <TextBlock x:Name="DashSubtitle" Style="{StaticResource PageSubtitle}" />
         </StackPanel>
-        <TextBlock x:Name="StatusText" Foreground="{StaticResource Muted}" VerticalAlignment="Center" TextWrapping="Wrap" />
-      </DockPanel>
+        <Border Grid.Column="1" Style="{StaticResource Card}" Padding="10,8" VerticalAlignment="Center">
+          <StackPanel Orientation="Horizontal">
+            <TextBlock x:Name="FromLabel" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="{StaticResource Muted}" FontSize="12.5" FontWeight="SemiBold" />
+            <DatePicker x:Name="FromPicker" Width="128" />
+            <TextBlock x:Name="ToLabel" VerticalAlignment="Center" Margin="12,0,6,0" Foreground="{StaticResource Muted}" FontSize="12.5" FontWeight="SemiBold" />
+            <DatePicker x:Name="ToPicker" Width="128" />
+            <Button x:Name="RefreshButton" Style="{StaticResource PrimaryButton}" Click="Refresh_Click" Margin="10,0,0,0" MinHeight="38" Padding="14,7" />
+          </StackPanel>
+        </Border>
+      </Grid>
 
-      <Border x:Name="AttentionCard" Style="{StaticResource Card}" Margin="0,0,0,12" Visibility="Collapsed">
+      <TextBlock x:Name="StatusText" Foreground="{StaticResource Muted}" Margin="0,0,0,8" TextWrapping="Wrap" />
+
+      <Border x:Name="AttentionCard" Style="{StaticResource Card}" Margin="0,0,0,14" Padding="16" Visibility="Collapsed" Background="{StaticResource Brass50}" BorderBrush="{StaticResource Brass300}">
         <StackPanel>
-          <DockPanel Margin="0,0,0,6">
-            <Button x:Name="AttentionButton" Style="{StaticResource LineButton}" DockPanel.Dock="Right" Click="Attention_Click" Padding="10,5" />
-            <TextBlock x:Name="AttentionTitle" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" />
+          <DockPanel Margin="0,0,0,8">
+            <Button x:Name="AttentionButton" Style="{StaticResource LineButton}" DockPanel.Dock="Right" Click="Attention_Click" Padding="10,5" MinHeight="32" FontSize="12.5" />
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+              <Ellipse Width="8" Height="8" Fill="{StaticResource Brass500}" Margin="0,0,8,0" />
+              <TextBlock x:Name="AttentionTitle" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource Forest900}" VerticalAlignment="Center" />
+            </StackPanel>
           </DockPanel>
           <StackPanel x:Name="AttentionList" />
         </StackPanel>
       </Border>
 
-      <UniformGrid Rows="2" Columns="4" Margin="-5,0,-5,8">
-        <Border Style="{StaticResource Card}" Margin="5" Padding="14">
-          <StackPanel><TextBlock x:Name="LblTotal" Foreground="{StaticResource Muted}" FontSize="12.5" /><TextBlock x:Name="ValTotal" FontSize="22" FontWeight="Bold" Margin="0,4,0,0" FlowDirection="LeftToRight" /></StackPanel>
+      <UniformGrid Rows="2" Columns="4" Margin="-6,0,-6,6">
+        <Border Style="{StaticResource Card}" Margin="6,0,6,12" Padding="16,14">
+          <StackPanel>
+            <Border Width="26" Height="3" CornerRadius="2" Background="{StaticResource Forest700}" HorizontalAlignment="Left" Margin="0,0,0,10" />
+            <TextBlock x:Name="LblTotal" Foreground="{StaticResource Muted}" FontSize="12.5" />
+            <TextBlock x:Name="ValTotal" FontSize="23" FontWeight="Bold" Foreground="{StaticResource Forest900}" Margin="0,4,0,0" FlowDirection="LeftToRight" HorizontalAlignment="Left" />
+          </StackPanel>
         </Border>
-        <Border Style="{StaticResource Card}" Margin="5" Padding="14">
-          <StackPanel><TextBlock x:Name="LblCount" Foreground="{StaticResource Muted}" FontSize="12.5" /><TextBlock x:Name="ValCount" FontSize="22" FontWeight="Bold" Margin="0,4,0,0" FlowDirection="LeftToRight" /></StackPanel>
+        <Border Style="{StaticResource Card}" Margin="6,0,6,12" Padding="16,14">
+          <StackPanel>
+            <Border Width="26" Height="3" CornerRadius="2" Background="{StaticResource Forest600}" HorizontalAlignment="Left" Margin="0,0,0,10" />
+            <TextBlock x:Name="LblCount" Foreground="{StaticResource Muted}" FontSize="12.5" />
+            <TextBlock x:Name="ValCount" FontSize="23" FontWeight="Bold" Foreground="{StaticResource Forest900}" Margin="0,4,0,0" FlowDirection="LeftToRight" HorizontalAlignment="Left" />
+          </StackPanel>
         </Border>
-        <Border Style="{StaticResource Card}" Margin="5" Padding="14">
-          <StackPanel><TextBlock x:Name="LblCash" Foreground="{StaticResource Muted}" FontSize="12.5" /><TextBlock x:Name="ValCash" FontSize="22" FontWeight="Bold" Margin="0,4,0,0" FlowDirection="LeftToRight" /></StackPanel>
+        <Border Style="{StaticResource Card}" Margin="6,0,6,12" Padding="16,14">
+          <StackPanel>
+            <Border Width="26" Height="3" CornerRadius="2" Background="{StaticResource Brass500}" HorizontalAlignment="Left" Margin="0,0,0,10" />
+            <TextBlock x:Name="LblCash" Foreground="{StaticResource Muted}" FontSize="12.5" />
+            <TextBlock x:Name="ValCash" FontSize="23" FontWeight="Bold" Foreground="{StaticResource Forest900}" Margin="0,4,0,0" FlowDirection="LeftToRight" HorizontalAlignment="Left" />
+          </StackPanel>
         </Border>
-        <Border Style="{StaticResource Card}" Margin="5" Padding="14">
-          <StackPanel><TextBlock x:Name="LblCard" Foreground="{StaticResource Muted}" FontSize="12.5" /><TextBlock x:Name="ValCard" FontSize="22" FontWeight="Bold" Margin="0,4,0,0" FlowDirection="LeftToRight" /></StackPanel>
+        <Border Style="{StaticResource Card}" Margin="6,0,6,12" Padding="16,14">
+          <StackPanel>
+            <Border Width="26" Height="3" CornerRadius="2" Background="{StaticResource Forest700}" HorizontalAlignment="Left" Margin="0,0,0,10" />
+            <TextBlock x:Name="LblCard" Foreground="{StaticResource Muted}" FontSize="12.5" />
+            <TextBlock x:Name="ValCard" FontSize="23" FontWeight="Bold" Foreground="{StaticResource Forest900}" Margin="0,4,0,0" FlowDirection="LeftToRight" HorizontalAlignment="Left" />
+          </StackPanel>
         </Border>
-        <Border Style="{StaticResource Card}" Margin="5" Padding="14">
-          <StackPanel><TextBlock x:Name="LblVat" Foreground="{StaticResource Muted}" FontSize="12.5" /><TextBlock x:Name="ValVat" FontSize="20" FontWeight="Bold" Margin="0,4,0,0" FlowDirection="LeftToRight" /></StackPanel>
+        <Border Style="{StaticResource Card}" Margin="6,0,6,12" Padding="16,14">
+          <StackPanel>
+            <Border Width="26" Height="3" CornerRadius="2" Background="{StaticResource Forest600}" HorizontalAlignment="Left" Margin="0,0,0,10" />
+            <TextBlock x:Name="LblVat" Foreground="{StaticResource Muted}" FontSize="12.5" />
+            <TextBlock x:Name="ValVat" FontSize="21" FontWeight="Bold" Foreground="{StaticResource Forest900}" Margin="0,4,0,0" FlowDirection="LeftToRight" HorizontalAlignment="Left" />
+          </StackPanel>
         </Border>
-        <Border Style="{StaticResource Card}" Margin="5" Padding="14">
-          <StackPanel><TextBlock x:Name="LblProfit" Foreground="{StaticResource Muted}" FontSize="12.5" /><TextBlock x:Name="ValProfit" FontSize="20" FontWeight="Bold" Margin="0,4,0,0" FlowDirection="LeftToRight" /></StackPanel>
+        <Border Style="{StaticResource Card}" Margin="6,0,6,12" Padding="16,14">
+          <StackPanel>
+            <Border Width="26" Height="3" CornerRadius="2" Background="{StaticResource Ok}" HorizontalAlignment="Left" Margin="0,0,0,10" />
+            <TextBlock x:Name="LblProfit" Foreground="{StaticResource Muted}" FontSize="12.5" />
+            <TextBlock x:Name="ValProfit" FontSize="21" FontWeight="Bold" Foreground="{StaticResource Ok}" Margin="0,4,0,0" FlowDirection="LeftToRight" HorizontalAlignment="Left" />
+          </StackPanel>
         </Border>
-        <Border Style="{StaticResource Card}" Margin="5" Padding="14">
-          <StackPanel><TextBlock x:Name="LblReturns" Foreground="{StaticResource Muted}" FontSize="12.5" /><TextBlock x:Name="ValReturns" FontSize="20" FontWeight="Bold" Margin="0,4,0,0" FlowDirection="LeftToRight" /></StackPanel>
+        <Border Style="{StaticResource Card}" Margin="6,0,6,12" Padding="16,14">
+          <StackPanel>
+            <Border Width="26" Height="3" CornerRadius="2" Background="{StaticResource Danger}" HorizontalAlignment="Left" Margin="0,0,0,10" />
+            <TextBlock x:Name="LblReturns" Foreground="{StaticResource Muted}" FontSize="12.5" />
+            <TextBlock x:Name="ValReturns" FontSize="21" FontWeight="Bold" Foreground="{StaticResource Danger}" Margin="0,4,0,0" FlowDirection="LeftToRight" HorizontalAlignment="Left" />
+          </StackPanel>
         </Border>
-        <Border Style="{StaticResource Card}" Margin="5" Padding="14">
-          <StackPanel><TextBlock x:Name="LblLow" Foreground="{StaticResource Muted}" FontSize="12.5" /><TextBlock x:Name="ValLow" FontSize="22" FontWeight="Bold" Margin="0,4,0,0" FlowDirection="LeftToRight" /></StackPanel>
+        <Border Style="{StaticResource Card}" Margin="6,0,6,12" Padding="16,14">
+          <StackPanel>
+            <Border Width="26" Height="3" CornerRadius="2" Background="{StaticResource Brass500}" HorizontalAlignment="Left" Margin="0,0,0,10" />
+            <TextBlock x:Name="LblLow" Foreground="{StaticResource Muted}" FontSize="12.5" />
+            <TextBlock x:Name="ValLow" FontSize="23" FontWeight="Bold" Foreground="{StaticResource Forest900}" Margin="0,4,0,0" FlowDirection="LeftToRight" HorizontalAlignment="Left" />
+          </StackPanel>
         </Border>
       </UniformGrid>
 
-      <Grid Margin="0,4,0,0">
-        <Grid.ColumnDefinitions><ColumnDefinition Width="1.15*"/><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-        <Border Grid.Column="0" Style="{StaticResource Card}">
+      <Grid Margin="0,2,0,0">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="1.15*"/><ColumnDefinition Width="14"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+        <Border Grid.Column="0" Style="{StaticResource Card}" Padding="16">
           <DockPanel>
-            <TextBlock x:Name="RecentTitle" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,8" DockPanel.Dock="Top" />
+            <TextBlock x:Name="RecentTitle" FontSize="15" FontWeight="Bold" Foreground="{StaticResource Forest900}" Margin="0,0,0,10" DockPanel.Dock="Top" />
             <DataGrid x:Name="RecentGrid" MaxHeight="260">
               <DataGrid.Columns>
                 <DataGridTextColumn Header="#" Binding="{Binding Number}" Width="100" />
@@ -67,9 +113,9 @@
             </DataGrid>
           </DockPanel>
         </Border>
-        <Border Grid.Column="2" Style="{StaticResource Card}">
+        <Border Grid.Column="2" Style="{StaticResource Card}" Padding="16">
           <DockPanel>
-            <TextBlock x:Name="TopTitle" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,8" DockPanel.Dock="Top" />
+            <TextBlock x:Name="TopTitle" FontSize="15" FontWeight="Bold" Foreground="{StaticResource Forest900}" Margin="0,0,0,10" DockPanel.Dock="Top" />
             <DataGrid x:Name="TopGrid" MaxHeight="260">
               <DataGrid.Columns>
                 <DataGridTextColumn Header="Product" Binding="{Binding Name}" Width="*" />
@@ -81,9 +127,9 @@
         </Border>
       </Grid>
 
-      <Border Style="{StaticResource Card}" Margin="0,12,0,0">
+      <Border Style="{StaticResource Card}" Margin="0,14,0,0" Padding="16">
         <DockPanel>
-          <TextBlock x:Name="LowTitle" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,8" DockPanel.Dock="Top" />
+          <TextBlock x:Name="LowTitle" FontSize="15" FontWeight="Bold" Foreground="{StaticResource Forest900}" Margin="0,0,0,10" DockPanel.Dock="Top" />
           <DataGrid x:Name="LowGrid" MaxHeight="210">
             <DataGrid.Columns>
               <DataGridTextColumn Header="Product" Binding="{Binding DisplayName}" Width="*" />

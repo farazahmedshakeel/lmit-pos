@@ -21,8 +21,14 @@ public partial class SaleDetailWindow : Window
         SubText.Text = string.Join("  |  ", parts);
         TotalText.Text = Loc.T("الإجمالي: ", "Total: ") + _session.FormatMoney(detail.Sale.Total);
         ItemsGrid.ItemsSource = detail.Items;
+        PreviewButton.Content = Loc.T("معاينة الإيصال", "Preview receipt");
         PrintButton.Content = Loc.T("إعادة طباعة الإيصال", "Reprint receipt");
         CloseButton.Content = Loc.T("إغلاق", "Close");
+    }
+
+    private void Preview_Click(object sender, RoutedEventArgs e)
+    {
+        new ReceiptPreviewWindow(_detail, _session.Settings) { Owner = this }.ShowDialog();
     }
 
     private async void Print_Click(object sender, RoutedEventArgs e)
@@ -34,7 +40,7 @@ public partial class SaleDetailWindow : Window
             // printer route (network agent/ePOS/Star or Windows) as a new sale.
             var err = await ReceiptPrinting.PrintSaleAsync(this, _session, _detail, duplicate: true);
             if (!string.IsNullOrWhiteSpace(err))
-                MessageBox.Show(this, err, Loc.T("تعذرت الطباعة", "Print did not start"), MessageBoxButton.OK, MessageBoxImage.Warning);
+                Ui.Alert(this, err, Loc.T("تعذرت الطباعة", "Print did not start"), error: true);
         }
         finally
         {

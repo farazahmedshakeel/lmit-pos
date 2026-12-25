@@ -82,13 +82,9 @@ public sealed class AutomationWindow : Window
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
 
         var body = new StackPanel { Margin = new Thickness(16) };
-        body.Children.Add(Ui.SectionTitle(Loc.T("مركز أتمتة الأعمال", "Business Automation Center")));
-        body.Children.Add(new TextBlock
-        {
-            Text = Loc.T("تحكم في السلوك التلقائي للنظام. كل أتمتة لها تفعيل وإعدادات وتفضيلات إشعار مستقلة. تظهر الإشعارات داخل التطبيق في المركز الذكي ولوحة التحكم.",
-                "Control what runs automatically. Each automation has its own switch, settings and notification preferences. Notifications appear inside the app, in the Smart Center and on the dashboard."),
-            Foreground = Ui.Res("Muted"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10),
-        });
+        body.Children.Add(Ui.PageHeader(Loc.T("مركز أتمتة الأعمال", "Business Automation Center"),
+            Loc.T("تحكم في السلوك التلقائي للنظام. كل أتمتة لها تفعيل وإعدادات وتفضيلات إشعار مستقلة. تظهر الإشعارات داخل التطبيق في المركز الذكي ولوحة التحكم.",
+                "Control what runs automatically. Each automation has its own switch, settings and notification preferences. Notifications appear inside the app, in the Smart Center and on the dashboard.")));
         body.Children.Add(_autoPanel);
 
         var autoButtons = new WrapPanel { Margin = new Thickness(0, 2, 0, 12) };

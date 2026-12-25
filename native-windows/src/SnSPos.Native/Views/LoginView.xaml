@@ -14,93 +14,100 @@
     <Style x:Key="LoginInput" TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
       <Setter Property="FlowDirection" Value="LeftToRight" />
       <Setter Property="TextAlignment" Value="Center" />
-      <Setter Property="BorderBrush" Value="{StaticResource Line}" />
-      <Setter Property="Height" Value="38" />
+      <Setter Property="Height" Value="42" />
+      <Setter Property="FontSize" Value="14" />
     </Style>
   </UserControl.Resources>
-  <Grid Background="{StaticResource Forest900}">
+  <Grid>
+    <Grid.Background>
+      <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+        <GradientStop Color="#0B1F22" Offset="0" />
+        <GradientStop Color="#123B3E" Offset="0.55" />
+        <GradientStop Color="#0F262A" Offset="1" />
+      </LinearGradientBrush>
+    </Grid.Background>
     <ScrollViewer x:Name="ScrollHost" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
       <Grid MinHeight="{Binding ViewportHeight, ElementName=ScrollHost}">
-        <Border Width="400" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1"
-                CornerRadius="16" Padding="28" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="20">
-        <StackPanel>
-          <Image Source="pack://application:,,,/SnSPos.Native;component/Assets/logo.png" Width="228" Height="142"
-                 Stretch="Uniform" HorizontalAlignment="Center" Margin="0,-8,0,10" />
-          <TextBlock x:Name="TitleText" Foreground="{StaticResource Forest800}" FontSize="22" FontWeight="Bold"
-                     HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" />
-          <TextBlock x:Name="SubText" Foreground="{StaticResource Muted}" FontSize="13" TextWrapping="Wrap"
-                     TextAlignment="Center" Margin="0,8,0,0" />
-          <TextBlock x:Name="HintText" Foreground="{StaticResource Muted}" FontSize="12" TextWrapping="Wrap"
-                     TextAlignment="Center" Margin="0,10,0,0" />
-          <TextBlock x:Name="ErrText" Style="{StaticResource ErrBox}" Margin="0,12,0,0" />
+        <Border Width="430" Background="{StaticResource Paper}" BorderBrush="#2EFFFFFF" BorderThickness="1"
+                CornerRadius="18" Padding="32,28" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="20">
+          <StackPanel>
+            <Image Source="pack://application:,,,/SnSPos.Native;component/Assets/logo.png" Width="220" Height="132"
+                   Stretch="Uniform" HorizontalAlignment="Center" Margin="0,-6,0,6" />
+            <Border Width="44" Height="3" CornerRadius="2" Background="{StaticResource Brass500}" HorizontalAlignment="Center" Margin="0,0,0,12" />
+            <TextBlock x:Name="TitleText" Foreground="{StaticResource Forest900}" FontSize="22" FontWeight="Bold"
+                       HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" />
+            <TextBlock x:Name="SubText" Foreground="{StaticResource Muted}" FontSize="13" TextWrapping="Wrap"
+                       TextAlignment="Center" Margin="0,8,0,0" />
+            <TextBlock x:Name="HintText" Foreground="{StaticResource Muted}" FontSize="12" TextWrapping="Wrap"
+                       TextAlignment="Center" Margin="0,8,0,0" />
+            <TextBlock x:Name="ErrText" Style="{StaticResource ErrBox}" Margin="0,14,0,0" />
 
-          <Grid x:Name="StoreWrap" Margin="0,8,0,0">
-            <TextBox x:Name="StoreBox" Style="{StaticResource LoginInput}" />
-            <TextBlock x:Name="StorePlaceholder" FlowDirection="LeftToRight">
-              <TextBlock.Style>
-                <Style TargetType="TextBlock" BasedOn="{StaticResource Ph}">
-                  <Style.Triggers>
-                    <DataTrigger Binding="{Binding ElementName=StoreBox, Path=Text}" Value="">
-                      <Setter Property="Visibility" Value="Visible" />
-                    </DataTrigger>
-                  </Style.Triggers>
-                </Style>
-              </TextBlock.Style>
-            </TextBlock>
-          </Grid>
+            <Grid x:Name="StoreWrap" Margin="0,16,0,0">
+              <TextBox x:Name="StoreBox" Style="{StaticResource LoginInput}" />
+              <TextBlock x:Name="StorePlaceholder" FlowDirection="LeftToRight">
+                <TextBlock.Style>
+                  <Style TargetType="TextBlock" BasedOn="{StaticResource Ph}">
+                    <Style.Triggers>
+                      <DataTrigger Binding="{Binding ElementName=StoreBox, Path=Text}" Value="">
+                        <Setter Property="Visibility" Value="Visible" />
+                      </DataTrigger>
+                    </Style.Triggers>
+                  </Style>
+                </TextBlock.Style>
+              </TextBlock>
+            </Grid>
 
-          <Grid Margin="0,8,0,0">
-            <TextBox x:Name="IdentBox" Style="{StaticResource LoginInput}" />
-            <TextBlock x:Name="IdentPlaceholder" FlowDirection="LeftToRight">
-              <TextBlock.Style>
-                <Style TargetType="TextBlock" BasedOn="{StaticResource Ph}">
-                  <Style.Triggers>
-                    <DataTrigger Binding="{Binding ElementName=IdentBox, Path=Text}" Value="">
-                      <Setter Property="Visibility" Value="Visible" />
-                    </DataTrigger>
-                  </Style.Triggers>
-                </Style>
-              </TextBlock.Style>
-            </TextBlock>
-          </Grid>
+            <Grid Margin="0,10,0,0">
+              <TextBox x:Name="IdentBox" Style="{StaticResource LoginInput}" />
+              <TextBlock x:Name="IdentPlaceholder" FlowDirection="LeftToRight">
+                <TextBlock.Style>
+                  <Style TargetType="TextBlock" BasedOn="{StaticResource Ph}">
+                    <Style.Triggers>
+                      <DataTrigger Binding="{Binding ElementName=IdentBox, Path=Text}" Value="">
+                        <Setter Property="Visibility" Value="Visible" />
+                      </DataTrigger>
+                    </Style.Triggers>
+                  </Style>
+                </TextBlock.Style>
+              </TextBlock>
+            </Grid>
 
-          <Grid Margin="0,8,0,0">
-            <PasswordBox x:Name="PassBox" FlowDirection="LeftToRight" Height="38" Padding="0,0,44,0" KeyDown="PassBox_KeyDown" PasswordChanged="PassBox_PasswordChanged" />
-            <TextBox x:Name="PassVisible" Style="{StaticResource LoginInput}" Visibility="Collapsed" Padding="0,0,44,0" KeyDown="PassBox_KeyDown" TextChanged="PassVisible_TextChanged" />
-            <Button x:Name="ShowPassButton" Click="ShowPass_Click" HorizontalAlignment="Right" VerticalAlignment="Center"
-                    Margin="0,0,6,0" Padding="6,3" FontSize="11" Background="Transparent" BorderThickness="0"
-                    Foreground="{StaticResource Forest700}" Cursor="Hand" />
-            <TextBlock x:Name="PassPlaceholder" FlowDirection="LeftToRight">
-              <TextBlock.Style>
-                <Style TargetType="TextBlock" BasedOn="{StaticResource Ph}">
-                  <Style.Triggers>
-                    <DataTrigger Binding="{Binding ElementName=PassBox, Path=Password}" Value="">
-                      <Setter Property="Visibility" Value="Visible" />
-                    </DataTrigger>
-                  </Style.Triggers>
-                </Style>
-              </TextBlock.Style>
-            </TextBlock>
-          </Grid>
+            <Grid Margin="0,10,0,0">
+              <PasswordBox x:Name="PassBox" FlowDirection="LeftToRight" Height="42" FontSize="14" Padding="10,0,58,0" KeyDown="PassBox_KeyDown" PasswordChanged="PassBox_PasswordChanged" />
+              <TextBox x:Name="PassVisible" Style="{StaticResource LoginInput}" Visibility="Collapsed" Padding="10,0,58,0" KeyDown="PassBox_KeyDown" TextChanged="PassVisible_TextChanged" />
+              <Button x:Name="ShowPassButton" Click="ShowPass_Click" Style="{StaticResource GhostButton}" HorizontalAlignment="Right" VerticalAlignment="Center"
+                      Margin="0,0,5,0" Padding="6,2" MinHeight="28" FontSize="11.5" />
+              <TextBlock x:Name="PassPlaceholder" FlowDirection="LeftToRight">
+                <TextBlock.Style>
+                  <Style TargetType="TextBlock" BasedOn="{StaticResource Ph}">
+                    <Style.Triggers>
+                      <DataTrigger Binding="{Binding ElementName=PassBox, Path=Password}" Value="">
+                        <Setter Property="Visibility" Value="Visible" />
+                      </DataTrigger>
+                    </Style.Triggers>
+                  </Style>
+                </TextBlock.Style>
+              </TextBlock>
+            </Grid>
 
-          <Button x:Name="SubmitButton" Style="{StaticResource BrassButton}" Click="Submit_Click" Margin="0,14,0,0" />
-          <Border BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Margin="0,16,0,0" Padding="0,14,0,0">
-            <StackPanel Orientation="Horizontal">
-              <Viewbox Width="26" Height="26" VerticalAlignment="Top" FlowDirection="LeftToRight">
-                <Canvas Width="24" Height="24">
-                  <Path Stroke="{StaticResource Forest700}" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
-                        Data="M 3,21 L 21,21 M 5,21 L 5,5.5 A 1.5,1.5 0 0 1 6.5,4 L 11.5,4 A 1.5,1.5 0 0 1 13,5.5 L 13,21 M 13,21 L 13,10.5 A 1.5,1.5 0 0 1 14.5,9 L 17.5,9 A 1.5,1.5 0 0 1 19,10.5 L 19,21 M 8,8 L 9.5,8 M 8,11.5 L 9.5,11.5 M 8,15 L 9.5,15 M 15.5,12.5 L 17,12.5 M 15.5,16 L 17,16" />
-                </Canvas>
-              </Viewbox>
-              <StackPanel Margin="10,0,0,0">
-                <TextBlock x:Name="ContactTitle" FontSize="13" FontWeight="Bold" Foreground="{StaticResource Forest800}" />
-                <TextBlock x:Name="ContactNote" FontSize="12.5" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,2,0,0" />
-                <TextBlock Text="obizstudiosltd@proton.me" FontSize="12.5" Foreground="{StaticResource Forest700}" FlowDirection="LeftToRight" Margin="0,2,0,0" />
+            <Button x:Name="SubmitButton" Style="{StaticResource BrassButton}" Click="Submit_Click" Margin="0,18,0,0" MinHeight="46" FontSize="15" />
+            <Border Background="{StaticResource Cream50}" BorderBrush="{StaticResource LineSoft}" BorderThickness="1" CornerRadius="10" Margin="0,20,0,0" Padding="12,12">
+              <StackPanel Orientation="Horizontal">
+                <Viewbox Width="24" Height="24" VerticalAlignment="Center" FlowDirection="LeftToRight">
+                  <Canvas Width="24" Height="24">
+                    <Path Stroke="{StaticResource Forest700}" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                          Data="M 3,21 L 21,21 M 5,21 L 5,5.5 A 1.5,1.5 0 0 1 6.5,4 L 11.5,4 A 1.5,1.5 0 0 1 13,5.5 L 13,21 M 13,21 L 13,10.5 A 1.5,1.5 0 0 1 14.5,9 L 17.5,9 A 1.5,1.5 0 0 1 19,10.5 L 19,21 M 8,8 L 9.5,8 M 8,11.5 L 9.5,11.5 M 8,15 L 9.5,15 M 15.5,12.5 L 17,12.5 M 15.5,16 L 17,16" />
+                  </Canvas>
+                </Viewbox>
+                <StackPanel Margin="10,0,0,0">
+                  <TextBlock x:Name="ContactTitle" FontSize="13" FontWeight="Bold" Foreground="{StaticResource Forest800}" />
+                  <TextBlock x:Name="ContactNote" FontSize="12" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                  <TextBlock Text="obizstudiosltd@proton.me" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource Forest700}" FlowDirection="LeftToRight" Margin="0,3,0,0" />
+                </StackPanel>
               </StackPanel>
-            </StackPanel>
-          </Border>
-          <Button x:Name="LangButton" Style="{StaticResource LineButton}" Click="Lang_Click" Margin="0,12,0,0" />
-        </StackPanel>
+            </Border>
+            <Button x:Name="LangButton" Style="{StaticResource LineButton}" Click="Lang_Click" Margin="0,12,0,0" />
+          </StackPanel>
         </Border>
       </Grid>
     </ScrollViewer>

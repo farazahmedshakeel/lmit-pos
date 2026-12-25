@@ -51,7 +51,7 @@ public sealed class QuickPaletteWindow : Window
     {
         var root = new DockPanel { Margin = new Thickness(16) };
         var head = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
-        var title = new TextBlock { Text = Loc.T("أوامر سريعة", "Quick actions"), FontSize = 17, FontWeight = FontWeights.Bold };
+        var title = new TextBlock { Text = Loc.T("أوامر سريعة", "Quick actions"), FontSize = 18, FontWeight = FontWeights.Bold, Foreground = (Brush)Ui.Res("Forest900") };
         var kbd = new TextBlock { Text = "Ctrl K", Foreground = (Brush)Ui.Res("Muted"), VerticalAlignment = VerticalAlignment.Center };
         DockPanel.SetDock(kbd, Dock.Right);
         head.Children.Add(kbd);
@@ -59,6 +59,7 @@ public sealed class QuickPaletteWindow : Window
         DockPanel.SetDock(head, Dock.Top);
         root.Children.Add(head);
 
+        _search.MinHeight = 42;
         _search.TextChanged += (_, _) => Fill(_search.Text);
         _search.KeyDown += (_, e) =>
         {
@@ -87,7 +88,13 @@ public sealed class QuickPaletteWindow : Window
             if (e.Key == Key.Enter) { e.Handled = true; Accept(); }
         };
         _list.MouseDoubleClick += (_, _) => Accept();
-        return root;
+        return new Border
+        {
+            Style = (Style)Application.Current.Resources["Card"],
+            Padding = new Thickness(14),
+            Margin = new Thickness(14),
+            Child = root,
+        };
     }
 
     private void Fill(string query)

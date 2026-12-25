@@ -96,11 +96,11 @@ public sealed class LabelDesignerWindow : Window
         actions.Children.Add(_count);
         DockPanel.SetDock(actions, Dock.Top);
         right.Children.Add(actions);
-        right.Children.Add(new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, BorderBrush = Ui.Res("Line"), BorderThickness = new Thickness(1), Background = Brushes.White, Content = _listPanel });
+        right.Children.Add(new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, BorderBrush = Ui.Res("Line"), BorderThickness = new Thickness(1), Background = Brushes.White, Margin = new Thickness(0), Content = _listPanel });
         Grid.SetColumn(right, 2);
 
-        body.Children.Add(left);
-        body.Children.Add(right);
+        body.Children.Add(new Border { Style = (Style)Application.Current.Resources["Card"], Padding = new Thickness(16), Child = left });
+        body.Children.Add(new Border { Style = (Style)Application.Current.Resources["Card"], Padding = new Thickness(14), Child = right });
         var gridSep = new Border { Width = 0 };
         Grid.SetColumn(gridSep, 1);
         body.Children.Add(gridSep);
@@ -110,6 +110,9 @@ public sealed class LabelDesignerWindow : Window
         footer.Children.Add(Ui.Button(Loc.T("إغلاق", "Close"), "LineButton", (_, _) => Close(), 0));
 
         var root = new DockPanel();
+        var header = Ui.PageHeader(Loc.T("مصمم الملصقات", "Label designer"), Loc.T("اختر الأصناف واضبط إعدادات الملصق ثم اطبعه.", "Choose items, set label options and print."), null);
+        DockPanel.SetDock(header, Dock.Top);
+        root.Children.Add(header);
         DockPanel.SetDock(footer, Dock.Bottom);
         root.Children.Add(footer);
         root.Children.Add(body);

@@ -26,15 +26,15 @@ public sealed class ExpensesView : UserControl
         var refresh = Ui.Button(Loc.T("تحديث", "Refresh"), "LineButton", (_, _) => _ = LoadAsync(), 8);
         var add = Ui.Button(Loc.T("مصروف جديد", "New expense"), "PrimaryButton", (_, _) => ExpenseForm(), 8);
         var del = Ui.Button(Loc.T("حذف", "Delete"), "LineButton", async (_, _) => await DeleteAsync(), 8);
-        refresh.Margin = new Thickness(0, 18, 8, 0);
-        add.Margin = new Thickness(0, 18, 8, 0);
-        del.Margin = new Thickness(0, 18, 8, 0);
+        refresh.Margin = new Thickness(0, 0, 8, 4);
+        add.Margin = new Thickness(0, 0, 8, 4);
+        del.Margin = new Thickness(0, 0, 8, 4);
         var bar = new WrapPanel();
-        bar.Children.Add(new TextBlock { Text = Loc.T("من", "From"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 18, 6, 0), Foreground = Ui.Res("Muted") });
-        _from.Margin = new Thickness(0, 18, 8, 0);
+        bar.Children.Add(new TextBlock { Text = Loc.T("من", "From"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 4), Foreground = Ui.Res("Muted") });
+        _from.Margin = new Thickness(0, 0, 8, 4);
         bar.Children.Add(_from);
-        bar.Children.Add(new TextBlock { Text = Loc.T("إلى", "To"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 18, 6, 0), Foreground = Ui.Res("Muted") });
-        _to.Margin = new Thickness(0, 18, 8, 0);
+        bar.Children.Add(new TextBlock { Text = Loc.T("إلى", "To"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 4), Foreground = Ui.Res("Muted") });
+        _to.Margin = new Thickness(0, 0, 8, 4);
         bar.Children.Add(_to);
         bar.Children.Add(refresh);
         bar.Children.Add(add);
@@ -46,11 +46,14 @@ public sealed class ExpensesView : UserControl
         Ui.Col(_grid, Loc.T("طريقة الدفع", "Payment"), nameof(Expense.PaymentText), 0.8);
         Ui.Col(_grid, Loc.T("المبلغ", "Amount"), nameof(Expense.AmountText), 0.8);
 
-        var totalRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(2, 0, 0, 10) };
+        var totalRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(2, 0, 0, 12) };
         totalRow.Children.Add(new TextBlock { Text = Loc.T("إجمالي المصروفات: ", "Total expenses: "), Foreground = Ui.Res("Muted"), VerticalAlignment = VerticalAlignment.Center });
         totalRow.Children.Add(_totalText);
 
         var root = new DockPanel();
+        var header = Ui.PageHeader(Loc.T("المصروفات", "Expenses"), Loc.T("مصروفات المتجر حسب الفترة وطريقة الدفع.", "Store expenses by period and payment method."));
+        DockPanel.SetDock(header, Dock.Top);
+        root.Children.Add(header);
         var top = new Border { Style = (Style)Application.Current.Resources["Card"], Padding = new Thickness(12), Margin = new Thickness(0, 0, 0, 12), Child = bar };
         DockPanel.SetDock(top, Dock.Top);
         root.Children.Add(top);
@@ -59,7 +62,7 @@ public sealed class ExpensesView : UserControl
         var body = new DockPanel();
         DockPanel.SetDock(totalRow, Dock.Top);
         body.Children.Add(totalRow);
-        body.Children.Add(_grid);
+        body.Children.Add(Ui.TableCard(_grid));
         root.Children.Add(body);
         Content = root;
         Loaded += async (_, _) => await LoadAsync();
@@ -114,8 +117,8 @@ public sealed class ExpensesView : UserControl
     private async Task DeleteAsync()
     {
         if (_grid.SelectedItem is not Expense e) { _status.Text = Loc.T("اختر مصروفاً أولاً.", "Select an expense first."); return; }
-        if (MessageBox.Show(Loc.T($"حذف المصروف \"{e.Name}\" بقيمة {Loc.Money(e.Amount)}؟", $"Delete expense \"{e.Name}\" for {Loc.Money(e.Amount)}?"),
-                "SnS PoS", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+        if (!Ui.Confirm(Window.GetWindow(this), Loc.T($"حذف المصروف \"{e.Name}\" بقيمة {Loc.Money(e.Amount)}؟", $"Delete expense \"{e.Name}\" for {Loc.Money(e.Amount)}?"),
+                Loc.T("حذف مصروف", "Delete expense"), danger: true, confirmText: Loc.T("حذف", "Delete"))) return;
         try
         {
             await _session.Api.DeleteAsync($"/api/expenses/{e.Id}");

@@ -4,22 +4,30 @@
              PreviewKeyDown="Pos_KeyDown">
   <Grid>
     <Grid.ColumnDefinitions>
-      <ColumnDefinition Width="1.25*" />
-      <ColumnDefinition Width="12" />
+      <ColumnDefinition Width="1.22*" />
+      <ColumnDefinition Width="14" />
       <ColumnDefinition Width="*" />
     </Grid.ColumnDefinitions>
 
-    <Border Grid.Column="0" Style="{StaticResource Card}">
+    <!-- Catalog -->
+    <Border Grid.Column="0" Style="{StaticResource Card}" Padding="16">
       <DockPanel>
         <StackPanel DockPanel.Dock="Top">
-          <DockPanel Margin="0,0,0,8">
-            <TextBlock x:Name="ProductsTitle" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" />
-            <TextBlock x:Name="CountText" Foreground="{StaticResource Muted}" VerticalAlignment="Center" DockPanel.Dock="Right" FlowDirection="LeftToRight" />
+          <DockPanel Margin="0,0,0,12">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+              <Path Data="M3 6.5 L10 2.5 L17 6.5 V14 L10 18 L3 14 Z M3 6.5 L10 10.5 L17 6.5 M10 10.5 V18" Stroke="{StaticResource Forest700}" StrokeThickness="1.6" StrokeLineJoin="Round" Width="19" Height="19" Stretch="Uniform" Margin="0,0,8,0" FlowDirection="LeftToRight" />
+              <TextBlock x:Name="ProductsTitle" FontSize="17" FontWeight="Bold" Foreground="{StaticResource Forest900}" VerticalAlignment="Center" />
+            </StackPanel>
+            <Border DockPanel.Dock="Right" Background="{StaticResource Forest50}" CornerRadius="9" Padding="10,4" VerticalAlignment="Center">
+              <TextBlock x:Name="CountText" Foreground="{StaticResource Forest700}" FontWeight="SemiBold" FontSize="12.5" FlowDirection="LeftToRight" />
+            </Border>
           </DockPanel>
-          <TextBox x:Name="SearchBox" KeyDown="Search_KeyDown" Margin="0,0,0,12" FontSize="15" />
-          <TextBlock x:Name="ProductsHint" Foreground="{StaticResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,8" />
+          <Grid Margin="0,0,0,8">
+            <TextBox x:Name="SearchBox" KeyDown="Search_KeyDown" FontSize="15" Padding="12,9" MinHeight="44" />
+          </Grid>
+          <TextBlock x:Name="ProductsHint" Foreground="{StaticResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,10" />
         </StackPanel>
-        <DataGrid x:Name="ProductGrid" MouseDoubleClick="ProductGrid_DoubleClick" KeyDown="ProductGrid_KeyDown">
+        <DataGrid x:Name="ProductGrid" MouseDoubleClick="ProductGrid_DoubleClick" KeyDown="ProductGrid_KeyDown" BorderThickness="0">
           <DataGrid.Columns>
             <DataGridTextColumn Header="Product" Binding="{Binding DisplayName}" Width="*" />
             <DataGridTextColumn Header="Barcode" Binding="{Binding Barcode}" Width="120" />
@@ -30,48 +38,63 @@
       </DockPanel>
     </Border>
 
-    <Border Grid.Column="2" Style="{StaticResource Card}">
+    <!-- Current order -->
+    <Border Grid.Column="2" Style="{StaticResource Card}" Padding="16">
       <DockPanel>
         <StackPanel DockPanel.Dock="Top">
-          <TextBlock x:Name="CartTitle" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,8" />
-          <DockPanel Margin="0,0,0,10">
-            <TextBlock x:Name="CustomerLabel" VerticalAlignment="Center" Foreground="{StaticResource Muted}" />
-            <ComboBox x:Name="CustomerBox" Margin="8,0,0,0" DisplayMemberPath="Display" MinWidth="180" />
-            <Button x:Name="NewCustomerButton" Style="{StaticResource LineButton}" Click="NewCustomer_Click" Margin="8,0,0,0" Padding="10,6" />
-          </DockPanel>
-          <DockPanel Margin="0,0,0,10">
-            <TextBlock x:Name="NoteLabel" VerticalAlignment="Center" Foreground="{StaticResource Muted}" />
-            <TextBox x:Name="InvoiceNoteBox" Margin="8,0,0,0" MaxLength="300" />
-          </DockPanel>
+          <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
+            <Path Data="M2.5 4 H5 L7.2 13 H15.5 L17.5 7 H6 M8 16 A1 1 0 1 0 8 18 A1 1 0 1 0 8 16 M14.5 16 A1 1 0 1 0 14.5 18 A1 1 0 1 0 14.5 16" Stroke="{StaticResource Brass500}" StrokeThickness="1.6" StrokeLineJoin="Round" Width="19" Height="19" Stretch="Uniform" Margin="0,0,8,0" FlowDirection="LeftToRight" />
+            <TextBlock x:Name="CartTitle" FontSize="17" FontWeight="Bold" Foreground="{StaticResource Forest900}" VerticalAlignment="Center" />
+          </StackPanel>
+          <Grid Margin="0,0,0,10">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto" />
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="CustomerLabel" VerticalAlignment="Center" Foreground="{StaticResource Muted}" FontSize="12.5" FontWeight="SemiBold" />
+            <ComboBox x:Name="CustomerBox" Grid.Column="1" Margin="8,0,8,0" DisplayMemberPath="Display" MinWidth="150" />
+            <Button x:Name="NewCustomerButton" Grid.Column="2" Style="{StaticResource LineButton}" Click="NewCustomer_Click" Padding="10,6" MinHeight="36" FontSize="12.5" />
+          </Grid>
+          <Grid Margin="0,0,0,12">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto" />
+              <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="NoteLabel" VerticalAlignment="Center" Foreground="{StaticResource Muted}" FontSize="12.5" FontWeight="SemiBold" />
+            <TextBox x:Name="InvoiceNoteBox" Grid.Column="1" Margin="8,0,0,0" MaxLength="300" />
+          </Grid>
         </StackPanel>
+
         <StackPanel DockPanel.Dock="Bottom">
-          <UniformGrid Columns="5" Margin="0,8,0,8">
-            <Button x:Name="LineEditButton" Style="{StaticResource LineButton}" Click="LineEdit_Click" Margin="0,0,4,0" />
-            <Button x:Name="PlusButton" Style="{StaticResource LineButton}" Click="Plus_Click" Margin="0,0,4,0" />
-            <Button x:Name="MinusButton" Style="{StaticResource LineButton}" Click="Minus_Click" Margin="2,0,2,0" />
-            <Button x:Name="RemoveButton" Style="{StaticResource LineButton}" Click="Remove_Click" Margin="2,0,2,0" />
-            <Button x:Name="ClearButton" Style="{StaticResource LineButton}" Click="Clear_Click" Margin="4,0,0,0" />
+          <UniformGrid Columns="5" Margin="0,10,0,10">
+            <Button x:Name="LineEditButton" Style="{StaticResource LineButton}" Click="LineEdit_Click" Margin="0,0,4,0" Padding="6,6" MinHeight="36" FontSize="12.5" />
+            <Button x:Name="PlusButton" Style="{StaticResource LineButton}" Click="Plus_Click" Margin="0,0,4,0" Padding="6,6" MinHeight="36" FontSize="15" />
+            <Button x:Name="MinusButton" Style="{StaticResource LineButton}" Click="Minus_Click" Margin="2,0,2,0" Padding="6,6" MinHeight="36" FontSize="15" />
+            <Button x:Name="RemoveButton" Style="{StaticResource LineButton}" Click="Remove_Click" Margin="2,0,2,0" Padding="6,6" MinHeight="36" FontSize="12.5" />
+            <Button x:Name="ClearButton" Style="{StaticResource LineButton}" Click="Clear_Click" Margin="4,0,0,0" Padding="6,6" MinHeight="36" FontSize="12.5" />
           </UniformGrid>
-          <Border BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Padding="0,10,0,0">
+          <Border Background="{StaticResource Cream50}" BorderBrush="{StaticResource LineSoft}" BorderThickness="1" CornerRadius="10" Padding="14,12">
             <StackPanel>
-              <DockPanel Margin="0,0,0,5">
-                <TextBlock x:Name="SubtotalLabel" VerticalAlignment="Center" />
-                <TextBlock x:Name="SubtotalText" DockPanel.Dock="Right" FontWeight="SemiBold" FlowDirection="LeftToRight" />
-              </DockPanel>
-              <DockPanel Margin="0,0,0,5">
-                <TextBlock x:Name="DiscountLabel" VerticalAlignment="Center" />
-                <TextBox x:Name="DiscountBox" DockPanel.Dock="Right" Width="110" FlowDirection="LeftToRight" TextChanged="DiscountBox_TextChanged" />
-              </DockPanel>
-              <DockPanel Margin="0,0,0,5">
-                <TextBlock x:Name="TotalLabel" VerticalAlignment="Center" FontSize="18" FontWeight="Bold" />
-                <TextBlock x:Name="TotalText" DockPanel.Dock="Right" FontSize="20" FontWeight="Bold" Foreground="{StaticResource Forest700}" FlowDirection="LeftToRight" />
-              </DockPanel>
               <DockPanel Margin="0,0,0,7">
-                <TextBlock x:Name="VatLabel" VerticalAlignment="Center" Foreground="{StaticResource Muted}" />
-                <TextBlock x:Name="VatText" DockPanel.Dock="Right" Foreground="{StaticResource Muted}" FlowDirection="LeftToRight" />
+                <TextBlock x:Name="SubtotalLabel" VerticalAlignment="Center" Foreground="{StaticResource Muted}" FontSize="13" />
+                <TextBlock x:Name="SubtotalText" DockPanel.Dock="Right" FontWeight="SemiBold" FlowDirection="LeftToRight" VerticalAlignment="Center" />
               </DockPanel>
-              <DockPanel Margin="0,0,0,7">
-                <TextBlock x:Name="PaymentLabel" VerticalAlignment="Center" />
+              <DockPanel Margin="0,0,0,8">
+                <TextBlock x:Name="DiscountLabel" VerticalAlignment="Center" Foreground="{StaticResource Muted}" FontSize="13" />
+                <TextBox x:Name="DiscountBox" DockPanel.Dock="Right" Width="110" FlowDirection="LeftToRight" TextChanged="DiscountBox_TextChanged" MinHeight="34" Padding="8,5" />
+              </DockPanel>
+              <Border BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Margin="0,0,0,8" />
+              <DockPanel Margin="0,0,0,6">
+                <TextBlock x:Name="TotalLabel" VerticalAlignment="Center" FontSize="19" FontWeight="Bold" Foreground="{StaticResource Forest900}" />
+                <TextBlock x:Name="TotalText" DockPanel.Dock="Right" FontSize="23" FontWeight="Bold" Foreground="{StaticResource Forest700}" FlowDirection="LeftToRight" />
+              </DockPanel>
+              <DockPanel Margin="0,0,0,8">
+                <TextBlock x:Name="VatLabel" VerticalAlignment="Center" Foreground="{StaticResource Muted}" FontSize="12.5" />
+                <TextBlock x:Name="VatText" DockPanel.Dock="Right" Foreground="{StaticResource Muted}" FlowDirection="LeftToRight" FontSize="12.5" />
+              </DockPanel>
+              <DockPanel Margin="0,0,0,8">
+                <TextBlock x:Name="PaymentLabel" VerticalAlignment="Center" Foreground="{StaticResource Muted}" FontSize="13" FontWeight="SemiBold" />
                 <ComboBox x:Name="PaymentBox" DockPanel.Dock="Right" Width="150" SelectionChanged="PaymentBox_SelectionChanged">
                   <ComboBoxItem Content="Cash" Tag="cash" />
                   <ComboBoxItem Content="Card" Tag="card" />
@@ -81,11 +104,11 @@
                   <ComboBoxItem Content="Split" Tag="split" />
                 </ComboBox>
               </DockPanel>
-              <DockPanel x:Name="PaidRow" Margin="0,0,0,7">
-                <TextBlock x:Name="PaidLabel" VerticalAlignment="Center" />
+              <DockPanel x:Name="PaidRow" Margin="0,0,0,8">
+                <TextBlock x:Name="PaidLabel" VerticalAlignment="Center" Foreground="{StaticResource Muted}" FontSize="13" FontWeight="SemiBold" />
                 <TextBox x:Name="PaidBox" DockPanel.Dock="Right" Width="150" FlowDirection="LeftToRight" />
               </DockPanel>
-              <StackPanel x:Name="SplitPanel" Margin="0,0,0,7" Visibility="Collapsed">
+              <StackPanel x:Name="SplitPanel" Margin="0,0,0,8" Visibility="Collapsed">
                 <StackPanel x:Name="SplitRows" />
                 <DockPanel Margin="0,2,0,0">
                   <TextBlock x:Name="SplitRestLabel" VerticalAlignment="Center" Foreground="{StaticResource Muted}" />
@@ -95,7 +118,7 @@
               </StackPanel>
               <TextBlock x:Name="ErrText" Style="{StaticResource ErrBox}" Margin="0,0,0,8" />
               <TextBlock x:Name="SuccessText" Foreground="{StaticResource Ok}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,8" />
-              <Button x:Name="CheckoutButton" Style="{StaticResource BrassButton}" Click="Checkout_Click" FontSize="16" Padding="16,12" />
+              <Button x:Name="CheckoutButton" Style="{StaticResource BrassButton}" Click="Checkout_Click" FontSize="16" Padding="16,12" MinHeight="48" />
               <Button x:Name="PrintLastButton" Style="{StaticResource LineButton}" Click="PrintLast_Click" Margin="0,8,0,0" Visibility="Collapsed" />
               <UniformGrid Columns="2" Margin="0,8,0,0">
                 <Button x:Name="HoldButton" Style="{StaticResource LineButton}" Click="Hold_Click" Margin="0,0,4,0" />
@@ -104,7 +127,7 @@
             </StackPanel>
           </Border>
         </StackPanel>
-        <DataGrid x:Name="CartGrid" SelectionMode="Single" MinHeight="140" MouseDoubleClick="CartGrid_DoubleClick">
+        <DataGrid x:Name="CartGrid" SelectionMode="Single" MinHeight="140" MouseDoubleClick="CartGrid_DoubleClick" BorderThickness="0">
           <DataGrid.Columns>
             <DataGridTextColumn Header="Product" Binding="{Binding Name}" Width="*" />
             <DataGridTextColumn Header="Qty" Binding="{Binding QtyText}" Width="60" />

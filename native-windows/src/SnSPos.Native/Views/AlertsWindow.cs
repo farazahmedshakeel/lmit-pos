@@ -28,13 +28,9 @@ public sealed class AlertsWindow : Window
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
 
         var body = new StackPanel { Margin = new Thickness(16) };
-        body.Children.Add(Ui.SectionTitle(Loc.T("التنبيهات التشغيلية", "Operational alerts")));
-        body.Children.Add(new TextBlock
-        {
-            Text = Loc.T("تنبيهات للمدراء عن المخزون والمدفوعات والطابعات والخصومات والمرتجعات وفروقات الصندوق. اضبط الحدود من مركز الأتمتة في الإعدادات.",
-                "Notifications for managers about stock, payments, printers, discounts, refunds and register differences. Set thresholds in the Automation Center in Settings."),
-            Foreground = Ui.Res("Muted"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10), FontSize = 12.5,
-        });
+        body.Children.Add(Ui.PageHeader(Loc.T("التنبيهات التشغيلية", "Operational alerts"),
+            Loc.T("تنبيهات للمدراء عن المخزون والمدفوعات والطابعات والخصومات والمرتجعات وفروقات الصندوق. اضبط الحدود من مركز الأتمتة في الإعدادات.",
+                "Notifications for managers about stock, payments, printers, discounts, refunds and register differences. Set thresholds in the Automation Center in Settings.")));
         body.Children.Add(_list);
         body.Children.Add(_status);
         var buttons = new WrapPanel { Margin = new Thickness(0, 12, 0, 0) };

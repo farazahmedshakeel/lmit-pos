@@ -110,7 +110,7 @@ public partial class ProductsView : UserControl
     private async void Delete_Click(object sender, RoutedEventArgs e)
     {
         if (Grid.SelectedItem is not Product p) { StatusText.Text = Loc.T("اختر منتجاً أولاً.", "Select a product first."); return; }
-        if (MessageBox.Show(Loc.T($"حذف المنتج \"{p.DisplayName}\"?", $"Delete product \"{p.DisplayName}\"?"), "SnS PoS", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+        if (!Ui.Confirm(Window.GetWindow(this), Loc.T($"حذف المنتج \"{p.DisplayName}\"?", $"Delete product \"{p.DisplayName}\"?"), Loc.T("حذف منتج", "Delete product"), danger: true, confirmText: Loc.T("حذف", "Delete"))) return;
         try
         {
             await _session.Api.DeleteAsync($"/api/products/{p.Id}");

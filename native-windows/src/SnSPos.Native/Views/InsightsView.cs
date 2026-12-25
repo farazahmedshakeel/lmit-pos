@@ -102,11 +102,10 @@ public sealed class InsightsView : UserControl
         body.Children.Add(_tabs);
         body.Children.Add(_content);
         body.Children.Add(_status);
-        var top = new StackPanel { Margin = new Thickness(0, 0, 0, 10) };
-        top.Children.Add(actions);
         var root = new DockPanel();
-        DockPanel.SetDock(top, Dock.Top);
-        root.Children.Add(top);
+        var header = Ui.PageHeader(Loc.T("مركز الذكاء", "Smart Center"), Loc.T("تحليلات المخزون والرقابة والمطابقة والمساعد الذكي.", "Stock analytics, monitoring, reconciliation and the assistant."), actions);
+        DockPanel.SetDock(header, Dock.Top);
+        root.Children.Add(header);
         root.Children.Add(new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = body });
         Content = root;
         Loaded += async (_, _) => await LoadAsync(false);
@@ -261,9 +260,10 @@ public sealed class InsightsView : UserControl
             var b = new Button
             {
                 Content = label + (badge > 0 ? $"  ({badge})" : ""),
-                Style = (Style)Application.Current.Resources[selected ? "PrimaryButton" : "LineButton"],
-                Margin = new Thickness(0, 0, 6, 6),
-                Padding = new Thickness(14, 7, 14, 7),
+                Style = (Style)Application.Current.Resources[selected ? "TabActiveButton" : "TabButton"],
+                Margin = new Thickness(0, 0, 4, 8),
+                Padding = new Thickness(14, 8, 14, 8),
+                MinHeight = 38,
                 Tag = key,
             };
             b.Click += (_, _) => { _activeTab = key; BuildTabs(); RenderTab(); };

@@ -19,6 +19,7 @@ public partial class MainShell : UserControl
     private bool _loaded;
     private bool _branchInit;
     private string _currentKey = "dashboard";
+    private readonly Dictionary<string, Button> _navButtons = new();
 
     public MainShell(ApiClient api, ApiState state, Func<Task> reload)
     {
@@ -27,28 +28,45 @@ public partial class MainShell : UserControl
         _reload = reload;
         FlowDirection = Loc.Direction;
         EditionText.Text = App.TestEdition ? Loc.T("نسخة الاختبار", "Test edition") : "";
+        EditionBadge.Visibility = App.TestEdition ? Visibility.Visible : Visibility.Collapsed;
+        _navButtons["dashboard"] = NavDashboard;
+        _navButtons["pos"] = NavPos;
+        _navButtons["sales"] = NavSales;
+        _navButtons["customers"] = NavCustomers;
+        _navButtons["products"] = NavProducts;
+        _navButtons["purchases"] = NavPurchases;
+        _navButtons["suppliers"] = NavSuppliers;
+        _navButtons["cash"] = NavCash;
+        _navButtons["expenses"] = NavExpenses;
+        _navButtons["assets"] = NavAssets;
+        _navButtons["reports"] = NavReports;
+        _navButtons["insights"] = NavInsights;
+        _navButtons["employees"] = NavEmployees;
+        _navButtons["branches"] = NavBranches;
+        _navButtons["settings"] = NavSettings;
+        _navButtons["advanced"] = NavAdvanced;
         GroupSales.Text = Loc.T("المبيعات", "Sales");
         GroupStock.Text = Loc.T("المخزون", "Stock");
         GroupMoney.Text = Loc.T("المال", "Money");
         GroupAdmin.Text = Loc.T("الإدارة", "Admin");
-        NavDashboard.Content = Loc.T("لوحة التحكم", "Dashboard");
-        NavPos.Content = Loc.T("شاشة البيع", "Sales screen");
-        NavSales.Content = Loc.T("سجل المبيعات", "Sales history");
-        NavCustomers.Content = Loc.T("العملاء", "Customers");
-        NavProducts.Content = Loc.T("المنتجات والمخزون", "Products and stock");
-        NavPurchases.Content = Loc.T("المشتريات", "Purchases");
-        NavSuppliers.Content = Loc.T("الموردون", "Suppliers");
-        NavCash.Content = Loc.T("الصندوق", "Cash register");
-        NavExpenses.Content = Loc.T("المصروفات", "Expenses");
-        NavAssets.Content = Loc.T("الأصول", "Assets");
-        NavReports.Content = Loc.T("التقارير", "Reports");
-        NavInsights.Content = Loc.T("المركز الذكي", "Smart Center");
-        NavEmployees.Content = Loc.T("الموظفون", "Employees");
-        NavBranches.Content = Loc.T("الفروع", "Branches");
-        NavSettings.Content = Loc.T("الإعدادات", "Settings");
-        NavAdvanced.Content = Loc.T("إعدادات متقدمة", "Advanced Settings");
+        NavDashboardText.Text = Loc.T("لوحة التحكم", "Dashboard");
+        NavPosText.Text = Loc.T("شاشة البيع", "Sales screen");
+        NavSalesText.Text = Loc.T("سجل المبيعات", "Sales history");
+        NavCustomersText.Text = Loc.T("العملاء", "Customers");
+        NavProductsText.Text = Loc.T("المنتجات والمخزون", "Products and stock");
+        NavPurchasesText.Text = Loc.T("المشتريات", "Purchases");
+        NavSuppliersText.Text = Loc.T("الموردون", "Suppliers");
+        NavCashText.Text = Loc.T("الصندوق", "Cash register");
+        NavExpensesText.Text = Loc.T("المصروفات", "Expenses");
+        NavAssetsText.Text = Loc.T("الأصول", "Assets");
+        NavReportsText.Text = Loc.T("التقارير", "Reports");
+        NavInsightsText.Text = Loc.T("المركز الذكي", "Smart Center");
+        NavEmployeesText.Text = Loc.T("الموظفون", "Employees");
+        NavBranchesText.Text = Loc.T("الفروع", "Branches");
+        NavSettingsText.Text = Loc.T("الإعدادات", "Settings");
+        NavAdvancedText.Text = Loc.T("إعدادات متقدمة", "Advanced Settings");
         LangButton.Content = Loc.IsArabic ? "English" : "العربية";
-        LogoutButton.Content = Loc.T("تسجيل الخروج", "Sign out");
+        LogoutButton.Content = Loc.T("خروج", "Sign out");
         AlertsButton.Content = Loc.T("التنبيهات", "Alerts");
         QuickButton.Content = Loc.T("بحث سريع (Ctrl K)", "Quick actions (Ctrl K)");
         var canSeeAlerts = string.Equals(state.User?.Role, "owner", StringComparison.OrdinalIgnoreCase)
@@ -77,12 +95,15 @@ public partial class MainShell : UserControl
         catch (Exception ex)
         {
             if (App.SelfTest) throw;
-            MessageBox.Show(ex.Message, "SnS PoS", MessageBoxButton.OK, MessageBoxImage.Warning);
+            Ui.Alert(Window.GetWindow(this), ex.Message, "SnS PoS", error: true);
             await _reload();
             return;
         }
         var user = _session.State.User;
-        UserText.Text = user is null ? "" : $"{user.Name}\n{user.Role}";
+        UserText.Text = user?.Name ?? "";
+        UserRoleText.Text = user is null ? "" : Ui.RoleLabel(user.Role);
+        var initials = string.IsNullOrWhiteSpace(user?.Name) ? "S" : string.Concat(user!.Name.Split(' ', StringSplitOptions.RemoveEmptyEntries).Take(2).Select((part) => char.ToUpperInvariant(part[0])));
+        AvatarText.Text = initials;
         BranchText.Text = _session.BranchName;
         ShowPage("dashboard");
     }
@@ -168,6 +189,8 @@ public partial class MainShell : UserControl
         {
             _currentKey = key;
             BranchText.Text = _session.BranchName;
+            foreach (var (navKey, button) in _navButtons)
+                button.Style = (Style)Application.Current.Resources[navKey == key ? "NavActiveButton" : "NavButton"];
             switch (key)
             {
                 case "pos":
@@ -239,7 +262,7 @@ public partial class MainShell : UserControl
         catch (Exception ex)
         {
             if (App.SelfTest) throw;
-            MessageBox.Show(ex.Message, "SnS PoS", MessageBoxButton.OK, MessageBoxImage.Warning);
+            Ui.Alert(Window.GetWindow(this), ex.Message, "SnS PoS", error: true);
         }
     }
 
