@@ -556,6 +556,9 @@ export class Pos extends DurableObject {
   stockAt(productId, branchId) {
     const row = this.one('SELECT qty FROM stock_levels WHERE product_id=? AND branch_id=?', productId, branchId);
     if (row) return Number(row.qty);
+    // A product with stock rows in other branches has zero stock in this branch.
+    const hasAnyBranch = this.one('SELECT 1 AS x FROM stock_levels WHERE product_id=? LIMIT 1', productId);
+    if (hasAnyBranch) return 0;
     const product = this.one('SELECT stock FROM products WHERE id=?', productId);
     return Number(product?.stock || 0);
   }
@@ -1349,7 +1352,7 @@ export class Pos extends DurableObject {
         const branch = this.branchFor(user, url.searchParams.get('branch'));
         const total = this.one('SELECT COUNT(*) AS n FROM products').n || 0;
         const cap = this.env.LOCAL_POS === '1' ? 100000 : 2000;
-        const rows = this.all(`SELECT p.*, COALESCE(sl.qty, p.stock) AS branch_stock
+        const rows = this.all(`SELECT p.*, COALESCE(sl.qty, 0) AS branch_stock
           FROM products p LEFT JOIN stock_levels sl ON sl.product_id=p.id AND sl.branch_id=?
           ORDER BY p.active DESC, p.sort, p.id LIMIT ?`, branch.id, cap);
         return json({
@@ -1656,9 +1659,11 @@ export class Pos extends DurableObject {
     }
     const saleMatch = /^\/api\/sales\/(\d+)$/.exec(path);
     if (saleMatch && method === 'GET') {
-      await this.requireUser(request, 'reports.view');
+      const reader = await this.requireUser(request, 'reports.view');
       const sale = this.one('SELECT * FROM sales WHERE id=?', Number(saleMatch[1]));
       if (!sale) throw { status: 404, code: 'not_found', message: 'Sale not found.' };
+      if (reader.branchId && Number(sale.branch_id || 1) !== Number(reader.branchId))
+        throw { status: 404, code: 'not_found', message: 'Sale not found.' };
       return json({
         sale, items: this.all('SELECT * FROM sale_items WHERE sale_id=?', sale.id),
         payments: this.all('SELECT * FROM payments WHERE sale_id=?', sale.id),
@@ -3267,8 +3272,11 @@ export class Pos extends DurableObject {
           return this.all(`SELECT date((s.ts+10800000)/1000,'unixepoch') AS day, SUM(s.net) AS net, SUM(s.vat) AS vat, SUM(s.total) AS total
             FROM sales s WHERE ${scope} GROUP BY day ORDER BY day`, from, to, branch.id);
         case 'inventory':
-          return this.all(`SELECT p.id, p.name_ar, p.name_en, p.category, p.barcode, COALESCE(sl.qty,p.stock) AS stock,
-            p.cost, p.price, COALESCE(sl.qty,p.stock)*p.cost AS cost_value, COALESCE(sl.qty,p.stock)*p.price AS retail_value,
+          return this.all(`SELECT p.id, p.name_ar, p.name_en, p.category, p.barcode,
+            CASE WHEN EXISTS(SELECT 1 FROM stock_levels x WHERE x.product_id=p.id) THEN COALESCE(sl.qty,0) ELSE p.stock END AS stock,
+            p.cost, p.price,
+            CASE WHEN EXISTS(SELECT 1 FROM stock_levels x WHERE x.product_id=p.id) THEN COALESCE(sl.qty,0) ELSE p.stock END*p.cost AS cost_value,
+            CASE WHEN EXISTS(SELECT 1 FROM stock_levels x WHERE x.product_id=p.id) THEN COALESCE(sl.qty,0) ELSE p.stock END*p.price AS retail_value,
             p.low_stock, p.expiry FROM products p LEFT JOIN stock_levels sl ON sl.product_id=p.id AND sl.branch_id=?
             WHERE p.active=1 ORDER BY p.name_en`, branch.id);
         case 'stock':

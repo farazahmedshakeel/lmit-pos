@@ -21,12 +21,26 @@ public partial class SaleDetailWindow : Window
         SubText.Text = string.Join("  |  ", parts);
         TotalText.Text = Loc.T("الإجمالي: ", "Total: ") + _session.FormatMoney(detail.Sale.Total);
         ItemsGrid.ItemsSource = detail.Items;
-        PrintButton.Content = Loc.T("طباعة الإيصال", "Print receipt");
+        PrintButton.Content = Loc.T("إعادة طباعة الإيصال", "Reprint receipt");
         CloseButton.Content = Loc.T("إغلاق", "Close");
     }
 
-    private void Print_Click(object sender, RoutedEventArgs e)
-        => PrintService.PrintReceipt(Window.GetWindow(this), _detail, _session.Settings);
+    private async void Print_Click(object sender, RoutedEventArgs e)
+    {
+        PrintButton.IsEnabled = false;
+        try
+        {
+            // A copy printed again later is marked as a copy and uses the same
+            // printer route (network agent/ePOS/Star or Windows) as a new sale.
+            var err = await ReceiptPrinting.PrintSaleAsync(this, _session, _detail, duplicate: true);
+            if (!string.IsNullOrWhiteSpace(err))
+                MessageBox.Show(this, err, Loc.T("تعذرت الطباعة", "Print did not start"), MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally
+        {
+            PrintButton.IsEnabled = true;
+        }
+    }
 
     private void Close_Click(object sender, RoutedEventArgs e) => Close();
 }

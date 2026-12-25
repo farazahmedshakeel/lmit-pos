@@ -474,6 +474,6 @@ public static class ReceiptPrinting
         }
         catch { /* fall back to Windows printing */ }
         var ok = PrintService.PrintReceipt(owner ?? Application.Current.MainWindow, detail, session.Settings, duplicate);
-        return ok ? "" : "";
+        return ok ? "" : Loc.T("لم يكتمل الإيصال. البيع محفوظ بأمان. أعد الطباعة من شاشة المبيعات.", "The receipt did not finish printing. The sale is saved safely. Print it again from Sales.");
     }
 }

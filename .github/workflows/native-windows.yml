@@ -98,6 +98,20 @@ jobs:
           if ($app.ExitCode -ne 0) { throw "Installed app selftest failed with exit code $($app.ExitCode)" }
           $result = Get-Content $out -Raw | ConvertFrom-Json
           if (-not $result.ok) { throw "Installed app selftest reported failure: $($result.error)" }
+
+          # Upgrade over the installed app: files are replaced, store data stays.
+          Write-Host 'Testing upgrade install over the existing app...'
+          $up = Start-Process -FilePath $setup -ArgumentList '/S' -PassThru -Wait
+          if ($up.ExitCode -ne 0) { throw "Upgrade installer failed with exit code $($up.ExitCode)" }
+          $outUp = Join-Path $env:RUNNER_TEMP 'selftest-upgrade.json'
+          $env:SNS_SELFTEST_OUT = $outUp
+          $appUp = Start-Process -FilePath (Join-Path $installDir 'SnSPos.Native.exe') -ArgumentList '--test','--selftest' -PassThru -Wait
+          if ($appUp.ExitCode -ne 0) { throw "Upgraded app selftest failed with exit code $($appUp.ExitCode)" }
+          $resultUp = Get-Content $outUp -Raw | ConvertFrom-Json
+          if (-not $resultUp.ok) { throw "Upgraded app selftest reported failure: $($resultUp.error)" }
+          if (-not (Test-Path (Join-Path $data 'database\pos.sqlite'))) { throw 'Upgrade removed the store database.' }
+          Write-Host 'Upgrade test passed: app starts and store data is kept.'
+
           $un = Start-Process -FilePath (Join-Path $installDir 'Uninstall.exe') -ArgumentList '/S' -PassThru -Wait
           if ($un.ExitCode -ne 0) { throw "Uninstaller failed with exit code $($un.ExitCode)" }
           $gone = $false
@@ -107,7 +121,8 @@ jobs:
           }
           if (-not $gone) { throw 'Uninstall did not remove the installed app.' }
           if (Test-Path $desktopLink) { throw 'Uninstall did not remove the desktop shortcut.' }
-          Write-Host 'Installer install/run/uninstall test passed.'
+          if (-not (Test-Path (Join-Path $data 'database\pos.sqlite'))) { throw 'Uninstall removed the store database.' }
+          Write-Host 'Installer install/run/upgrade/uninstall test passed.'
 
       - uses: actions/upload-artifact@v4
         with:

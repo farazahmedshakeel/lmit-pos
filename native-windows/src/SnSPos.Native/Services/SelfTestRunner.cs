@@ -255,6 +255,18 @@ public static class SelfTestRunner
             log.Add("ui window " + name + ": ok");
             await Task.Delay(100);
         }
+        // Login screen: a fresh computer shows the store link, and the password
+        // can be shown and hidden again without losing the typed text.
+        var loginView = new LoginView(api, new ApiState { NeedsEnrolment = true, NeedsSetup = false }, () => Task.CompletedTask);
+        if (loginView.StoreWrap.Visibility != Visibility.Visible) throw new Exception("Store link is hidden on a fresh computer.");
+        loginView.PassBox.Password = "selftest-pass";
+        loginView.ShowPassButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+        if (loginView.PassVisible.Visibility != Visibility.Visible || loginView.PassVisible.Text != "selftest-pass")
+            throw new Exception("Show password did not show the typed password.");
+        loginView.ShowPassButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+        if (loginView.PassBox.Visibility != Visibility.Visible || loginView.PassBox.Password != "selftest-pass" || loginView.PassVisible.Visibility == Visibility.Visible)
+            throw new Exception("Hide password did not restore the password field.");
+        log.Add("ui login: store link visible, password show/hide ok");
         window.RootHost.Content = null;
         await Task.Delay(150);
     }
