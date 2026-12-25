@@ -72,12 +72,21 @@
                   <ComboBoxItem Content="mada" Tag="mada" />
                   <ComboBoxItem Content="Transfer" Tag="transfer" />
                   <ComboBoxItem Content="Credit" Tag="credit" />
+                  <ComboBoxItem Content="Split" Tag="split" />
                 </ComboBox>
               </DockPanel>
               <DockPanel x:Name="PaidRow" Margin="0,0,0,7">
                 <TextBlock x:Name="PaidLabel" VerticalAlignment="Center" />
                 <TextBox x:Name="PaidBox" DockPanel.Dock="Right" Width="150" FlowDirection="LeftToRight" />
               </DockPanel>
+              <StackPanel x:Name="SplitPanel" Margin="0,0,0,7" Visibility="Collapsed">
+                <StackPanel x:Name="SplitRows" />
+                <DockPanel Margin="0,2,0,0">
+                  <TextBlock x:Name="SplitRestLabel" VerticalAlignment="Center" Foreground="{StaticResource Muted}" />
+                  <TextBlock x:Name="SplitRestText" DockPanel.Dock="Right" VerticalAlignment="Center" FontWeight="SemiBold" FlowDirection="LeftToRight" />
+                </DockPanel>
+                <TextBlock x:Name="SplitHint" Foreground="{StaticResource Muted}" FontSize="11" TextWrapping="Wrap" />
+              </StackPanel>
               <TextBlock x:Name="ErrText" Style="{StaticResource ErrBox}" Margin="0,0,0,8" />
               <TextBlock x:Name="SuccessText" Foreground="{StaticResource Ok}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,8" />
               <Button x:Name="CheckoutButton" Style="{StaticResource BrassButton}" Click="Checkout_Click" FontSize="16" Padding="16,12" />

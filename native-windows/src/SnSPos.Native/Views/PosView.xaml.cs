@@ -20,6 +20,8 @@ public partial class PosView : UserControl
     private readonly ObservableCollection<CartLine> _cart = new();
     private SaleDetailResponse? _lastSale;
     private List<Product> _visible = new();
+    private readonly Dictionary<string, TextBox> _splitBoxes = new();
+    private static readonly string[] SplitMethods = { "cash", "card", "mada", "transfer" };
 
     public PosView(AppSession session)
     {
@@ -46,6 +48,9 @@ public partial class PosView : UserControl
         NewCustomerButton.Content = Loc.T("عميل جديد", "New customer");
         HoldButton.Content = Loc.T("تعليق الفاتورة", "Hold invoice");
         HeldButton.Content = Loc.T("الفواتير المعلقة", "Held invoices");
+        SplitRestLabel.Text = "";
+        SplitHint.Text = Loc.T("المتبقي يُحسب تلقائياً على الدفع النقدي.", "Any remainder is charged to cash automatically.");
+        BuildSplitPanel();
         ReloadPaymentLabels();
         PopulateCustomers();
         UpdateTotals();
@@ -88,11 +93,85 @@ public partial class PosView : UserControl
         catch (Exception ex) { ShowErr(ex.Message); }
     }
 
+    private void BuildSplitPanel()
+    {
+        var labels = new[] { Loc.T("نقداً", "Cash"), Loc.T("بطاقة", "Card"), "mada", Loc.T("تحويل", "Transfer") };
+        for (var i = 0; i < SplitMethods.Length; i++)
+        {
+            var method = SplitMethods[i];
+            var row = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
+            var label = new TextBlock { Text = labels[i], VerticalAlignment = VerticalAlignment.Center, Width = 78 };
+            DockPanel.SetDock(label, Dock.Left);
+            var box = new TextBox { Width = 110, FlowDirection = FlowDirection.LeftToRight };
+            DockPanel.SetDock(box, Dock.Right);
+            box.TextChanged += (_, _) => UpdateSplitRest();
+            var fill = Ui.Button("=", "LineButton", (_, _) => FillSplit(method), 0);
+            fill.Width = 28;
+            fill.Padding = new Thickness(0);
+            fill.Margin = new Thickness(4, 0, 4, 0);
+            fill.ToolTip = Loc.T("تعبئة المتبقي", "Fill remainder");
+            DockPanel.SetDock(fill, Dock.Right);
+            row.Children.Add(label);
+            row.Children.Add(fill);
+            row.Children.Add(box);
+            SplitRows.Children.Add(row);
+            _splitBoxes[method] = box;
+        }
+    }
+
+    private long SplitAmount(string method)
+    {
+        if (!_splitBoxes.TryGetValue(method, out var box)) return 0;
+        var text = box.Text.Trim();
+        if (text.Length == 0) return 0;
+        if (!decimal.TryParse(text.Replace(',', '.'), NumberStyles.Number, CultureInfo.InvariantCulture, out var value) || value <= 0) return 0;
+        return (long)Math.Round(value * 100, MidpointRounding.AwayFromZero);
+    }
+
+    private List<(string Method, long Amount)> SplitPayments(long total)
+    {
+        var list = SplitMethods.Select((m) => (Method: m, Amount: SplitAmount(m))).Where((p) => p.Amount > 0).ToList();
+        var rest = Math.Max(0, total - list.Sum((p) => p.Amount));
+        if (rest > 0)
+        {
+            var cashIndex = list.FindIndex((p) => p.Method == "cash");
+            if (cashIndex >= 0) list[cashIndex] = ("cash", list[cashIndex].Amount + rest);
+            else list.Insert(0, ("cash", rest));
+        }
+        return list;
+    }
+
+    private void FillSplit(string method)
+    {
+        if (!_splitBoxes.TryGetValue(method, out var box)) return;
+        var total = CalcTotals().Total;
+        var others = SplitMethods.Where((m) => m != method).Sum(SplitAmount);
+        var amount = Math.Max(0, total - others);
+        box.Text = amount > 0 ? (amount / 100m).ToString("0.00", CultureInfo.InvariantCulture) : "";
+        UpdateSplitRest();
+    }
+
+    private void UpdateSplitRest()
+    {
+        var total = CalcTotals().Total;
+        var entered = SplitMethods.Sum(SplitAmount);
+        var rest = Math.Max(0, total - entered);
+        var over = Math.Max(0, entered - total);
+        SplitRestLabel.Text = over > 0 ? Loc.T("الباقي", "Change") : Loc.T("المتبقي", "Remaining");
+        SplitRestText.Text = _session.FormatMoney(over > 0 ? over : rest);
+    }
+
+    private void ClearSplit()
+    {
+        foreach (var box in _splitBoxes.Values) box.Text = "";
+        UpdateSplitRest();
+    }
+
     private void ReloadPaymentLabels()
     {
-        if (PaymentBox.Items.Count < 5) return;
+        if (PaymentBox.Items.Count < 6) return;
         var selected = SelectedPayment();
-        var labels = new[] { Loc.T("نقداً", "Cash"), Loc.T("بطاقة", "Card"), "mada", Loc.T("تحويل", "Transfer"), Loc.T("آجل", "Credit") };
+        var labels = new[] { Loc.T("نقداً", "Cash"), Loc.T("بطاقة", "Card"), "mada", Loc.T("تحويل", "Transfer"), Loc.T("آجل", "Credit"), Loc.T("دفع مقسم", "Split") };
         for (var i = 0; i < labels.Length && i < PaymentBox.Items.Count; i++)
             if (PaymentBox.Items[i] is ComboBoxItem item) item.Content = labels[i];
         var idx = Math.Max(0, PaymentBox.Items.Cast<ComboBoxItem>().ToList().FindIndex((i) => (i.Tag as string) == selected));
@@ -179,6 +258,7 @@ public partial class PosView : UserControl
         _cart.Clear();
         DiscountBox.Text = "";
         PaidBox.Text = "";
+        ClearSplit();
         SuccessText.Text = "";
         ShowErr("");
         UpdateTotals();
@@ -212,7 +292,10 @@ public partial class PosView : UserControl
         SubtotalText.Text = _session.FormatMoney(t.Gross);
         TotalText.Text = _session.FormatMoney(t.Total);
         VatText.Text = _session.FormatMoney(t.Vat);
-        PaidRow.Visibility = SelectedPayment() == "cash" ? Visibility.Visible : Visibility.Collapsed;
+        var payment = SelectedPayment();
+        PaidRow.Visibility = payment == "cash" ? Visibility.Visible : Visibility.Collapsed;
+        SplitPanel.Visibility = payment == "split" ? Visibility.Visible : Visibility.Collapsed;
+        if (payment == "split") UpdateSplitRest();
         PrintLastButton.Visibility = _lastSale is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
@@ -251,6 +334,10 @@ public partial class PosView : UserControl
                 return;
             }
         }
+        if (payment == "split" && totals.Total > 0)
+        {
+            if (SplitPayments(totals.Total).Count == 0) { ShowErr(Loc.T("أدخل مبلغاً واحداً على الأقل للدفع المقسّم.", "Enter at least one amount for the split payment.")); return; }
+        }
         CheckoutButton.IsEnabled = false;
         CheckoutButton.Content = Loc.T("جارٍ الحفظ...", "Saving...");
         try
@@ -267,11 +354,14 @@ public partial class PosView : UserControl
             };
             if (customer?.Id is int cid) body["customer_id"] = cid;
             if (payment == "cash" && paid > 0) body["paid"] = paid;
+            if (payment == "split")
+                body["payments"] = SplitPayments(totals.Total).Select((p) => new { method = p.Method, amount = p.Amount }).ToList();
             var res = await _session.Api.PostAsync<SaleDetailResponse>("/api/sales", body);
             _lastSale = res;
             _cart.Clear();
             DiscountBox.Text = "";
             PaidBox.Text = "";
+            ClearSplit();
             CustomerBox.SelectedIndex = 0;
             CartGrid.Items.Refresh();
             UpdateTotals();
@@ -326,12 +416,13 @@ public partial class PosView : UserControl
             await _session.Api.PostAsync<JsonElement>("/api/held", new
             {
                 label,
-                payload = new { cart, discount = totals.Discount, customer_id = customer?.Id, payment = SelectedPayment(), note = "", cashier = _session.State.User?.Name ?? "" },
+                payload = new { cart, discount = totals.Discount, customer_id = customer?.Id, payment = SelectedPayment(), note = "", cashier = _session.State.User?.Name ?? "", split = _splitBoxes.ToDictionary((k) => k.Key, (k) => k.Value.Text.Trim()) },
                 branch_id = _session.BranchId,
             });
             _cart.Clear();
             DiscountBox.Text = "";
             PaidBox.Text = "";
+            ClearSplit();
             CustomerBox.SelectedIndex = 0;
             UpdateTotals();
             SuccessText.Text = Loc.T("تم تعليق الفاتورة. يمكنك استئنافها من الفواتير المعلقة.", "Invoice held. Resume it from Held invoices.");
@@ -398,8 +489,13 @@ public partial class PosView : UserControl
                 if (root.TryGetProperty("discount", out var dv) && dv.ValueKind == JsonValueKind.Number) discount = dv.GetInt64();
                 if (root.TryGetProperty("payment", out var payEl) && payEl.ValueKind == JsonValueKind.String) payment = payEl.GetString() ?? "cash";
                 if (root.TryGetProperty("customer_id", out var cv) && cv.ValueKind == JsonValueKind.Number) customerId = cv.GetInt32();
+                if (root.TryGetProperty("split", out var sp) && sp.ValueKind == JsonValueKind.Object)
+                    foreach (var prop in sp.EnumerateObject())
+                        if (_splitBoxes.TryGetValue(prop.Name, out var sbox) && prop.Value.ValueKind == JsonValueKind.String)
+                            sbox.Text = prop.Value.GetString() ?? "";
             }
             catch { /* ignore malformed payload */ }
+            if (payment != "split") ClearSplit();
             _cart.Clear();
             foreach (var line in restored) _cart.Add(line);
             DiscountBox.Text = discount > 0 ? Loc.Money(discount) : "";

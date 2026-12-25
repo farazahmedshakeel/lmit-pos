@@ -47,7 +47,8 @@ app, silent uninstall, and upload of
 - Header alerts button: operational alert list, mark read / mark all read, open the
   related screen.
 - Sales screen (POS): search/barcode, cart, discount, payment (cash/card/mada/
-  transfer/credit), cash change, add customer, hold invoice, held invoices
+  transfer/credit/split with per-method amounts, fill remainder and change),
+  cash change, add customer, hold invoice (keeps the split amounts), held invoices
   (resume/replace/delete), automatic receipt print or print preview (setting in
   Settings).
 - Products list, add/edit, stock adjust, delete, and barcode label designer
