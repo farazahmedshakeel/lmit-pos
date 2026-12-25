@@ -5,6 +5,7 @@ namespace SnSPos.Native.Services;
 public sealed class ApiState
 {
     [JsonPropertyName("needsSetup")] public bool NeedsSetup { get; set; }
+    [JsonPropertyName("needsEnrolment")] public bool NeedsEnrolment { get; set; }
     [JsonPropertyName("invitedEmail")] public string InvitedEmail { get; set; } = "";
     [JsonPropertyName("needsOnboarding")] public bool NeedsOnboarding { get; set; }
     [JsonPropertyName("authed")] public bool Authed { get; set; }

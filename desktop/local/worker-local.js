@@ -1197,6 +1197,9 @@ export class Pos extends DurableObject {
       const user = await this.requireUser(request);
       if (user.employeeId) throw { status: 403, code: 'owner_only', message: 'Only the store owner can add a computer.' };
       const body = await this.readBody(request);
+      const deviceKey = String(user.id || 'owner').slice(0, 80);
+      if (!this.rateLimit(`device:${deviceKey}`, 12, 15 * 60000))
+        throw { status: 429, code: 'slow_down', message: 'Too many computer requests. Wait a bit and try again.' };
       return json(this.requestDevice({ device_id: body.device_id, name: body.name }));
     }
     if (method === 'GET' && path === '/api/devices/status') {
@@ -2748,9 +2751,17 @@ export class Pos extends DurableObject {
         const binding = this.getSetting('machine_binding');
         if (binding && binding.id && String(request.headers.get('x-machine-id') || '') !== String(binding.id))
           throw { status: 403, code: 'machine_bound', message: 'This store already works on another computer.' };
+        if (!this.rateLimit(`syncdata:${user.employeeId || user.id || 'owner'}`, 20, 15 * 60000))
+          throw { status: 429, code: 'slow_down', message: 'Many data updates arrived. Wait a bit and try again.' };
         const body = await this.readBody(request);
-        const payload = JSON.stringify(body?.data ?? body ?? {});
-        if (payload.length > 8_000_000) throw { status: 413, code: 'too_large', message: 'The store data is too large for the online copy.' };
+        const data = body?.data ?? body ?? {};
+        const payload = JSON.stringify(data);
+        if (payload.length > 4_000_000) throw { status: 413, code: 'too_large', message: 'The store data is too large for the online copy.' };
+        let rowCount = 0;
+        if (data && typeof data === 'object') {
+          for (const value of Object.values(data)) if (Array.isArray(value)) rowCount += value.length;
+        }
+        if (rowCount > 12000) throw { status: 413, code: 'too_many_rows', message: 'The store data has too many rows for the online copy.' };
         this.sql.exec("INSERT INTO cloud_data(key,updated_at,payload) VALUES('basic',?,?) ON CONFLICT(key) DO UPDATE SET updated_at=excluded.updated_at,payload=excluded.payload",
           Date.now(), payload);
         return json({ ok: true, updatedAt: Date.now(), bytes: payload.length });

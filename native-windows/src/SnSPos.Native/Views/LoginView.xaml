@@ -65,7 +65,11 @@
           </Grid>
 
           <Grid Margin="0,8,0,0">
-            <PasswordBox x:Name="PassBox" FlowDirection="LeftToRight" Height="38" KeyDown="PassBox_KeyDown" />
+            <PasswordBox x:Name="PassBox" FlowDirection="LeftToRight" Height="38" Padding="0,0,44,0" KeyDown="PassBox_KeyDown" PasswordChanged="PassBox_PasswordChanged" />
+            <TextBox x:Name="PassVisible" Style="{StaticResource LoginInput}" Visibility="Collapsed" Padding="0,0,44,0" KeyDown="PassBox_KeyDown" TextChanged="PassVisible_TextChanged" />
+            <Button x:Name="ShowPassButton" Click="ShowPass_Click" HorizontalAlignment="Right" VerticalAlignment="Center"
+                    Margin="0,0,6,0" Padding="6,3" FontSize="11" Background="Transparent" BorderThickness="0"
+                    Foreground="{StaticResource Forest700}" Cursor="Hand" />
             <TextBlock x:Name="PassPlaceholder" FlowDirection="LeftToRight">
               <TextBlock.Style>
                 <Style TargetType="TextBlock" BasedOn="{StaticResource Ph}">

@@ -547,7 +547,8 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     const data = await res.json().catch(() => ({}));
     if (res.status === 404 || res.status === 405) return { status: 'approved', legacy: true };
     if (!res.ok) throw new Error(data?.error?.message || 'Could not send the computer request to the platform admin.');
-    return { status: data.status || data.device?.status || 'pending', deviceId: id };
+    const status = data.status || data.device?.status || (data.ok === true ? 'approved' : 'pending');
+    return { status, deviceId: id };
   }
   function cloudEndpoints(input) {
     const u = new URL(String(input || '').trim());
@@ -584,18 +585,35 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
   // Sales, returns, customers, suppliers, employees, branches and settings move
   // between computers through the owner's online account. Products and stock
   // are never included so each computer keeps its own catalogue.
+  // Keep the online copy small: recent sales, returns and purchases only, with
+  // their child rows. Products and stock never travel here.
+  const SYNC_LIMITS = { sales: 2000, returns: 500, purchases: 500, expenses: 1000, lists: 5000 };
   function buildBasicData() {
-    const all = (table) => { try { return store.sqlite.exec(`SELECT * FROM ${table}`).toArray(); } catch { return []; } };
+    const rows = (sql) => { try { return store.sqlite.exec(sql).toArray(); } catch { return []; } };
     const get = (key) => { try { return store.pos.getSetting(key); } catch { return null; } };
+    const sales = rows(`SELECT * FROM sales ORDER BY ts DESC, id DESC LIMIT ${SYNC_LIMITS.sales}`);
+    const saleIds = new Set(sales.map((r) => r.id));
+    const payments = rows('SELECT * FROM payments').filter((r) => saleIds.has(r.sale_id));
+    const saleItems = rows('SELECT * FROM sale_items').filter((r) => saleIds.has(r.sale_id));
+    const returns = rows(`SELECT * FROM returns ORDER BY ts DESC, id DESC LIMIT ${SYNC_LIMITS.returns}`);
+    const returnIds = new Set(returns.map((r) => r.id));
+    const returnItems = rows('SELECT * FROM return_items').filter((r) => returnIds.has(r.return_id));
+    const purchases = rows(`SELECT * FROM purchases ORDER BY ts DESC, id DESC LIMIT ${SYNC_LIMITS.purchases}`);
+    const purchaseIds = new Set(purchases.map((r) => r.id));
+    const purchaseItems = rows('SELECT * FROM purchase_items').filter((r) => purchaseIds.has(r.purchase_id));
+    const purchasePayments = rows('SELECT * FROM purchase_payments').filter((r) => purchaseIds.has(r.purchase_id));
+    const expenses = rows(`SELECT * FROM expenses ORDER BY ts DESC, id DESC LIMIT ${SYNC_LIMITS.expenses}`);
+    const list = (table) => rows(`SELECT * FROM ${table} LIMIT ${SYNC_LIMITS.lists}`);
     return {
       version: 2, basic: true, exported_at: new Date().toISOString(),
-      customers: all('customers'), suppliers: all('suppliers'), employees: all('employees'), branches: all('branches'),
-      sales: all('sales'), sale_items: all('sale_items'), payments: all('payments'),
-      returns: all('returns'), return_items: all('return_items'),
-      purchases: all('purchases'), purchase_items: all('purchase_items'), purchase_payments: all('purchase_payments'),
-      expenses: all('expenses'), assets: all('assets'),
+      customers: list('customers'), suppliers: list('suppliers'), employees: list('employees'), branches: list('branches'),
+      sales, sale_items: saleItems, payments,
+      returns, return_items: returnItems,
+      purchases, purchase_items: purchaseItems, purchase_payments: purchasePayments,
+      expenses, assets: list('assets'),
       settings: { seller: get('seller'), store: get('store'), receipt: get('receipt'), alerts: get('alerts'),
         prefix: get('prefix') || 'SNS', sequence: Number(get('sequence')) || 0 },
+      limits: { sales: SYNC_LIMITS.sales, returns: SYNC_LIMITS.returns, purchases: SYNC_LIMITS.purchases },
     };
   }
   function localSalesCount() {
@@ -605,11 +623,20 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     if (!c.base || !c.cookie || typeof internetFetch !== 'function') return false;
     const links = cloudEndpoints(c.base);
     try {
+      const data = buildBasicData();
+      const body = JSON.stringify({ data });
+      const hash = crypto.createHash('sha256').update(body).digest('hex');
+      // Do not write the same rows to the account again and again.
+      if (c.lastBasicHash && c.lastBasicHash === hash) return true;
       const res = await fetchCloud(`${links.apiBase}/sync/data`, {
         method: 'POST', headers: { 'content-type': 'application/json', cookie: c.cookie, 'x-csrf-token': c.csrf || '', 'x-machine-id': deviceId() },
-        body: JSON.stringify({ data: buildBasicData() }),
+        body,
       }, 20000);
       try { await res.arrayBuffer(); } catch { /* ignore */ }
+      if (res.ok) {
+        const now = readCloud();
+        if (now.base === c.base) { now.lastBasicHash = hash; writeCloud(now); }
+      }
       return res.ok;
     } catch { return false; }
   }
@@ -624,6 +651,8 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
       if (!Array.isArray(data.sales) && !Array.isArray(data.customers) && !data.settings) return false;
       store.pos.restoreBackup({ name: 'cloud-sync' }, data);
+      const now = readCloud();
+      if (now.base === c.base) { now.lastBasicHash = ''; writeCloud(now); }
       return true;
     } catch { return false; }
   }
@@ -850,12 +879,13 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
   let basicPushTimer = null;
   function scheduleBasicPush() {
     if (basicPushTimer) return;
+    // Wait for a quiet moment so a busy till sends one update, not one per sale.
     basicPushTimer = setTimeout(async () => {
       basicPushTimer = null;
       const c = readCloud();
       if (!c.base || !c.cookie || typeof internetFetch !== 'function') return;
       await pushBasicDataToCloud(c).catch(() => false);
-    }, 1200);
+    }, 4000);
     if (typeof basicPushTimer.unref === 'function') basicPushTimer.unref();
   }
   function clearCloudRetry() {
@@ -931,12 +961,25 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     } catch { return false; }
   }
 
-  // Bind this computer to the store account. New workers use /activate. Older
-  // workers answer 404, so fall back to the platform admin computer request.
+  // A new computer must be approved by the platform admin before it can finish
+  // sign-in. After approval, bind it to the store account with /activate. Older
+  // workers have no /devices/request and answer 404; they stay allowed.
   async function activateCloudDevice(base, cookie, csrf) {
     const id = deviceId();
     let name = 'Windows PC';
     try { name = os.hostname() || name; } catch { /* keep */ }
+    let device;
+    try {
+      device = await requestCloudDevice(base, cookie, csrf);
+    } catch (error) {
+      return { ok: false, status: 400, code: 'activation_failed', message: error?.message || 'Could not send the computer request to the platform admin.' };
+    }
+    if (device.status !== 'approved') {
+      return {
+        ok: false, pending: true, code: 'device_pending', deviceId: device.deviceId || id,
+        message: 'This new computer was sent to the platform admin for approval. After the admin accepts it, sign in again.',
+      };
+    }
     try {
       const res = await fetchCloud(`${base}/activate`, {
         method: 'POST', headers: { 'content-type': 'application/json', cookie, 'x-csrf-token': csrf || '' },
@@ -944,21 +987,12 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       }, 8000);
       const data = await res.json().catch(() => ({}));
       if (res.ok) return { ok: true, data };
-      if (res.status !== 404 && res.status !== 405) {
-        const code = data.error?.code || 'activation_failed';
-        const status = res.status === 409 ? 409 : res.status === 403 ? 403 : 400;
-        return { ok: false, status, code, message: data.error?.message || 'Could not activate this computer for the store.' };
-      }
-    } catch { /* fall back to the device request below */ }
-    try {
-      const device = await requestCloudDevice(base, cookie, csrf);
-      if (device.status === 'approved') return { ok: true, legacy: true };
-      return {
-        ok: false, pending: true, code: 'device_pending', deviceId: device.deviceId || id,
-        message: 'This new computer was sent to the platform admin for approval. After the admin accepts it, sign in again.',
-      };
-    } catch (error) {
-      return { ok: false, status: 400, code: 'activation_failed', message: error?.message || 'Could not activate this computer for the store.' };
+      if (res.status === 404 || res.status === 405) return { ok: true, legacy: true };
+      const code = data.error?.code || 'activation_failed';
+      const status = res.status === 409 ? 409 : res.status === 403 ? 403 : 400;
+      return { ok: false, status, code, message: data.error?.message || 'Could not activate this computer for the store.' };
+    } catch {
+      return { ok: true, legacy: true };
     }
   }
 
