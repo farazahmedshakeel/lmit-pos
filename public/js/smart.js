@@ -187,13 +187,21 @@ export function initSmart(ctx) {
   }
 
   async function printHtml(title, body) {
+    const html = `<!doctype html><html dir="${ar() ? 'rtl' : 'ltr'}" lang="${state.lang}"><head><meta charset="utf-8"><title>${esc(title)}</title>
+      <style>body{font-family:system-ui,sans-serif;padding:24px;color:#111}table{width:100%;border-collapse:collapse;margin:8px 0 16px}th,td{border-bottom:1px solid #ccc;padding:6px;text-align:start}
+      .tot td{font-weight:700;border-top:2px solid #111}</style></head><body><h1>${esc(title)}</h1>${body}</body></html>`;
+    if (window.snsDesktop?.printHtml) {
+      try {
+        const res = await window.snsDesktop.printHtml({ html, deviceName: '', widthMm: 210, pageSize: 'A4' });
+        if (res?.ok) toast(L('تمت الطباعة', 'Printed'));
+        else toast(res?.error || L('تعذرت الطباعة.', 'The print did not start.'), true);
+      } catch (e) { toast(e?.message || L('تعذرت الطباعة.', 'The print did not start.'), true); }
+      return;
+    }
     const paper = await pickPaper(state.lang);
     if (!paper) return;
     const w = window.open('', '_blank');
     if (!w) { toast(L('اسمح بالنوافذ المنبثقة للطباعة', 'Allow pop-ups to print'), true); return; }
-    const html = `<!doctype html><html dir="${ar() ? 'rtl' : 'ltr'}" lang="${state.lang}"><head><meta charset="utf-8"><title>${esc(title)}</title>
-      <style>body{font-family:system-ui,sans-serif;padding:24px;color:#111}table{width:100%;border-collapse:collapse;margin:8px 0 16px}th,td{border-bottom:1px solid #ccc;padding:6px;text-align:start}
-      .tot td{font-weight:700;border-top:2px solid #111}</style></head><body><h1>${esc(title)}</h1>${body}</body></html>`;
     w.document.write(withPaper(html, paper, false));
     w.document.close(); w.focus(); setTimeout(() => w.print(), 250);
   }

@@ -77,6 +77,7 @@ function render() {
         <button class="btn line sm" data-subscription="${tenant.id}">Subscription</button>
         <button class="btn line sm" data-access="${tenant.id}">Access</button>
         <button class="btn line sm" data-reset="${tenant.id}">Password</button>
+        ${needsDesktop(tenant.category) ? `<button class="btn line sm" data-unbind="${tenant.id}">Reset computer</button>` : ''}
         <button class="btn ${tenant.active ? 'danger' : ''} sm" data-toggle="${tenant.id}">${tenant.active ? 'Suspend' : 'Activate'}</button>
         <a class="btn line sm" href="/api/admin/tenants/${tenant.id}/backup">Backup</a>
         <button class="btn line sm danger-text" data-clear-products="${tenant.id}">Clear products</button>
@@ -208,6 +209,13 @@ function render() {
     }));
   }
   $app.querySelectorAll('[data-reset]').forEach((b) => b.addEventListener('click', () => resetPassword(Number(b.dataset.reset))));
+  $app.querySelectorAll('[data-unbind]').forEach((b) => b.addEventListener('click', async () => {
+    const tenant = state.tenants.find((x) => x.id === Number(b.dataset.unbind));
+    if (!tenant) return;
+    if (!confirm(`Allow ${tenant.name} to sign in on a new Windows computer? The old computer cannot use the desktop app after this.`)) return;
+    try { await api('POST', `/api/admin/tenants/${tenant.id}/unbind`, {}); alert(`${tenant.name} can now sign in on a new computer.`); }
+    catch (e) { alert(e.message); }
+  }));
   $app.querySelectorAll('[data-toggle]').forEach((b) => b.addEventListener('click', () => toggleStore(Number(b.dataset.toggle))));
   $app.querySelectorAll('[data-access]').forEach((b) => b.addEventListener('click', () => editAccess(Number(b.dataset.access))));
   $app.querySelectorAll('[data-subscription]').forEach((b) => b.addEventListener('click', () => editSubscription(Number(b.dataset.subscription))));

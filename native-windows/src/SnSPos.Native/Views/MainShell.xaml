@@ -1,0 +1,92 @@
+<UserControl x:Class="SnSPos.Native.Views.MainShell"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <UserControl.Resources>
+    <Style x:Key="SideButton" TargetType="Button">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="#F2F0E8" />
+      <Setter Property="Padding" Value="10,6" />
+      <Setter Property="Margin" Value="0,1" />
+      <Setter Property="FontSize" Value="13.5" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="8" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Center" />
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="bd" Property="Background" Value="#22FFFFFF" /></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="bd" Property="Background" Value="#33FFFFFF" /></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="SideLineButton" TargetType="Button" BasedOn="{StaticResource SideButton}">
+      <Setter Property="BorderBrush" Value="#44FFFFFF" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Padding" Value="12,7" />
+    </Style>
+    <Style x:Key="SideGroup" TargetType="TextBlock">
+      <Setter Property="Foreground" Value="#9FB3AE" />
+      <Setter Property="FontSize" Value="10.5" />
+      <Setter Property="Margin" Value="4,8,4,2" />
+    </Style>
+  </UserControl.Resources>
+  <Grid>
+    <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="224" />
+      <ColumnDefinition Width="*" />
+    </Grid.ColumnDefinitions>
+    <Border Grid.Column="0" Background="{StaticResource Forest900}">
+      <DockPanel Margin="12,10">
+        <StackPanel DockPanel.Dock="Top">
+          <Image Source="/Assets/logo.png" Height="38" Stretch="Uniform" Margin="0,2,0,2" />
+          <TextBlock x:Name="EditionText" Foreground="{StaticResource Brass300}" FontSize="11" HorizontalAlignment="Center" />
+        </StackPanel>
+        <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+          <TextBlock x:Name="UserText" Foreground="#E2E0D6" FontSize="12" TextWrapping="Wrap" Margin="4,0,4,6" />
+          <Button x:Name="LangButton" Style="{StaticResource SideLineButton}" Click="Lang_Click" />
+          <Button x:Name="LogoutButton" Style="{StaticResource SideLineButton}" Click="Logout_Click" Margin="0,6,0,0" />
+        </StackPanel>
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="0,4,0,0">
+          <StackPanel>
+            <TextBlock x:Name="GroupSales" Style="{StaticResource SideGroup}" />
+            <Button x:Name="NavDashboard" Style="{StaticResource SideButton}" Click="Nav_Click" Tag="dashboard" />
+            <Button x:Name="NavPos" Style="{StaticResource SideButton}" Click="Nav_Click" Tag="pos" />
+            <Button x:Name="NavSales" Style="{StaticResource SideButton}" Click="Nav_Click" Tag="sales" />
+            <Button x:Name="NavCustomers" Style="{StaticResource SideButton}" Click="Nav_Click" Tag="customers" />
+            <TextBlock x:Name="GroupStock" Style="{StaticResource SideGroup}" />
+            <Button x:Name="NavProducts" Style="{StaticResource SideButton}" Click="Nav_Click" Tag="products" />
+            <Button x:Name="NavPurchases" Style="{StaticResource SideButton}" Click="Nav_Click" Tag="purchases" />
+            <Button x:Name="NavSuppliers" Style="{StaticResource SideButton}" Click="Nav_Click" Tag="suppliers" />
+            <TextBlock x:Name="GroupMoney" Style="{StaticResource SideGroup}" />
+            <Button x:Name="NavCash" Style="{StaticResource SideButton}" Click="Nav_Click" Tag="cash" />
+            <Button x:Name="NavExpenses" Style="{StaticResource SideButton}" Click="Nav_Click" Tag="expenses" />
+            <Button x:Name="NavReports" Style="{StaticResource SideButton}" Click="Nav_Click" Tag="reports" />
+            <Button x:Name="NavInsights" Style="{StaticResource SideButton}" Click="Nav_Click" Tag="insights" />
+            <TextBlock x:Name="GroupAdmin" Style="{StaticResource SideGroup}" />
+            <Button x:Name="NavEmployees" Style="{StaticResource SideButton}" Click="Nav_Click" Tag="employees" />
+            <Button x:Name="NavBranches" Style="{StaticResource SideButton}" Click="Nav_Click" Tag="branches" />
+            <Button x:Name="NavSettings" Style="{StaticResource SideButton}" Click="Nav_Click" Tag="settings" />
+            <Button x:Name="NavAdvanced" Style="{StaticResource SideButton}" Click="Nav_Click" Tag="advanced" />
+          </StackPanel>
+        </ScrollViewer>
+      </DockPanel>
+    </Border>
+    <DockPanel Grid.Column="1" Background="{StaticResource Cream50}">
+      <Border DockPanel.Dock="Top" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="20,11">
+        <DockPanel>
+          <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
+            <ComboBox x:Name="BranchBox" Width="170" Margin="0,0,10,0" Visibility="Collapsed" SelectionChanged="BranchBox_SelectionChanged" />
+            <TextBlock x:Name="BranchText" Foreground="{StaticResource Muted}" FontSize="13" VerticalAlignment="Center" FlowDirection="LeftToRight" />
+          </StackPanel>
+          <TextBlock x:Name="TitleText" FontSize="21" FontWeight="Bold" VerticalAlignment="Center" />
+        </DockPanel>
+      </Border>
+      <ContentControl x:Name="PageHost" Margin="16" />
+    </DockPanel>
+  </Grid>
+</UserControl>

@@ -269,7 +269,7 @@ export default {
       const asset = new URL('/download.html', url);
       return secureResponse(await env.ASSETS.fetch(new Request(asset.toString(), request)));
     }
-    if (path.startsWith('/api/admin/')) {
+    if (path.startsWith('/api/admin/') || (path.startsWith('/api/portal/') && env.LOCAL_POS !== '1')) {
       const stub = env.PLATFORM.get(env.PLATFORM.idFromName('platform'));
       return secureResponse(await stub.fetch(request));
     }
@@ -277,6 +277,11 @@ export default {
     const tenantApi = /^\/api\/s\/([a-z0-9][a-z0-9-]{1,40})(\/.*)?$/.exec(path);
     if (tenantApi) {
       return tenantRequest(env, request, url, tenantApi[1], `/api${tenantApi[2] || ''}`);
+    }
+    // The root address is the public sign-in portal. It never opens a store setup
+    // screen: platform admin creates every store account and gives the user a link.
+    if (path === '/api/state' && env.LOCAL_POS !== '1') {
+      return json({ portal: true, needsSetup: false, authed: false, onlineReadOnly: false, features: null });
     }
     if (path.startsWith('/api/')) {
       return tenantRequest(env, request, url, DEFAULT_TENANT, path);
@@ -322,7 +327,7 @@ const READONLY_GET = [/^\/api\/state$/, /^\/api\/dashboard$/, /^\/api\/report$/,
   /^\/api\/sales$/, /^\/api\/sales\/\d+$/, /^\/api\/sync\/summary$/, /^\/api\/settings$/, /^\/api\/permissions$/];
 function onlineReadOnlyAllowed(method, path) {
   if (method === 'GET') return READONLY_GET.some((re) => re.test(path));
-  if (method === 'POST') return ['/api/login', '/api/logout', '/api/setup', '/api/reset', '/api/onboarding', '/api/sync/summary'].includes(path);
+  if (method === 'POST') return ['/api/login', '/api/logout', '/api/setup', '/api/reset', '/api/onboarding', '/api/sync/summary', '/api/activate'].includes(path);
   if (method === 'PUT') return path === '/api/settings';
   return false;
 }
@@ -659,6 +664,10 @@ export class Pos extends DurableObject {
   }
   adminRequests() {
     return this.all("SELECT * FROM change_requests WHERE status='pending' ORDER BY id");
+  }
+  adminUnbindMachine() {
+    this.sql.exec("DELETE FROM settings WHERE key='machine_binding'");
+    return { ok: true, unbound: true };
   }
   restoreBackup(user, data) {
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw { status: 400, code: 'invalid', message: 'That file is not a SnS backup. Choose the backup file you saved earlier.' };
@@ -1099,6 +1108,35 @@ export class Pos extends DurableObject {
       if (token) this.sql.exec('DELETE FROM sessions WHERE token_hash=?', await sha(token));
       return json({ ok: true }, 200, { 'set-cookie': 'pos_sid=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0' });
     }
+    // One store account works on one Windows computer. The desktop app calls this
+    // after a cloud sign-in. The web page stays open for viewing sales.
+    if (method === 'POST' && path === '/api/activate') {
+      if (this.env.LOCAL_POS === '1') throw { status: 404, code: 'not_found', message: 'Unknown API route.' };
+      assertSameOrigin(request);
+      const user = await this.requireUser(request, 'settings.manage');
+      if (user.employeeId) throw { status: 403, code: 'owner_only', message: 'Only the store owner can activate a computer.' };
+      const body = await this.readBody(request);
+      const machineId = this.vStr(body.machine_id, 'machine_id', { max: 128, req: true });
+      const machineName = this.vStr(body.machine_name ?? '', 'machine_name', { max: 120 });
+      let binding = this.getSetting('machine_binding');
+      if (binding && binding.id && binding.id !== machineId)
+        throw { status: 409, code: 'machine_bound', message: 'This store already works on another computer. View sales on the web, or ask support to move the store.' };
+      if (!binding || binding.id !== machineId) {
+        binding = { id: machineId, name: machineName, at: Date.now() };
+        this.setSetting('machine_binding', binding);
+      } else if (machineName && binding.name !== machineName) {
+        binding.name = machineName;
+        this.setSetting('machine_binding', binding);
+      }
+      const productCount = this.one('SELECT COUNT(*) AS n FROM products').n || 0;
+      const saleCount = this.one('SELECT COUNT(*) AS n FROM sales').n || 0;
+      const summaryCount = this.one('SELECT COUNT(*) AS n FROM cloud_summaries').n || 0;
+      return json({
+        ok: true, bound: true, hasData: productCount > 0 || saleCount > 0 || summaryCount > 0,
+        products: productCount, sales: saleCount,
+        store_name: (this.getSetting('seller') || {}).name || '', machine_name: binding.name || '',
+      });
+    }
     if (method === 'GET' && path === '/api/state') {
       const raw = request.headers.get('x-tenant-features');
       const user = await this.sessionUser(request);
@@ -1111,8 +1149,8 @@ export class Pos extends DurableObject {
         endsAt: endsAt || null,
         expired: !!endsAt && endsAt < Date.now(),
       };
-      // A store that has never recorded a product or a sale is still being set up.
-      const productCount = this.one('SELECT COUNT(*) AS n FROM products').n || 0;
+      // The online read-only page never reads the product table, so the page stays small.
+      const productCount = readOnlyOnline ? 0 : (this.one('SELECT COUNT(*) AS n FROM products').n || 0);
       const fresh = !readOnlyOnline && !!user && !this.getSetting('onboarding_done')
         && !productCount
         && !this.one('SELECT COUNT(*) AS n FROM sales').n
@@ -2532,6 +2570,9 @@ export class Pos extends DurableObject {
         return json({ summaries: rows.map((r) => { let data = {}; try { data = JSON.parse(r.payload); } catch { data = {}; } return { day: r.day, updatedAt: r.updated_at, ...data }; }) });
       }
       if (method === 'POST') {
+        const binding = this.getSetting('machine_binding');
+        if (binding && binding.id && String(request.headers.get('x-machine-id') || '') !== String(binding.id))
+          throw { status: 403, code: 'machine_bound', message: 'This store already works on another computer.' };
         const body = await this.readBody(request);
         const day = String(body.day || '');
         if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw { status: 400, code: 'invalid', message: 'Choose a valid day.' };
@@ -3625,6 +3666,44 @@ export class Platform extends DurableObject {
       return json({ ok: true }, 200, { 'set-cookie': 'sns_admin=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0' });
     }
 
+    // Public portal used by the root sign-in page and the Windows first run.
+    // It only finds a store by its owner email; the store still checks the password.
+    if (method === 'GET' && path === '/api/portal/resolve') {
+      if (!this.rateLimit(`portal:${request.headers.get('cf-connecting-ip') || 'local'}`, 30, 15 * 60000))
+        throw { status: 429, code: 'slow_down', message: 'Too many tries. Wait a bit.' };
+      const email = String(url.searchParams.get('email') || '').trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email))
+        throw { status: 400, code: 'invalid', message: 'Enter the email address for your store.' };
+      const row = this.one("SELECT * FROM tenants WHERE lower(email)=? AND active=1 ORDER BY id DESC LIMIT 1", email);
+      if (!row) throw { status: 404, code: 'no_store', message: 'No store is registered for this email. Check the email or contact support.' };
+      if (subscriptionExpired(row)) throw { status: 403, code: 'subscription_expired', message: 'This store subscription has ended. Contact the platform owner.' };
+      return json({ ok: true, slug: row.slug, name: row.name, email: row.email, storeUrl: `${url.origin}/s/${row.slug}/` });
+    }
+    if (method === 'POST' && path === '/api/portal/login') {
+      if (!this.rateLimit(`portal-login:${request.headers.get('cf-connecting-ip') || 'local'}`, 25, 15 * 60000))
+        throw { status: 429, code: 'slow_down', message: 'Too many tries. Wait a bit.' };
+      const body = await this.readBody(request);
+      const email = this.vStr(body.email, 'email', { max: 160, req: true }).toLowerCase();
+      const password = this.vStr(body.password, 'password', { max: 200, req: true });
+      const rows = this.all("SELECT * FROM tenants WHERE lower(email)=? AND active=1 ORDER BY id DESC LIMIT 5", email);
+      if (!rows.length) throw { status: 404, code: 'no_store', message: 'No store is registered for this email. Check the email or contact support.' };
+      if (rows.every(subscriptionExpired)) throw { status: 403, code: 'subscription_expired', message: 'This store subscription has ended. Contact the platform owner.' };
+      for (const tenant of rows) {
+        if (subscriptionExpired(tenant)) continue;
+        const stub = this.env.POS.get(this.env.POS.idFromName(tenant.do_name));
+        const res = await stub.fetch(new Request(`${url.origin}/api/login`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ identifier: email, secret: password }),
+        }));
+        if (res.status !== 200) continue;
+        const data = await res.json().catch(() => ({}));
+        const setCookie = res.headers.get('set-cookie');
+        return json({ ok: true, csrf: data.csrf || '', slug: tenant.slug, storeUrl: `${url.origin}/s/${tenant.slug}/` },
+          200, setCookie ? { 'set-cookie': setCookie } : {});
+      }
+      throw { status: 401, code: 'bad_credentials', message: 'Email or password is not correct.' };
+    }
+
     const session = await this.requireAdmin(request);
 
     if (method === 'POST' && path === '/api/admin/account') {
@@ -3728,7 +3807,7 @@ export class Platform extends DurableObject {
       const result = await stub.adminClearProducts();
       return json({ ok: true, ...result });
     }
-    const tenantAction = /^\/api\/admin\/tenants\/(\d+)\/(password|active|backup|features|subscription)$/.exec(path);
+    const tenantAction = /^\/api\/admin\/tenants\/(\d+)\/(password|active|backup|features|subscription|unbind)$/.exec(path);
     if (tenantAction) {
       const tenant = this.one('SELECT * FROM tenants WHERE id=?', Number(tenantAction[1]));
       if (!tenant) throw { status: 404, code: 'not_found', message: 'Store not found.' };
@@ -3773,6 +3852,10 @@ export class Platform extends DurableObject {
         const backup = await stub.adminBackup();
         const stamp = new Date().toISOString().slice(0, 10);
         return json(backup, 200, { 'content-disposition': `attachment; filename="${tenant.slug}-backup-${stamp}.json"` });
+      }
+      if (tenantAction[2] === 'unbind' && method === 'POST') {
+        const result = await stub.adminUnbindMachine();
+        return json({ ok: true, ...result });
       }
     }
     return bad(404, 'not_found', 'Unknown admin route.');

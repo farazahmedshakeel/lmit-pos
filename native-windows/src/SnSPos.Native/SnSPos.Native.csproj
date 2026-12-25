@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <AssemblyName>SnSPos.Native</AssemblyName>
+    <RootNamespace>SnSPos.Native</RootNamespace>
+    <ApplicationIcon>..\..\..\desktop\build\icon.ico</ApplicationIcon>
+    <Version>1.0.0</Version>
+    <Platforms>x64</Platforms>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="QRCoder" Version="1.6.0" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <Resource Include="..\..\..\desktop\public\brand\social\sns-pos-primary-horizontal-trim.png" Link="Assets\logo.png" />
+    <Resource Include="..\..\..\desktop\public\brand\app-icon-256x256.png" Link="Assets\icon.png" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="..\..\backend\sidecar.mjs" Link="backend\sidecar.mjs" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\..\desktop\local\*.js" Link="desktop\local\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\..\desktop\local\*.mjs" Link="desktop\local\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\..\desktop\local\admin\**\*" Link="desktop\local\admin\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\..\desktop\lib\**\*" Link="desktop\lib\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,112 @@
+name: Build fully native Windows app (WPF, no Electron or Chromium)
+
+on:
+  push:
+    branches: ['**']
+    paths:
+      - 'native-windows/**'
+      - 'desktop/local/**'
+      - 'desktop/lib/**'
+      - 'worker.js'
+      - 'public/**'
+      - 'tests/**'
+      - '.github/workflows/native-windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Sync backend assets and run existing tests
+        run: |
+          node desktop/sync-assets.mjs
+          node --test tests/*.test.js
+
+      - name: Publish native Windows app (self-contained x64)
+        run: >
+          dotnet publish native-windows/src/SnSPos.Native/SnSPos.Native.csproj
+          -c Release -r win-x64 --self-contained true
+          -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:EnableCompressionInSingleFile=true
+          -o native-windows/publish
+
+      - name: Add Node runtime for the local database service
+        shell: pwsh
+        run: |
+          $nodeExe = (Get-Command node).Source
+          Copy-Item $nodeExe native-windows/publish/node.exe -Force
+          Remove-Item native-windows/publish/*.pdb -ErrorAction SilentlyContinue
+
+      - name: Runtime smoke test on the published app
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path 'native-windows/publish/SnSPos.Native.exe').Path
+          $out = Join-Path $env:RUNNER_TEMP 'selftest-publish.json'
+          $data = Join-Path $env:RUNNER_TEMP 'sns-data-publish'
+          $env:SNS_DATA_DIR = $data
+          $env:SNS_SELFTEST_OUT = $out
+          $p = Start-Process -FilePath $exe -ArgumentList '--test','--selftest' -PassThru -Wait
+          if (Test-Path $out) { Get-Content $out -Raw | Write-Host } else { Write-Host 'No selftest output file was written.' }
+          if ($p.ExitCode -ne 0) { Write-Error "Published app selftest failed with exit code $($p.ExitCode)"; exit 1 }
+          $result = Get-Content $out -Raw | ConvertFrom-Json
+          if (-not $result.ok) { Write-Error "Published app selftest reported failure: $($result.error)"; exit 1 }
+
+      - name: Build native installer
+        shell: pwsh
+        run: |
+          choco install nsis -y --no-progress
+          New-Item -ItemType Directory native-windows/dist -Force | Out-Null
+          & "C:\Program Files (x86)\NSIS\makensis.exe" native-windows/packaging/installer.nsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Test installer (silent install, run installed app, uninstall)
+        shell: pwsh
+        run: |
+          $setup = (Resolve-Path 'native-windows/dist/SnS-PoS-Native-Setup.exe').Path
+          $installDir = Join-Path $env:LOCALAPPDATA 'Programs\SnS PoS Native'
+          $p = Start-Process -FilePath $setup -ArgumentList '/S' -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "Installer failed with exit code $($p.ExitCode)" }
+          foreach ($f in 'SnSPos.Native.exe','node.exe','backend\sidecar.mjs','desktop\local\server.js','desktop\local\sqlite.js','desktop\local\worker-local.js','desktop\lib\insights.js') {
+            $full = Join-Path $installDir $f
+            if (-not (Test-Path $full)) { throw "Installed file missing: $f" }
+          }
+          $desktopLink = Join-Path $env:USERPROFILE 'Desktop\SnS PoS Native.lnk'
+          if (-not (Test-Path $desktopLink)) { throw 'Desktop shortcut missing after install.' }
+          $out = Join-Path $env:RUNNER_TEMP 'selftest-installed.json'
+          $data = Join-Path $env:RUNNER_TEMP 'sns-data-installed'
+          $env:SNS_DATA_DIR = $data
+          $env:SNS_SELFTEST_OUT = $out
+          $app = Start-Process -FilePath (Join-Path $installDir 'SnSPos.Native.exe') -ArgumentList '--test','--selftest' -PassThru -Wait
+          if (Test-Path $out) { Get-Content $out -Raw | Write-Host } else { Write-Host 'No selftest output file was written.' }
+          if ($app.ExitCode -ne 0) { throw "Installed app selftest failed with exit code $($app.ExitCode)" }
+          $result = Get-Content $out -Raw | ConvertFrom-Json
+          if (-not $result.ok) { throw "Installed app selftest reported failure: $($result.error)" }
+          $un = Start-Process -FilePath (Join-Path $installDir 'Uninstall.exe') -ArgumentList '/S' -PassThru -Wait
+          if ($un.ExitCode -ne 0) { throw "Uninstaller failed with exit code $($un.ExitCode)" }
+          $gone = $false
+          for ($i = 0; $i -lt 30; $i++) {
+            if (-not (Test-Path (Join-Path $installDir 'SnSPos.Native.exe'))) { $gone = $true; break }
+            Start-Sleep -Seconds 1
+          }
+          if (-not $gone) { throw 'Uninstall did not remove the installed app.' }
+          if (Test-Path $desktopLink) { throw 'Uninstall did not remove the desktop shortcut.' }
+          Write-Host 'Installer install/run/uninstall test passed.'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SnS-PoS-Native-Setup
+          path: native-windows/dist/SnS-PoS-Native-Setup.exe
+          if-no-files-found: error

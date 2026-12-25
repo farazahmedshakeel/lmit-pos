@@ -1,0 +1,24 @@
+<UserControl x:Class="SnSPos.Native.Views.LoginView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <Grid Background="{StaticResource Forest900}">
+    <Border Width="470" Background="{StaticResource Cream50}" CornerRadius="18" Padding="36,30" VerticalAlignment="Center" HorizontalAlignment="Center">
+      <StackPanel>
+        <Image Source="/Assets/logo.png" Height="74" Stretch="Uniform" Margin="0,0,0,14" />
+        <TextBlock x:Name="TitleText" FontSize="24" FontWeight="Bold" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" />
+        <TextBlock x:Name="SubText" Foreground="{StaticResource Muted}" FontSize="13" TextWrapping="Wrap" TextAlignment="Center" Margin="0,8,0,14" />
+        <TextBlock x:Name="ErrText" Style="{StaticResource ErrBox}" Margin="0,0,0,12" />
+        <TextBlock x:Name="StoreLabel" Style="{StaticResource FieldLabel}" />
+        <TextBox x:Name="StoreBox" FlowDirection="LeftToRight" Margin="0,0,0,12" />
+        <TextBlock x:Name="IdentLabel" Style="{StaticResource FieldLabel}" />
+        <TextBox x:Name="IdentBox" FlowDirection="LeftToRight" Margin="0,0,0,12" />
+        <TextBlock x:Name="PassLabel" Style="{StaticResource FieldLabel}" />
+        <PasswordBox x:Name="PassBox" FlowDirection="LeftToRight" KeyDown="PassBox_KeyDown" />
+        <Button x:Name="SubmitButton" Style="{StaticResource BrassButton}" Click="Submit_Click" Margin="0,18,0,0" />
+        <Button x:Name="LangButton" Style="{StaticResource LineButton}" Click="Lang_Click" Margin="0,10,0,0" />
+        <TextBlock Foreground="{StaticResource Muted}" FontSize="11.5" TextAlignment="Center" TextWrapping="Wrap" Margin="0,14,0,0"
+                   Text="obizstudiosltd@proton.me" FlowDirection="LeftToRight" />
+      </StackPanel>
+    </Border>
+  </Grid>
+</UserControl>

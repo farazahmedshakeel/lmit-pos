@@ -9,6 +9,37 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { startLocalServer } = await import('../desktop/local/server.js');
 const { openSqlite } = await import('../desktop/local/sqlite.js');
 
+// Fake online worker for desktop first-run activation and online checks.
+function makeFakeCloud() {
+  const state = { bound: '' };
+  const calls = [];
+  const json = (data, status = 200, headers = {}) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json', ...headers } });
+  const netFetch = async (url, init = {}) => {
+    const target = String(url);
+    if (target.includes('/offline')) throw new Error('offline');
+    if (target.includes('/online')) return new Response(null, { status: 204 });
+    calls.push({ url: target, method: init.method || 'GET', body: typeof init.body === 'string' ? init.body : '' });
+    if (target.includes('/api/portal/resolve')) {
+      const email = new URL(target).searchParams.get('email') || '';
+      return json({ ok: true, slug: 'shop', name: 'Test Shop', email, storeUrl: 'https://sns-pos.obiz.workers.dev/s/shop/' });
+    }
+    if (target.endsWith('/api/s/shop/login')) {
+      const body = JSON.parse(init.body || '{}');
+      if (body.secret !== 'secret123') return json({ error: { code: 'bad_credentials', message: 'Email or password is not correct.' } }, 401);
+      return json({ ok: true, csrf: 'cloud-csrf' }, 200, { 'set-cookie': 'pos_sid=cloud-token; Path=/; HttpOnly' });
+    }
+    if (target.endsWith('/api/s/shop/activate')) {
+      const body = JSON.parse(init.body || '{}');
+      const id = String(body.machine_id || '');
+      if (state.bound && state.bound !== id) return json({ error: { code: 'machine_bound', message: 'This store already works on another computer.' } }, 409);
+      state.bound = id;
+      return json({ ok: true, bound: true, hasData: true, store_name: 'Test Shop' });
+    }
+    return json({ ok: true });
+  };
+  return { state, calls, netFetch };
+}
+
 test('Windows local POS completes setup, sale, stock, report, backup and restore without any network service', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-pos-local-'));
   let srv;
@@ -262,6 +293,7 @@ test('Windows cloud connect pushes the store setup to the online store and sends
         headers: { 'content-type': 'application/json', 'set-cookie': 'pos_sid=online-token; Path=/; HttpOnly' },
       });
     }
+    if (String(url).endsWith('/activate')) return new Response(JSON.stringify({ ok: true, bound: true, hasData: true }), { status: 200, headers: { 'content-type': 'application/json' } });
     if (String(url).endsWith('/onboarding')) return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
     if (String(url).endsWith('/sync/summary')) return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
     if (String(url).endsWith('/settings')) return new Response(JSON.stringify({ settings: {} }), { status: 200, headers: { 'content-type': 'application/json' } });
@@ -385,7 +417,8 @@ test('offline 3-day lock needs an online owner sign-in and never clears by inter
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-pos-lock-'));
   const licenceFile = path.join(dataDir, 'licence', 'online.json');
   const oldTime = Date.now() - 4 * 86400_000;
-  const start = () => startLocalServer({ dataDir, publicDir: path.join(root, 'public'), onlineLock: true });
+  const cloud = makeFakeCloud();
+  const start = () => startLocalServer({ dataDir, publicDir: path.join(root, 'public'), onlineLock: true, netFetch: cloud.netFetch, machineId: 'PCMAIN' });
   let srv;
   try {
     const post = async (base, urlPath, body) => {
@@ -505,7 +538,8 @@ test('first-run setup needs internet, then owner login works online and the app 
   const previousUrl = process.env.SNS_ONLINE_CHECK_URL;
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-pos-first-run-'));
   const licenceFile = path.join(dataDir, 'licence', 'online.json');
-  const start = () => startLocalServer({ dataDir, publicDir: path.join(root, 'public'), onlineLock: true });
+  const cloud = makeFakeCloud();
+  const start = () => startLocalServer({ dataDir, publicDir: path.join(root, 'public'), onlineLock: true, netFetch: cloud.netFetch, machineId: 'PCMAIN' });
   let srv;
   try {
     const post = async (base, urlPath, body, cookie = '') => {

@@ -15,6 +15,7 @@ test('Windows app sends a missed day total when it starts again after the night'
   const fakeNet = async (url, init = {}) => {
     const body = typeof init.body === 'string' ? init.body : '';
     calls.push({ url: String(url), method: init.method || 'GET', body });
+    if (String(url).endsWith('/activate')) return new Response(JSON.stringify({ ok: true, bound: true, hasData: true }), { status: 200, headers: { 'content-type': 'application/json' } });
     if (String(url).endsWith('/login')) {
       return new Response(JSON.stringify({ ok: true, csrf: 'online-csrf' }), {
         status: 200,
@@ -90,6 +91,7 @@ test('Windows app rejects employee online login and asks to reconnect after the 
   let summaryUnauthorized = false;
   const fakeNet = async (url, init = {}) => {
     const target = String(url);
+    if (target.endsWith('/activate')) return new Response(JSON.stringify({ ok: true, bound: true, hasData: true }), { status: 200, headers: { 'content-type': 'application/json' } });
     if (target.endsWith('/login')) {
       const body = JSON.parse(init.body || '{}');
       assert.equal(body.desktop, true, 'desktop connection flag is sent');
@@ -149,6 +151,7 @@ test('Windows app sends a failed day again after the internet comes back', async
     const body = typeof init.body === 'string' ? init.body : '';
     const target = String(url);
     calls.push({ url: target, method: init.method || 'GET', body });
+    if (target.endsWith('/activate')) return new Response(JSON.stringify({ ok: true, bound: true, hasData: true }), { status: 200, headers: { 'content-type': 'application/json' } });
     if (target.endsWith('/login')) {
       return new Response(JSON.stringify({ ok: true, csrf: 'online-csrf' }), {
         status: 200,

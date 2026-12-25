@@ -9,3 +9,9 @@ desktop/dist-test/
 
 desktop/lib/
 desktop/public/
+
+# Native WPF build output
+native-windows/**/bin/
+native-windows/**/obj/
+native-windows/publish/
+native-windows/dist/

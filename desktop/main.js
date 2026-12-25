@@ -30,6 +30,27 @@ let mainWindow = null;
 let localServer = null;
 let serverClosed = false;
 
+async function createVerifiedBackup() {
+  if (!localServer) return null;
+  try {
+    const backup = localServer.createBackup('manual');
+    const folder = path.join(localServer.dataDir, 'backups');
+    const res = await dialog.showMessageBox(mainWindow, {
+      type: 'info',
+      title: 'Backup complete',
+      message: 'A verified backup was created.',
+      detail: `${backup.name}\n${(backup.size / 1048576).toFixed(2)} MB`,
+      buttons: ['Open Backup Folder', 'Close'],
+      defaultId: 0, cancelId: 1, noLink: true,
+    });
+    if (res.response === 0) await shell.openPath(folder);
+    return backup;
+  } catch (error) {
+    dialog.showErrorBox('Backup failed', error?.message || String(error));
+    return null;
+  }
+}
+
 function resolveDataDir() {
   if (process.env.SNS_DATA_DIR) return process.env.SNS_DATA_DIR;
   const candidates = [];
@@ -53,6 +74,20 @@ function buildMenu() {
     {
       label: '&File',
       submenu: [
+        {
+          label: 'Create Verified Backup Now',
+          accelerator: 'CmdOrCtrl+Shift+B',
+          click: () => { createVerifiedBackup(); },
+        },
+        {
+          label: 'Open Backup Folder',
+          click: () => { if (localServer) shell.openPath(path.join(localServer.dataDir, 'backups')); },
+        },
+        {
+          label: 'Open Data Folder',
+          click: () => { if (localServer) shell.openPath(localServer.dataDir); },
+        },
+        { type: 'separator' },
         { label: 'Exit', accelerator: 'Alt+F4', role: 'quit' },
       ],
     },
@@ -130,6 +165,46 @@ function rankPrinter(p) {
 }
 
 function registerDesktopIpc() {
+  ipcMain.handle('sns:save-file', async (_event, payload = {}) => {
+    try {
+      const safeName = path.basename(String(payload.defaultName || 'sns-file.txt')).replace(/[<>:"/\\|?*]/g, '-') || 'sns-file.txt';
+      const ext = path.extname(safeName).replace('.', '').toLowerCase();
+      const filters = ext === 'csv' ? [{ name: 'CSV file', extensions: ['csv'] }]
+        : ext === 'json' ? [{ name: 'SnS backup', extensions: ['json'] }] : undefined;
+      const result = await dialog.showSaveDialog(mainWindow, {
+        title: 'Save file',
+        defaultPath: path.join(app.getPath('documents'), safeName),
+        filters,
+      });
+      if (result.canceled || !result.filePath) return { ok: false, canceled: true };
+      fs.mkdirSync(path.dirname(result.filePath), { recursive: true });
+      fs.writeFileSync(result.filePath, String(payload.text ?? ''), 'utf8');
+      return { ok: true, path: result.filePath };
+    } catch (error) {
+      return { ok: false, error: error?.message || String(error) };
+    }
+  });
+
+  ipcMain.handle('sns:open-file', async (_event, payload = {}) => {
+    try {
+      const result = await dialog.showOpenDialog(mainWindow, {
+        title: payload.title || 'Open file',
+        properties: ['openFile'],
+        filters: Array.isArray(payload.filters) ? payload.filters : undefined,
+      });
+      if (result.canceled || !result.filePaths?.length) return { ok: false, canceled: true };
+      const filePath = result.filePaths[0];
+      return { ok: true, name: path.basename(filePath), path: filePath, text: fs.readFileSync(filePath, 'utf8') };
+    } catch (error) {
+      return { ok: false, error: error?.message || String(error) };
+    }
+  });
+
+  ipcMain.handle('sns:backup-db', async () => {
+    const backup = await createVerifiedBackup();
+    return backup ? { ok: true, backup } : { ok: false };
+  });
+
   ipcMain.handle('sns:printers', async () => {
     if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, printers: [], error: 'The POS window is not ready.' };
     try {
@@ -177,7 +252,7 @@ function registerDesktopIpc() {
       const options = {
         silent: true,
         printBackground: true,
-        margins: { marginType: 'none' },
+        margins: pageSize === 'A4' ? { marginType: 'default' } : { marginType: 'none' },
         ...(deviceName ? { deviceName } : {}),
       };
       if (pageSize && typeof pageSize === 'object') {

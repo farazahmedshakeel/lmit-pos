@@ -1,0 +1,187 @@
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using SnSPos.Native.Services;
+
+namespace SnSPos.Native.Views;
+
+public partial class MainShell : UserControl
+{
+    private sealed class BranchOption
+    {
+        public int Id { get; init; }
+        public string Name { get; init; } = "";
+    }
+
+    private readonly AppSession _session;
+    private readonly Func<Task> _reload;
+    private bool _loaded;
+    private bool _branchInit;
+    private string _currentKey = "dashboard";
+
+    public MainShell(ApiClient api, ApiState state, Func<Task> reload)
+    {
+        InitializeComponent();
+        _session = new AppSession(api, state);
+        _reload = reload;
+        FlowDirection = Loc.Direction;
+        EditionText.Text = App.TestEdition ? Loc.T("نسخة الاختبار", "Test edition") : "";
+        GroupSales.Text = Loc.T("المبيعات", "Sales");
+        GroupStock.Text = Loc.T("المخزون", "Stock");
+        GroupMoney.Text = Loc.T("المال", "Money");
+        GroupAdmin.Text = Loc.T("الإدارة", "Admin");
+        NavDashboard.Content = Loc.T("لوحة التحكم", "Dashboard");
+        NavPos.Content = Loc.T("شاشة البيع", "Sales screen");
+        NavSales.Content = Loc.T("سجل المبيعات", "Sales history");
+        NavCustomers.Content = Loc.T("العملاء", "Customers");
+        NavProducts.Content = Loc.T("المنتجات والمخزون", "Products and stock");
+        NavPurchases.Content = Loc.T("المشتريات", "Purchases");
+        NavSuppliers.Content = Loc.T("الموردون", "Suppliers");
+        NavCash.Content = Loc.T("الصندوق", "Cash register");
+        NavExpenses.Content = Loc.T("المصروفات", "Expenses");
+        NavReports.Content = Loc.T("التقارير", "Reports");
+        NavInsights.Content = Loc.T("المركز الذكي", "Smart Center");
+        NavEmployees.Content = Loc.T("الموظفون", "Employees");
+        NavBranches.Content = Loc.T("الفروع", "Branches");
+        NavSettings.Content = Loc.T("الإعدادات", "Settings");
+        NavAdvanced.Content = Loc.T("إعدادات متقدمة", "Advanced Settings");
+        LangButton.Content = Loc.IsArabic ? "English" : "العربية";
+        LogoutButton.Content = Loc.T("تسجيل الخروج", "Sign out");
+
+        _branchInit = true;
+        var active = state.Branches.Where((b) => b.Active != 0).Select((b) => new BranchOption { Id = b.Id, Name = b.Name }).ToList();
+        BranchBox.DisplayMemberPath = nameof(BranchOption.Name);
+        BranchBox.ItemsSource = active;
+        BranchBox.SelectedItem = active.FirstOrDefault((b) => b.Id == _session.BranchId) ?? active.FirstOrDefault();
+        BranchBox.Visibility = active.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+        _branchInit = false;
+
+        Loaded += OnLoaded;
+    }
+
+    private async void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        if (_loaded) return;
+        _loaded = true;
+        try
+        {
+            await _session.ReloadAsync();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(ex.Message, "SnS PoS", MessageBoxButton.OK, MessageBoxImage.Warning);
+            await _reload();
+            return;
+        }
+        var user = _session.State.User;
+        UserText.Text = user is null ? "" : $"{user.Name}\n{user.Role}";
+        BranchText.Text = _session.BranchName;
+        ShowPage("dashboard");
+    }
+
+    private void Nav_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button b && b.Tag is string key) ShowPage(key);
+    }
+
+    private async void BranchBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_loaded || _branchInit) return;
+        if (BranchBox.SelectedItem is not BranchOption b || b.Id == _session.BranchId) return;
+        _session.BranchId = b.Id;
+        BranchText.Text = _session.BranchName;
+        try { await _session.ReloadProductsAsync(); } catch { /* page shows its own error */ }
+        ShowPage(_currentKey);
+    }
+
+    private void ShowPage(string key)
+    {
+        try
+        {
+            _currentKey = key;
+            BranchText.Text = _session.BranchName;
+            switch (key)
+            {
+                case "pos":
+                    TitleText.Text = Loc.T("شاشة البيع", "Sales screen");
+                    PageHost.Content = new PosView(_session);
+                    break;
+                case "products":
+                    TitleText.Text = Loc.T("المنتجات والمخزون", "Products and stock");
+                    PageHost.Content = new ProductsView(_session);
+                    break;
+                case "sales":
+                    TitleText.Text = Loc.T("سجل المبيعات", "Sales history");
+                    PageHost.Content = new SalesView(_session);
+                    break;
+                case "customers":
+                    TitleText.Text = Loc.T("العملاء", "Customers");
+                    PageHost.Content = new PartyView(_session, true);
+                    break;
+                case "suppliers":
+                    TitleText.Text = Loc.T("الموردون", "Suppliers");
+                    PageHost.Content = new PartyView(_session, false);
+                    break;
+                case "purchases":
+                    TitleText.Text = Loc.T("المشتريات", "Purchases");
+                    PageHost.Content = new PurchasesView(_session);
+                    break;
+                case "cash":
+                    TitleText.Text = Loc.T("الصندوق", "Cash register");
+                    PageHost.Content = new CashView(_session);
+                    break;
+                case "expenses":
+                    TitleText.Text = Loc.T("المصروفات", "Expenses");
+                    PageHost.Content = new ExpensesView(_session);
+                    break;
+                case "reports":
+                    TitleText.Text = Loc.T("التقارير", "Reports");
+                    PageHost.Content = new ReportsView(_session);
+                    break;
+                case "insights":
+                    TitleText.Text = Loc.T("المركز الذكي", "Smart Center");
+                    PageHost.Content = new InsightsView(_session);
+                    break;
+                case "employees":
+                    TitleText.Text = Loc.T("الموظفون", "Employees");
+                    PageHost.Content = new EmployeesView(_session);
+                    break;
+                case "branches":
+                    TitleText.Text = Loc.T("الفروع", "Branches");
+                    PageHost.Content = new BranchesView(_session);
+                    break;
+                case "settings":
+                    TitleText.Text = Loc.T("الإعدادات", "Settings");
+                    PageHost.Content = new SettingsView(_session, _reload);
+                    break;
+                case "advanced":
+                    TitleText.Text = Loc.T("إعدادات متقدمة", "Advanced Settings");
+                    PageHost.Content = new AdvancedView(_session);
+                    break;
+                default:
+                    TitleText.Text = Loc.T("لوحة التحكم", "Dashboard");
+                    PageHost.Content = new DashboardView(_session);
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(ex.Message, "SnS PoS", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private async void Lang_Click(object sender, RoutedEventArgs e)
+    {
+        Loc.SetLanguage(!Loc.IsArabic);
+        await _reload();
+    }
+
+    private async void Logout_Click(object sender, RoutedEventArgs e)
+    {
+        try { await _session.Api.PostAsync<JsonElement>("/api/logout", new { }); }
+        catch { /* session may already be gone */ }
+        _session.Api.Csrf = "";
+        SessionStore.Clear();
+        await _reload();
+    }
+}

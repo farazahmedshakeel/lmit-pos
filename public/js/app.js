@@ -31,6 +31,7 @@ const state = {
   range: { from: todayStr(), to: todayStr() },
   settingsTab: localStorage.getItem('pos_settings_tab') || 'store', taxReport: null, taxRange: null,
   businessCategory: '', needsDesktop: false, desktopPromptShown: false, onlineReadOnly: false, cloudSummaries: null,
+  portal: false, machineError: null, cloudCacheAt: 0,
   internetOnline: typeof navigator === 'undefined' ? true : navigator.onLine,
 };
 
@@ -552,11 +553,19 @@ const sar = (h) => `${money(h)} ${riyal()}`;
 const signedMoney = (h) => `${Number(h) < 0 ? '\u2212' : ''}${money(h)}`;
 const signedSar = (h) => `${signedMoney(h)} ${riyal()}`;
 const toHalalas = (s) => Math.round(Number(String(s).replace(',', '.')) * 100) || 0;
-function downloadBlob(blob, filename) {
+async function downloadBlob(blob, filename) {
+  // In the Windows app use the native Save dialog and write the file directly.
+  if (window.snsDesktop?.saveFile) {
+    try {
+      const res = await window.snsDesktop.saveFile({ defaultName: filename, text: await blob.text() });
+      if (res && (res.ok || res.canceled)) return res;
+    } catch { /* fall back to the browser download */ }
+  }
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url; a.download = filename; a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return { ok: true };
 }
 function todayStr() { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
 const dayStart = (str) => new Date(`${str}T00:00:00`).getTime();
@@ -568,6 +577,22 @@ const apiRoot = tenantSlug ? `/api/s/${tenantSlug}` : '/api';
 const csrfKey = `pos_csrf${tenantSlug ? `_${tenantSlug}` : ''}`;
 const logoKey = `pos_store_logo${tenantSlug ? `_${tenantSlug}` : ''}`;
 const draftKey = `pos_draft${tenantSlug ? `_${tenantSlug}` : ''}`;
+const cloudViewKey = `pos_cloud_view${tenantSlug ? `_${tenantSlug}` : ''}`;
+function readCloudCache() {
+  try {
+    const data = JSON.parse(localStorage.getItem(cloudViewKey) || 'null');
+    return data && typeof data === 'object' ? data : null;
+  } catch { return null; }
+}
+function saveCloudCache() {
+  if (!state.onlineReadOnly) return;
+  try {
+    localStorage.setItem(cloudViewKey, JSON.stringify({
+      at: state.cloudCacheAt || Date.now(), range: { ...state.range },
+      dashboard: state.dashboard || null, summaries: state.cloudSummaries || null,
+    }));
+  } catch { /* storage can be full */ }
+}
 function savePosDraft() {
   try {
     if (!state.cart.length) { localStorage.removeItem(draftKey); return; }
@@ -628,9 +653,11 @@ async function api(method, path, body) {
     const err = new Error(friendlyMessage({ code: data.error?.code, message: data.error?.message, status: res.status }, state.lang));
     err.code = data.error?.code || '';
     err.status = res.status;
+    err.storeUrl = data.error?.storeUrl || '';
     err.technical = isTechnicalText(data.error?.message || '');
     // The 3-day offline lock can start while the app is open. Show the lock screen at once.
     if (err.code === 'licence_locked') { try { renderLicenceLock(); } catch { /* ignore */ } }
+    if (err.code === 'machine_bound') { try { renderMachineBlock(err.message, err.storeUrl); } catch { /* ignore */ } }
     throw err;
   }
   return data;
@@ -651,6 +678,8 @@ async function boot() {
   if (firstLoad) splash();
   try {
     const s = await api('GET', '/api/state');
+    state.portal = !!s.portal;
+    if (state.portal) { renderPortal(); return; }
     state.needsSetup = s.needsSetup;
     state.invitedEmail = s.invitedEmail || '';
     state.needsOnboarding = !!s.needsOnboarding;
@@ -666,13 +695,21 @@ async function boot() {
     if (!state.cashier && state.user?.name) state.cashier = state.user.name;
   } catch (e) {
     if (e && e.code === 'licence_locked') { renderLicenceLock(); return; }
+    if (e && e.code === 'machine_bound') { renderMachineBlock(e.message, e.storeUrl); return; }
     state.authed = false;
   }
   if (state.authed && state.needsOnboarding) { await renderOnboarding(); return; }
   let draftRestored = false;
   if (state.authed) {
     if (state.onlineReadOnly) {
-      // Online page for a Windows-app store: read the synced daily totals only.
+      // Online page for a Windows-app store. Show this device's saved copy first,
+      // so opening the page again does not read the server rows again.
+      const cached = readCloudCache();
+      if (cached && cached.range?.from === state.range.from && cached.range?.to === state.range.to) {
+        state.dashboard = cached.dashboard || null;
+        state.cloudSummaries = Array.isArray(cached.summaries) ? cached.summaries : null;
+        state.cloudCacheAt = Number(cached.at) || 0;
+      }
       state.dataReady = true;
       state.view = 'dashboard';
     } else {
@@ -1179,13 +1216,9 @@ async function renderOnboarding() {
   });
 
   if (step === 'welcome') {
-    document.getElementById('su-restore')?.addEventListener('click', () => document.getElementById('su-restore-file')?.click());
-    document.getElementById('su-restore-file')?.addEventListener('change', async (event) => {
-      const file = event.target.files?.[0];
-      event.target.value = '';
-      if (!file) return;
+    const restoreText = async (text) => {
       let data;
-      try { data = JSON.parse(await file.text()); } catch { return showErr('su-err', L('هذا الملف ليس نسخة احتياطية من SnS. اختر الملف الذي حفظته سابقاً.', 'That file is not a SnS backup. Choose the backup file you saved earlier.')); }
+      try { data = JSON.parse(text); } catch { return showErr('su-err', L('هذا الملف ليس نسخة احتياطية من SnS. اختر الملف الذي حفظته سابقاً.', 'That file is not a SnS backup. Choose the backup file you saved earlier.')); }
       const verified = readBackupData(data);
       if (!verified) return showErr('su-err', L('هذا الملف ليس نسخة احتياطية من SnS. اختر الملف الذي حفظته سابقاً.', 'That file is not a SnS backup. Choose the backup file you saved earlier.'));
       confirmRestore(data, verified, async () => {
@@ -1198,6 +1231,20 @@ async function renderOnboarding() {
         render();
         toast(L('تمت استعادة سوبرماركتك بنجاح.', 'Your supermarket was restored successfully.'));
       });
+    };
+    document.getElementById('su-restore')?.addEventListener('click', async () => {
+      // Desktop app opens the native Windows file picker.
+      if (window.snsDesktop?.openFile) {
+        const file = await window.snsDesktop.openFile({ title: 'Restore Backup', filters: [{ name: 'SnS backup', extensions: ['json'] }] });
+        if (file?.ok) await restoreText(file.text);
+        return;
+      }
+      document.getElementById('su-restore-file')?.click();
+    });
+    document.getElementById('su-restore-file')?.addEventListener('change', async (event) => {
+      const file = event.target.files?.[0];
+      event.target.value = '';
+      if (file) await restoreText(await file.text());
     });
   }
 
@@ -1332,7 +1379,8 @@ async function renderOnboarding() {
       try {
         const data = await api('GET', '/api/backup');
         const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-        downloadBlob(blob, `sns-backup-${todayStr()}.json`);
+        const saved = await downloadBlob(blob, `sns-backup-${todayStr()}.json`);
+        if (saved?.canceled) { button.disabled = false; return; }
         backupDone();
         const last = document.getElementById('su-backup-last');
         if (last) last.textContent = backupStatusText();
@@ -1608,24 +1656,83 @@ function renderLicenceLock() {
 }
 
 // ---------- auth ----------
-function renderAuth() {
-  const setup = state.needsSetup;
+function renderPortal() {
+  const ar = state.lang === 'ar';
   $app.innerHTML = `
     <div class="login-wrap"><div class="login-box">
       <img class="login-logo" src="/brand/social/sns-pos-primary-horizontal-trim.png" alt="SnS POS" width="938" height="585">
-      <h1>${setup ? t('setup_title') : t('login_title')}</h1>
-      <p class="muted">${setup ? t('setup_sub') : t('login_sub')}</p>
-      ${setup ? `<p class="muted auth-hint">${setupText('أول تشغيل لجهاز جديد يحتاج اتصالاً بالإنترنت لإكمال إنشاء الحساب.', 'The first setup on a new install needs an internet connection to create the account.')}</p>` : ''}
+      <h1>${ar ? 'تسجيل الدخول إلى متجرك' : 'Sign in to your store'}</h1>
+      <p class="muted">${ar ? 'استخدم البريد الإلكتروني وكلمة المرور اللذين أرسلهما مزوّد الخدمة.' : 'Use the email and password from your provider.'}</p>
+      <div class="err" id="portal-err" hidden></div>
+      <form id="portal-form">
+        <input type="email" id="portal-email" autocomplete="username" dir="ltr" placeholder="${t('email')}" required>
+        <input type="password" id="portal-pass" autocomplete="current-password" placeholder="${t('password')}" required>
+        <button class="btn brass" style="width:100%">${t('login_title')}</button>
+      </form>
+      <p class="muted auth-hint">${ar ? 'لتنزيل تطبيق Windows أو معرفة رابط متجرك، تواصل مع مزوّد الخدمة.' : 'To download the Windows app or find your store link, contact your provider.'}</p>
+      <p class="muted auth-hint"><a href="/download" target="_blank" rel="noopener">${ar ? 'تنزيل تطبيق Windows' : 'Download Windows app'}</a></p>
+      ${contactCard()}
+    </div></div>`;
+  document.getElementById('portal-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const err = document.getElementById('portal-err');
+    err.hidden = true;
+    const button = event.currentTarget.querySelector('button');
+    button.disabled = true;
+    try {
+      const res = await fetch('/api/portal/login', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email: document.getElementById('portal-email').value.trim(), password: document.getElementById('portal-pass').value }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(friendlyMessage({ code: data.error?.code, message: data.error?.message, status: res.status }, state.lang));
+      localStorage.setItem(`pos_csrf_${data.slug}`, data.csrf || '');
+      location.href = `/s/${data.slug}/`;
+    } catch (e) { err.textContent = e.message; err.hidden = false; button.disabled = false; }
+  });
+}
+
+function renderMachineBlock(message, storeUrl = '') {
+  const ar = state.lang === 'ar';
+  state.machineError = { message, storeUrl };
+  $app.innerHTML = `
+    <div class="login-wrap"><div class="login-box">
+      <img class="login-logo" src="/brand/social/sns-pos-primary-horizontal-trim.png" alt="SnS POS" width="938" height="585">
+      <h1>${ar ? 'هذا المتجر يعمل على جهاز آخر' : 'This store works on another computer'}</h1>
+      <p class="muted">${ar ? 'الحساب مرتبط بجهاز Windows واحد. يمكنك عرض المبيعات من صفحة المتجر على الويب.' : 'The account is linked to one Windows computer. You can view sales on the web store page.'}</p>
+      ${storeUrl ? `<p style="text-align:center"><a class="btn brass" href="${esc(storeUrl)}" target="_blank" rel="noopener">${ar ? 'فتح صفحة المتجر' : 'Open store page'}</a></p>` : ''}
+      ${contactCard()}
+    </div></div>`;
+}
+
+function renderAuth() {
+  if (state.portal) { renderPortal(); return; }
+  const setup = state.needsSetup;
+  const desktopSetup = setup && !!window.snsDesktop;
+  const ar = state.lang === 'ar';
+  const title = desktopSetup ? (ar ? 'تسجيل الدخول إلى متجرك' : 'Sign in to your store') : setup ? t('setup_title') : t('login_title');
+  const sub = desktopSetup
+    ? (ar ? 'استخدم البريد الإلكتروني وكلمة المرور اللذين أرسلهما مزوّد الخدمة.' : 'Use the email and password from your provider.')
+    : setup ? t('setup_sub') : t('login_sub');
+  $app.innerHTML = `
+    <div class="login-wrap"><div class="login-box">
+      <img class="login-logo" src="/brand/social/sns-pos-primary-horizontal-trim.png" alt="SnS POS" width="938" height="585">
+      <h1>${title}</h1>
+      <p class="muted">${sub}</p>
+      ${desktopSetup
+        ? `<p class="muted auth-hint">${ar ? 'أول تسجيل دخول يحتاج اتصالاً بالإنترنت. سيرتبط هذا الجهاز بحساب متجرك.' : 'The first sign-in needs internet. This computer will be linked to your store account.'}</p>`
+        : setup ? `<p class="muted auth-hint">${setupText('أول تشغيل لجهاز جديد يحتاج اتصالاً بالإنترنت لإكمال إنشاء الحساب.', 'The first setup on a new install needs an internet connection to create the account.')}</p>` : ''}
       <div class="err" id="auth-err" hidden></div>
       <form id="auth-form">
+        ${desktopSetup ? `<input type="text" id="auth-store" dir="ltr" autocomplete="off" placeholder="${ar ? 'رابط المتجر (اختياري)' : 'Store link (optional)'}">` : ''}
         ${setup
           ? `<input type="email" id="auth-ident" autocomplete="email" dir="ltr" placeholder="${t('email')}" required value="${esc(state.invitedEmail || '')}">`
           : `<input type="text" id="auth-ident" autocomplete="username" dir="ltr" placeholder="${t('login_ident')}">`}
         <input type="password" id="auth-pass" autocomplete="${setup ? 'new-password' : 'current-password'}"
           placeholder="${setup ? t('password') : t('password_or_pin')}" required>
-        <button class="btn brass" style="width:100%">${setup ? t('setup_title') : t('login_title')}</button>
+        <button class="btn brass" style="width:100%">${desktopSetup ? t('login_title') : setup ? t('setup_title') : t('login_title')}</button>
       </form>
-      <p class="muted auth-hint">${setup ? t('email_required_hint') : t('login_hint')}</p>
+      <p class="muted auth-hint">${desktopSetup ? '' : setup ? t('email_required_hint') : t('login_hint')}</p>
       ${contactCard()}
     </div></div>`;
   document.getElementById('auth-form').addEventListener('submit', async (event) => {
@@ -1634,12 +1741,16 @@ function renderAuth() {
     const secret = document.getElementById('auth-pass').value;
     const err = document.getElementById('auth-err');
     try {
-      if (setup) await api('POST', '/api/setup', { password: secret, email: ident });
+      if (setup) {
+        const storeUrl = document.getElementById('auth-store')?.value.trim() || '';
+        await api('POST', '/api/setup', { password: secret, email: ident, ...(storeUrl ? { storeUrl } : {}) });
+      }
       const body = ident ? { identifier: ident, secret } : { password: secret };
       const res = await api('POST', '/api/login', body);
       state.csrf = res.csrf;
       localStorage.setItem(csrfKey, res.csrf); localStorage.removeItem(logoKey);
       state.authed = true;
+      state.needsSetup = false;
       const session = await api('GET', '/api/state');
       state.needsOnboarding = !!session.needsOnboarding;
       state.onlineReadOnly = !!session.onlineReadOnly;
@@ -1648,6 +1759,12 @@ function renderAuth() {
       state.branches = Array.isArray(session.branches) ? session.branches : state.branches;
       if (state.needsOnboarding) { await renderOnboarding(); return; }
       if (state.onlineReadOnly) {
+        const cached = readCloudCache();
+        if (cached && cached.range?.from === state.range.from && cached.range?.to === state.range.to) {
+          state.dashboard = cached.dashboard || null;
+          state.cloudSummaries = Array.isArray(cached.summaries) ? cached.summaries : null;
+          state.cloudCacheAt = Number(cached.at) || 0;
+        }
         state.dataReady = true;
         state.view = 'dashboard';
         render();
@@ -3281,15 +3398,22 @@ async function printReceiptDocument(settings, root) {
   window.print();
 }
 let receiptCssCache = null;
+async function loadAppCss() {
+  if (receiptCssCache) return receiptCssCache;
+  const res = await fetch('/css/app.css');
+  const css = await res.text();
+  receiptCssCache = css
+    .replace(/url\('\/fonts\//g, `url('${location.origin}/fonts/`)
+    .replace(/url\("\/fonts\//g, `url("${location.origin}/fonts/`);
+  return receiptCssCache;
+}
+async function standalonePageHtml(innerHtml) {
+  const css = await loadAppCss();
+  return `<!doctype html><html dir="${state.lang === 'ar' ? 'rtl' : 'ltr'}" lang="${state.lang}"><head><meta charset="utf-8"><style>${css}\n@page{size:A4;margin:12mm}html,body{margin:0;padding:0;background:#fff}.no-print{display:none!important}</style></head><body>${innerHtml}</body></html>`;
+}
 async function standaloneReceiptHtml(settings, root) {
   if (!root) return '';
-  if (!receiptCssCache) {
-    const res = await fetch('/css/app.css');
-    const css = await res.text();
-    receiptCssCache = css
-      .replace(/url\('\/fonts\//g, `url('${location.origin}/fonts/`)
-      .replace(/url\("\/fonts\//g, `url("${location.origin}/fonts/`);
-  }
+  await loadAppCss();
   const raw = settings.receipt?.width;
   const width = raw === 'a4' ? 210 : raw === '58' ? 58 : 80;
   const pageCss = width === 210 ? '@page{size:A4;margin:10mm}' : `@page{size:${width}mm auto;margin:0}`;
@@ -3530,10 +3654,12 @@ function wireInventory() {
     catch (e) { alert(e.message); }
   }));
   $app.querySelectorAll('[data-set]').forEach((b) => b.addEventListener('click', async () => {
-    const value = prompt(t('set_stock'));
-    if (value === null) return;
     const p = state.products.find((x) => x.id === Number(b.dataset.set));
+    if (!p) return;
+    const value = await askValue(t('set_stock'), p.stock);
+    if (value === null || value.trim() === '') return;
     const delta = Number(value) - p.stock;
+    if (!Number.isFinite(delta)) return;
     try { await api('POST', `/api/products/${b.dataset.set}/stock`, { delta }); await loadData(); render(); }
     catch (e) { alert(e.message); }
   }));
@@ -3629,6 +3755,16 @@ function showPrintTable(title, headers, rows) {
   applyPrintPage('a4');
   document.getElementById('pt-close').addEventListener('click', () => { $modal.innerHTML = ''; });
   document.getElementById('pt-print').addEventListener('click', async () => {
+    if (window.snsDesktop?.printHtml && printing?.isDesktop?.()) {
+      try {
+        const card = $modal.querySelector('.card');
+        const html = await standalonePageHtml(card ? card.outerHTML : '');
+        const res = await printing.printWithWindowsPrinter(html, { deviceName: '', widthMm: 210, pageSize: 'A4' });
+        if (res?.ok) toast(state.lang === 'ar' ? 'تمت الطباعة' : 'Printed');
+        else toast(res?.error || (state.lang === 'ar' ? 'تعذرت الطباعة.' : 'The print did not start.'), true);
+      } catch (e) { toast(e?.message || (state.lang === 'ar' ? 'تعذرت الطباعة.' : 'The print did not start.'), true); }
+      return;
+    }
     const paper = await pickPaper(state.lang);
     if (!paper) return;
     const css = paper === 'a4' ? '' : thermalCss(paper, true, '#modal-root');
@@ -4266,6 +4402,7 @@ function viewSettings() {
           <div class="row" style="gap:8px;flex-wrap:wrap">
             <button class="btn" id="backup-btn">${setupText('إنشاء نسخة احتياطية', 'Create Backup')}</button>
             <button class="btn line" id="restore-btn">${setupText('استعادة نسخة احتياطية', 'Restore Backup')}</button>
+            ${window.snsDesktop ? `<button class="btn line" id="db-backup-btn">${setupText('نسخة قاعدة البيانات', 'Verified DB Backup')}</button>` : ''}
             <button class="btn line danger-text" id="reset-request-btn">${t('req_reset')}</button>
           </div>
           <input type="file" id="restore-file" accept=".json,application/json" hidden>
@@ -4403,13 +4540,9 @@ function wireSettings() {
     } catch (e) { settingsError(e); }
   });
   document.getElementById('reset-request-btn')?.addEventListener('click', () => requestApproval('reset_account', null, t('req_reset_label')));
-  document.getElementById('restore-btn')?.addEventListener('click', () => document.getElementById('restore-file')?.click());
-  document.getElementById('restore-file')?.addEventListener('change', async (event) => {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (!file) return;
+  const restoreText = async (text) => {
     let data;
-    try { data = JSON.parse(await file.text()); } catch { return toast(setupText('هذا الملف ليس نسخة احتياطية من SnS. اختر الملف الذي حفظته سابقاً.', 'That file is not a SnS backup. Choose the backup file you saved earlier.'), true); }
+    try { data = JSON.parse(text); } catch { return toast(setupText('هذا الملف ليس نسخة احتياطية من SnS. اختر الملف الذي حفظته سابقاً.', 'That file is not a SnS backup. Choose the backup file you saved earlier.'), true); }
     const verified = readBackupData(data);
     if (!verified) return toast(setupText('هذا الملف ليس نسخة احتياطية من SnS. اختر الملف الذي حفظته سابقاً.', 'That file is not a SnS backup. Choose the backup file you saved earlier.'), true);
     confirmRestore(data, verified, async () => {
@@ -4418,6 +4551,23 @@ function wireSettings() {
       render();
       toast(setupText('تمت استعادة النسخة الاحتياطية بنجاح.', 'Backup restored successfully.'));
     });
+  };
+  document.getElementById('restore-btn')?.addEventListener('click', async () => {
+    if (window.snsDesktop?.openFile) {
+      const file = await window.snsDesktop.openFile({ title: 'Restore Backup', filters: [{ name: 'SnS backup', extensions: ['json'] }] });
+      if (file?.ok) await restoreText(file.text);
+      return;
+    }
+    document.getElementById('restore-file')?.click();
+  });
+  document.getElementById('restore-file')?.addEventListener('change', async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (file) await restoreText(await file.text());
+  });
+  document.getElementById('db-backup-btn')?.addEventListener('click', async () => {
+    try { await window.snsDesktop?.backupDatabase(); }
+    catch { toast(setupText('تعذر إنشاء النسخة الاحتياطية.', 'Could not create the backup.'), true); }
   });
   document.getElementById('backup-btn')?.addEventListener('click', async () => {
     const button = document.getElementById('backup-btn');
@@ -4425,7 +4575,8 @@ function wireSettings() {
     try {
       const data = await api('GET', '/api/backup');
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-      downloadBlob(blob, `sns-backup-${todayStr()}.json`);
+      const saved = await downloadBlob(blob, `sns-backup-${todayStr()}.json`);
+      if (saved?.canceled) { button.disabled = false; return; }
       backupDone();
       const last = document.getElementById('backup-last');
       if (last) last.textContent = backupStatusText();
@@ -4652,6 +4803,27 @@ function modalError(id, e) {
   box.textContent = e.message;
   box.hidden = false;
 }
+// Native-window input box. Electron does not support window.prompt().
+function askValue(title, initial = '') {
+  return new Promise((resolve) => {
+    openModal(`<h2>${esc(title)}</h2>
+      <label class="field"><span>${esc(title)}</span><input id="ask-input" type="number" step="any" value="${esc(String(initial))}" autocomplete="off"></label>
+      <div class="row" style="margin-top:14px">
+        <button class="btn grow" id="ask-ok">${t('save')}</button>
+        <button class="btn line" id="ask-cancel">${t('cancel')}</button>
+      </div>`);
+    const input = document.getElementById('ask-input');
+    let done = false;
+    const finish = (val) => { if (done) return; done = true; closeModal(); resolve(val); };
+    document.getElementById('ask-ok').addEventListener('click', () => finish(input.value));
+    document.getElementById('ask-cancel').addEventListener('click', () => finish(null));
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); finish(input.value); }
+      else if (e.key === 'Escape') { e.preventDefault(); finish(null); }
+    });
+    input.focus(); input.select();
+  });
+}
 function pageHead(title, actions = '') {
   return `<div class="page-head"><h1>${esc(title)}</h1><div class="row">${actions}</div></div>`;
 }
@@ -4674,6 +4846,7 @@ async function loadDashboard() {
   const [from, to] = [dayStart(state.range.from), dayEnd(state.range.to)];
   const q = `?branch=${state.branchId}&from=${from}&to=${to}`;
   state.dashboard = await api('GET', `/api/dashboard${q}`);
+  if (state.onlineReadOnly) { state.cloudCacheAt = Date.now(); saveCloudCache(); }
 }
 
 function refundBreakdown(totals) {
@@ -4762,6 +4935,7 @@ function viewDashboard() {
 async function loadCloudSummaries() {
   const res = await api('GET', '/api/sync/summary');
   state.cloudSummaries = Array.isArray(res.summaries) ? res.summaries : [];
+  if (state.onlineReadOnly) { state.cloudCacheAt = Date.now(); saveCloudCache(); }
 }
 function cloudSummaryRows() {
   return (state.cloudSummaries || []).filter((r) => r.day >= state.range.from && r.day <= state.range.to);
@@ -4825,15 +4999,20 @@ function viewCloudDashboard() {
     </section>`;
 }
 function wireCloudDashboard() {
-  if (!state.dashboard || !state.cloudSummaries) {
-    Promise.all([loadDashboard(), loadCloudSummaries()]).then(() => render()).catch((e) => toast(e.message, true));
-    return;
+  const hasView = !!(state.dashboard && state.cloudSummaries);
+  // A saved copy from this device is shown at once. Refresh it only when it is old.
+  const stale = !hasView || !state.cloudCacheAt || Date.now() - state.cloudCacheAt > 10 * 60_000;
+  if (stale) {
+    Promise.all([loadDashboard(), loadCloudSummaries()])
+      .then(() => { saveCloudCache(); render(); })
+      .catch((e) => { if (!hasView) toast(e.message, true); });
+    if (!hasView) return;
   }
   document.getElementById('dash-apply')?.addEventListener('click', async () => {
     state.range.from = document.getElementById('dash-from').value || todayStr();
     state.range.to = document.getElementById('dash-to').value || todayStr();
     state.dashboard = null;
-    try { await Promise.all([loadDashboard(), loadCloudSummaries()]); } catch (e) { toast(e.message, true); }
+    try { await Promise.all([loadDashboard(), loadCloudSummaries()]); saveCloudCache(); } catch (e) { toast(e.message, true); }
     render();
   });
 }
@@ -5162,7 +5341,9 @@ async function purchaseDetail(id) {
       </div>`);
     document.getElementById('pur-close').addEventListener('click', closeModal);
     document.getElementById('pur-pay')?.addEventListener('click', async () => {
-      const amount = toHalalas(prompt(t('amount'), money(p.total - p.paid)) || '0');
+      const value = await askValue(t('amount'), money(p.total - p.paid));
+      if (value === null) return;
+      const amount = toHalalas(value || '0');
       if (!amount) return;
       try { await api('POST', `/api/purchases/${id}/payments`, { amount, method: 'cash' });
         closeModal(); state.loaded.purchases = false; render(); toast(t('pay'));
@@ -5300,7 +5481,9 @@ function wireCash() {
   if (!state.loaded.cash) { loadCash().then(() => render()).catch((e) => toast(e.message, true)); return; }
   const reload = async () => { state.loaded.cash = false; state.dashboard = null; await loadCash(); render(); };
   document.getElementById('cash-open')?.addEventListener('click', async () => {
-    const opening = toHalalas(prompt(t('opening'), '0') || '0');
+    const value = await askValue(t('opening'), '0');
+    if (value === null) return;
+    const opening = toHalalas(value || '0');
     try { await api('POST', '/api/cash/open', { opening, register: 'main', branch_id: state.branchId }); await reload(); }
     catch (e) { toast(e.message, true); }
   });
@@ -5768,6 +5951,16 @@ function printReport() {
   openPaperPrint(html, true);
 }
 async function openPaperPrint(html, stack) {
+  // The Windows app prints reports and lists directly to the chosen system printer.
+  if (window.snsDesktop?.printHtml && printing?.isDesktop?.()) {
+    try {
+      const clean = html.replace(/<script>[\s\S]*?<\/script>/gi, '');
+      const res = await printing.printWithWindowsPrinter(clean, { deviceName: '', widthMm: 210, pageSize: 'A4' });
+      if (res?.ok) toast(state.lang === 'ar' ? 'تمت الطباعة' : 'Printed');
+      else toast(res?.error || (state.lang === 'ar' ? 'تعذرت الطباعة.' : 'The print did not start.'), true);
+    } catch (e) { toast(e?.message || (state.lang === 'ar' ? 'تعذرت الطباعة.' : 'The print did not start.'), true); }
+    return;
+  }
   const paper = await pickPaper(state.lang);
   if (!paper) return;
   const w = window.open('', '_blank');

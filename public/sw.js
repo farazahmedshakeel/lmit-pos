@@ -1,9 +1,9 @@
 // Service worker for SnS PoS. Keeps the POS usable through internet interruptions:
 // the app shell, the printing modules and the last loaded catalogue are served
 // from cache when the network is unreachable.
-const SHELL = 'sns-shell-v7';
-const API = 'sns-api-v1';
-const API_READS = /\/api\/(s\/[a-z0-9-]+\/)?(state|products|settings|customers|suppliers|permissions|printers)(\?.*)?$/;
+const SHELL = 'sns-shell-v8';
+const API = 'sns-api-v2';
+const API_READS = /\/api\/(s\/[a-z0-9-]+\/)?(state|products|settings|customers|suppliers|permissions|printers|dashboard|report|reports)(\?.*)?$|\/api\/(s\/[a-z0-9-]+\/)?sync\/summary(\?.*)?$/;
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(SHELL).then((c) => Promise.all(
