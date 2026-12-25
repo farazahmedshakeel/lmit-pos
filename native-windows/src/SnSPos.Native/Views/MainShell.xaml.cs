@@ -119,11 +119,13 @@ public partial class MainShell : UserControl
             ("page:branches", Loc.T("الفروع", "Branches"), ""),
             ("page:settings", Loc.T("الإعدادات", "Settings"), ""),
             ("page:advanced", Loc.T("إعدادات متقدمة", "Advanced Settings"), ""),
-            ("act:alerts", Loc.T("التنبيهات", "Alerts"), ""),
-            ("act:printers", Loc.T("الطابعات والأجهزة", "Printers and devices"), ""),
             ("act:lang", Loc.T("تغيير اللغة", "Change language"), Loc.IsArabic ? "English" : "العربية"),
             ("act:logout", Loc.T("تسجيل الخروج", "Sign out"), ""),
         };
+        var isOwner = string.Equals(_session.State.User?.Role, "owner", StringComparison.OrdinalIgnoreCase);
+        var perms = _session.State.User?.Permissions ?? new List<string>();
+        if (isOwner || perms.Contains("reports.view")) items.Insert(items.Count - 2, ("act:alerts", Loc.T("التنبيهات", "Alerts"), ""));
+        if (isOwner || perms.Contains("settings.manage")) items.Insert(items.Count - 2, ("act:printers", Loc.T("الطابعات والأجهزة", "Printers and devices"), ""));
         var win = new QuickPaletteWindow(Window.GetWindow(this), items) { Owner = Window.GetWindow(this) };
         if (win.ShowDialog() != true || string.IsNullOrEmpty(win.Result)) return;
         var key = win.Result!;

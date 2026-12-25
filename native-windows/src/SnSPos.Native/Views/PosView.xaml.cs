@@ -256,11 +256,11 @@ public partial class PosView : UserControl
     private void Remove_Click(object sender, RoutedEventArgs e) => SelectedLine((l) => _cart.Remove(l));
     private void Clear_Click(object sender, RoutedEventArgs e)
     {
+        InvoiceNoteBox.Text = "";
         if (_cart.Count == 0) return;
         _cart.Clear();
         DiscountBox.Text = "";
         PaidBox.Text = "";
-        InvoiceNoteBox.Text = "";
         ClearSplit();
         SuccessText.Text = "";
         ShowErr("");
@@ -315,6 +315,7 @@ public partial class PosView : UserControl
 
     private async Task CheckoutAsync()
     {
+        if (!CheckoutButton.IsEnabled) return;
         ShowErr("");
         SuccessText.Text = "";
         if (_cart.Count == 0) { ShowErr(Loc.T("الطلب فارغ. أضف منتجاً أولاً.", "The order is empty. Add a product first.")); return; }
@@ -380,7 +381,10 @@ public partial class PosView : UserControl
                 if (UiPrefs.Current.PrintMode == "preview")
                     new ReceiptPreviewWindow(res, _session.Settings) { Owner = Window.GetWindow(this) }.ShowDialog();
                 else
-                    await ReceiptPrinting.PrintSaleAsync(Window.GetWindow(this), _session, res);
+                {
+                    var printErr = await ReceiptPrinting.PrintSaleAsync(Window.GetWindow(this), _session, res);
+                    if (!string.IsNullOrWhiteSpace(printErr)) ShowErr(printErr);
+                }
             }
         }
         catch (ApiException ex) { ShowErr(ex.Message); }
@@ -401,7 +405,8 @@ public partial class PosView : UserControl
             new ReceiptPreviewWindow(_lastSale, _session.Settings) { Owner = Window.GetWindow(this) }.ShowDialog();
             return;
         }
-        await ReceiptPrinting.PrintSaleAsync(Window.GetWindow(this), _session, _lastSale);
+        var err = await ReceiptPrinting.PrintSaleAsync(Window.GetWindow(this), _session, _lastSale);
+        if (!string.IsNullOrWhiteSpace(err)) ShowErr(err);
     }
 
     private async Task<bool> HoldCurrentAsync(bool silent)
@@ -414,8 +419,9 @@ public partial class PosView : UserControl
             var customer = CustomerBox.SelectedItem as CustomerOption;
             var cart = _cart.Select((l) => new
             {
-                product_id = l.Product.Id, qty = l.Qty, discount = l.Discount, note = l.Note, custom_price = l.PriceOverride,
-                name_ar = l.Product.NameAr, name_en = l.Product.NameEn, price = l.Product.Price, tax = l.Product.Tax,
+                product_id = l.Product.Id, qty = l.Qty, discount = l.Discount, note = l.Note,
+                price = l.Price, priceCustom = l.PriceOverride.HasValue, custom_price = l.PriceOverride,
+                name_ar = l.Product.NameAr, name_en = l.Product.NameEn, list_price = l.Product.Price, tax = l.Product.Tax,
             }).ToList();
             var label = $"{_cart.Sum((l) => l.Qty):0.##} {Loc.T("أصناف", "items")} · {_session.FormatMoney(totals.Total)}";
             await _session.Api.PostAsync<JsonElement>("/api/held", new
@@ -487,12 +493,18 @@ public partial class PosView : UserControl
                 {
                     foreach (var line in cartEl.EnumerateArray())
                     {
-                        var pid = line.TryGetProperty("product_id", out var pv) && pv.ValueKind == JsonValueKind.Number ? pv.GetInt32() : 0;
+                        var pid = line.TryGetProperty("product_id", out var pv) && pv.ValueKind == JsonValueKind.Number ? pv.GetInt32()
+                            : line.TryGetProperty("id", out var pv2) && pv2.ValueKind == JsonValueKind.Number ? pv2.GetInt32() : 0;
                         if (!byId.TryGetValue(pid, out var prod)) continue;
                         var q = line.TryGetProperty("qty", out var qv) && qv.ValueKind == JsonValueKind.Number ? qv.GetDouble() : 1;
                         var ln = new CartLine { Product = prod, Qty = Math.Max(1, Math.Round(q * 1000) / 1000) };
                         if (line.TryGetProperty("note", out var lnote) && lnote.ValueKind == JsonValueKind.String) ln.Note = lnote.GetString() ?? "";
-                        if (line.TryGetProperty("custom_price", out var lcp) && lcp.ValueKind == JsonValueKind.Number) ln.PriceOverride = lcp.GetInt64();
+                        if (line.TryGetProperty("priceCustom", out var lpc) && lpc.ValueKind == JsonValueKind.True && line.TryGetProperty("price", out var lprice) && lprice.ValueKind == JsonValueKind.Number)
+                        {
+                            var pv3 = lprice.GetInt64();
+                            if (pv3 >= 0 && pv3 != prod.Price) ln.PriceOverride = pv3;
+                        }
+                        else if (line.TryGetProperty("custom_price", out var lcp) && lcp.ValueKind == JsonValueKind.Number) ln.PriceOverride = lcp.GetInt64();
                         restored.Add(ln);
                     }
                 }

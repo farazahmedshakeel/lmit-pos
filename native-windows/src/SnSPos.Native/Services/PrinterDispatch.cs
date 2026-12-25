@@ -461,11 +461,10 @@ public static class ReceiptPrinting
         try
         {
             var printers = await session.Api.GetAsync<PrintersResponse>("/api/printers");
-            var printer = printers.Printers
-                .Where((p) => p.Enabled && p.Transport != "browser")
-                .OrderByDescending((p) => p.BranchId == session.BranchId && p.IsDefault)
-                .ThenByDescending((p) => p.IsDefault)
-                .FirstOrDefault();
+            // Same rule as the web app: the default printer of this branch, else any default printer.
+            var list = printers.Printers.Where((p) => p.Enabled && p.Transport != "browser").ToList();
+            var printer = list.FirstOrDefault((p) => p.BranchId == session.BranchId && p.IsDefault)
+                ?? list.FirstOrDefault((p) => p.IsDefault);
             if (printer is not null)
             {
                 var doc = PrinterDispatch.BuildSaleDoc(detail, session.Settings, session.BranchName, duplicate, type ?? (duplicate ? "duplicate" : "receipt"));

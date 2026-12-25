@@ -68,7 +68,7 @@ public sealed class AlertsWindow : Window
         _list.Children.Clear();
         try
         {
-            using var doc = JsonDocument.Parse(await _session.Api.GetRawAsync("/api/alerts"));
+            using var doc = JsonDocument.Parse(await _session.Api.GetRawAsync($"/api/alerts?branch={_session.BranchId}"));
             var root = doc.RootElement;
             var any = false;
             if (root.TryGetProperty("low_stock", out var low) && low.ValueKind == JsonValueKind.Array)
@@ -96,7 +96,7 @@ public sealed class AlertsWindow : Window
                     _list.Children.Add(Row(typeLabel, sev, Str(a, "title"), Str(a, "detail"), Loc.When(ts),
                         read ? null : async () =>
                         {
-                            try { await _session.Api.PostAsync<JsonElement>($"/api/alerts/{id}/read", new { }); }
+                            try { await _session.Api.PostAsync<JsonElement>($"/api/alerts/{id}/read?branch={_session.BranchId}", new { }); }
                             catch (Exception ex) { _status.Text = ex.Message; }
                             await LoadAsync();
                         }, read));
@@ -112,7 +112,7 @@ public sealed class AlertsWindow : Window
     {
         try
         {
-            await _session.Api.PostAsync<JsonElement>("/api/alerts/read-all", new { });
+            await _session.Api.PostAsync<JsonElement>($"/api/alerts/read-all?branch={_session.BranchId}", new { });
             _status.Text = Loc.T("تم تعليم التنبيهات كمقروءة.", "All alerts marked as read.");
         }
         catch (Exception ex) { _status.Text = ex.Message; }

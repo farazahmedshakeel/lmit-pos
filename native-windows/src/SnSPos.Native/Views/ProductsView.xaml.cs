@@ -219,7 +219,7 @@ public partial class ProductsView : UserControl
         }
         try
         {
-            await File.WriteAllTextAsync(dialog.FileName, sb.ToString(), new UTF8Encoding(true));
+            await File.WriteAllTextAsync(dialog.FileName, sb.ToString(), new UTF8Encoding(false));
             StatusText.Text = Loc.T($"تم تصدير {_session.Products.Count} منتجاً.", $"Exported {_session.Products.Count} products.");
         }
         catch (Exception ex) { StatusText.Text = ex.Message; }
