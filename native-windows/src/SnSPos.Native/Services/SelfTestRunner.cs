@@ -1,5 +1,7 @@
 using System.IO;
 using System.Text.Json;
+using System.Windows;
+using SnSPos.Native.Views;
 
 namespace SnSPos.Native.Services;
 
@@ -14,7 +16,7 @@ public static class SelfTestRunner
         return null;
     }
 
-    public static async Task<int> RunAsync(ApiClient api, string outputPath)
+    public static async Task<int> RunAsync(ApiClient api, string outputPath, MainWindow? window = null)
     {
         var log = new List<string>();
         var ok = false;
@@ -104,6 +106,12 @@ public static class SelfTestRunner
             if (!backup.Ok || backup.Backup is null) throw new Exception("Verified database backup failed: " + backup.Message);
             log.Add("backup: " + backup.Backup.Name);
 
+            if (window is not null)
+            {
+                await UiSmokeAsync(api, state, window, log);
+                log.Add("ui: all screens opened");
+            }
+
             ok = true;
             log.Add("all checks passed");
         }
@@ -120,5 +128,22 @@ public static class SelfTestRunner
         }
         catch { /* the exit code still reports the result */ }
         return ok ? 0 : 1;
+    }
+
+    private static async Task UiSmokeAsync(ApiClient api, ApiState state, MainWindow window, List<string> log)
+    {
+        var shell = new MainShell(api, state, () => Task.CompletedTask);
+        window.RootHost.Content = shell;
+        await Task.Delay(900);
+        log.Add("ui: shell + dashboard loaded");
+        var keys = new[] { "pos", "products", "sales", "customers", "suppliers", "purchases", "cash", "expenses", "reports", "insights", "employees", "branches", "settings", "advanced", "dashboard" };
+        foreach (var key in keys)
+        {
+            shell.ShowPageForTest(key);
+            await Task.Delay(key is "pos" or "reports" or "settings" ? 1000 : 500);
+            log.Add("ui page " + key + ": ok");
+        }
+        window.RootHost.Content = null;
+        await Task.Delay(150);
     }
 }

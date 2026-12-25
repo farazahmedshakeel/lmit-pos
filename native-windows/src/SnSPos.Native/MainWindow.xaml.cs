@@ -30,7 +30,7 @@ public partial class MainWindow : Window
             }
             if (App.SelfTest)
             {
-                var code = await SelfTestRunner.RunAsync(_backend.Api, App.SelfTestOutput);
+                var code = await SelfTestRunner.RunAsync(_backend.Api, App.SelfTestOutput, this);
                 await _backend.StopAsync();
                 _backend = null;
                 _closingDone = true;

@@ -29,8 +29,9 @@ makensis native-windows/packaging/installer.nsi
 
 The workflow `.github/workflows/native-windows.yml` runs on `windows-latest`:
 existing backend tests, publish of the self-contained app, runtime smoke test of the
-published app (`--test --selftest`), NSIS installer build, silent install, runtime
-smoke test of the installed app, silent uninstall, and upload of
+published app (`--test --selftest`, which exercises the API flows and opens every
+screen), NSIS installer build, silent install, runtime smoke test of the installed
+app, silent uninstall, and upload of
 `SnS-PoS-Native-Setup.exe` as an artifact.
 
 ## Screens and functions

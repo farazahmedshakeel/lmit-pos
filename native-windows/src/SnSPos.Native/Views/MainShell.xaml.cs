@@ -69,6 +69,7 @@ public partial class MainShell : UserControl
         }
         catch (Exception ex)
         {
+            if (App.SelfTest) throw;
             MessageBox.Show(ex.Message, "SnS PoS", MessageBoxButton.OK, MessageBoxImage.Warning);
             await _reload();
             return;
@@ -78,6 +79,8 @@ public partial class MainShell : UserControl
         BranchText.Text = _session.BranchName;
         ShowPage("dashboard");
     }
+
+    internal void ShowPageForTest(string key) => ShowPage(key);
 
     private void Nav_Click(object sender, RoutedEventArgs e)
     {
@@ -166,6 +169,7 @@ public partial class MainShell : UserControl
         }
         catch (Exception ex)
         {
+            if (App.SelfTest) throw;
             MessageBox.Show(ex.Message, "SnS PoS", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
