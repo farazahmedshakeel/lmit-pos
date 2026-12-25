@@ -1477,7 +1477,7 @@ function render() {
   const labels = {
     dashboard: t('dashboard'), pos: t('pos'), sales: t('sales'), customers: t('customers'),
     inventory: t('inventory'), purchases: t('purchases'), suppliers: t('suppliers'),
-    cash: t('cash_register'), expenses: t('expenses'), reports: t('reports'), insights: state.lang === 'ar' ? 'المركز الذكي' : 'Smart Center',
+    cash: t('cash_register'), expenses: t('expenses'), assets: t('assets'), reports: t('reports'), insights: state.lang === 'ar' ? 'المركز الذكي' : 'Smart Center',
     employees: t('employees'), branches: t('branches'), settings: t('settings'),
     advanced: state.lang === 'ar' ? 'إعدادات متقدمة' : 'Advanced Settings',
   };
@@ -2833,7 +2833,8 @@ async function previousInvoicesModal() {
 
 function openQuickPalette() {
   const featureOf = { dashboard: 'dashboard', pos: 'pos', sales: 'sales', inventory: 'inventory', customers: 'sales',
-    suppliers: 'sales', purchases: 'sales', expenses: 'sales', cash: 'sales', reports: 'dashboard', settings: 'settings' };
+    suppliers: 'sales', purchases: 'sales', expenses: 'sales', cash: 'sales', assets: 'settings', reports: 'dashboard',
+    insights: 'dashboard', employees: 'settings', branches: 'settings', settings: 'settings', advanced: 'settings' };
   const allowed = (view) => !state.features || state.features.includes(featureOf[view]);
   const go = (view) => () => {
     state.view = view;
@@ -2850,8 +2851,13 @@ function openQuickPalette() {
   if (allowed('purchases')) actions.push({ label: t('purchases'), hint: t('suppliers'), run: go('purchases') });
   if (allowed('expenses')) actions.push({ label: t('expenses'), hint: t('reports'), run: go('expenses') });
   if (allowed('cash')) actions.push({ label: t('cash_register'), hint: t('pos_cash_fund'), run: go('cash') });
+  if (allowed('assets')) actions.push({ label: t('assets'), hint: t('asset_value'), run: go('assets') });
   if (allowed('reports')) actions.push({ label: t('reports'), hint: t('dashboard'), run: go('reports') });
+  if (allowed('insights') && can('reports.view')) actions.push({ label: state.lang === 'ar' ? 'المركز الذكي' : 'Smart Center', hint: t('reports'), run: go('insights') });
+  if (allowed('employees')) actions.push({ label: t('employees'), hint: t('settings'), run: go('employees') });
+  if (allowed('branches')) actions.push({ label: t('branches'), hint: t('settings'), run: go('branches') });
   if (allowed('settings')) actions.push({ label: t('settings'), hint: t('settings_intro'), run: go('settings') });
+  if (allowed('advanced') && can('settings.manage')) actions.push({ label: state.lang === 'ar' ? 'إعدادات متقدمة' : 'Advanced Settings', hint: t('settings'), run: go('advanced') });
   actions.push(
     { label: t('pos_pending'), hint: 'F4', run: pendingInvoicesModal },
     { label: t('pos_prev_invoices'), hint: 'F11', run: previousInvoicesModal },
@@ -3178,7 +3184,7 @@ function receiptHtml(sale, items, settings) {
   const r = settings.receipt || {};
   const seller = settings.seller || {};
   const isA4 = r.width === 'a4';
-  const w = isA4 ? 'wa4 a4-sheet' : 'w80';
+  const w = isA4 ? 'wa4 a4-sheet' : (r.width === '58' ? 'w58' : 'w80');
   const f = r.font === 's' ? 'f-s' : r.font === 'l' ? 'f-l' : '';
   const lang = ['ar', 'en'].includes(r.lang) ? r.lang : state.lang;
   const rt = (k) => T[lang][k] ?? k;
@@ -3340,7 +3346,7 @@ function applyPrintPage(width, heightMm) {
   style.id = 'print-page';
   style.textContent = width === 'a4'
     ? '@page { size: A4; margin: 12mm; }'
-    : `@page { size: 80mm ${Math.max(60, Math.ceil(Number(heightMm) || 160))}mm; margin: 0; }`;
+    : `@page { size: ${width === '58' ? 58 : 80}mm ${Math.max(60, Math.ceil(Number(heightMm) || 160))}mm; margin: 0; }`;
   document.head.appendChild(style);
 }
 function receiptPageHeightMm(el) {
@@ -6024,13 +6030,13 @@ const RD_GROUPS = [
 ];
 function printerSetupSteps(d) {
   const a4 = d.width === 'a4';
-  return t('printer_setup_steps').replace('{paper}', a4 ? 'A4' : '80mm')
+  return t('printer_setup_steps').replace('{paper}', a4 ? 'A4' : d.width === '58' ? '58mm' : '80mm')
     .replace('{margins}', t(a4 ? 'default_margins' : 'no_margins'));
 }
 function designerCard() {
   if (!can('settings.manage')) return '';
   const d = receiptDraft();
-  const paper = d.width === 'a4' ? 'A4' : '80mm';
+  const paper = d.width === 'a4' ? 'A4' : d.width === '58' ? '58mm' : '80mm';
   const sel = (key, options) => `<select data-rd="${key}">${options.map(([v, label]) =>
     `<option value="${v}"${String(d[key]) === String(v) ? ' selected' : ''}>${esc(label)}</option>`).join('')}</select>`;
   const toggle = (key, label) => `<label class="toggle-item"><input type="checkbox" data-rd="${key}" ${d[key] ? 'checked' : ''}> <span>${t(label) === label ? label : t(label)}</span></label>`;
@@ -6051,7 +6057,7 @@ function designerCard() {
         <section class="designer-block">
           <h3>${t('receipt_layout')}</h3>
           <div class="settings-form-grid settings-form-grid-3">
-            <label class="field"><span>${t('width')}</span>${sel('width', [['80', '80mm'], ['a4', 'A4']])}</label>
+            <label class="field"><span>${t('width')}</span>${sel('width', [['80', '80mm'], ['58', '58mm'], ['a4', 'A4']])}</label>
             <label class="field"><span>${t('font')}</span>${sel('font', [['s', 'S'], ['m', 'M'], ['l', 'L']])}</label>
             <label class="field"><span>${t('layout')}</span>${sel('layout', [['classic', 'Classic'], ['modern', 'Modern']])}</label>
             <label class="field"><span>${t('logo_pos')}</span>${sel('logo_pos', [['center', 'Center'], ['start', 'Start'], ['end', 'End']])}</label>
@@ -6117,7 +6123,7 @@ function wireDesigner() {
     if (box) box.innerHTML = designerPreview();
     document.querySelectorAll('[data-rd-lang]').forEach((b) => {
       b.className = `btn sm ${b.dataset.rdLang === (state.designerLang || 'ar') ? '' : 'line'}`;
-      b.textContent = `${b.dataset.rdLang === 'ar' ? 'عربي' : 'English'} ${draft.width === 'a4' ? 'A4' : '80mm'}`;
+      b.textContent = `${b.dataset.rdLang === 'ar' ? 'عربي' : 'English'} ${draft.width === 'a4' ? 'A4' : draft.width === '58' ? '58mm' : '80mm'}`;
     });
     const steps = document.getElementById('printer-steps');
     if (steps) steps.textContent = printerSetupSteps(draft);
