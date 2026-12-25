@@ -1,5 +1,7 @@
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using SnSPos.Native.Services;
 
 namespace SnSPos.Native.Views;
@@ -7,12 +9,16 @@ namespace SnSPos.Native.Views;
 public partial class DashboardView : UserControl
 {
     private readonly AppSession _session;
+    private readonly Action<string>? _navigate;
 
-    public DashboardView(AppSession session)
+    public DashboardView(AppSession session, Action<string>? navigate = null)
     {
         InitializeComponent();
         _session = session;
+        _navigate = navigate;
         FlowDirection = Loc.Direction;
+        AttentionTitle.Text = Loc.T("يحتاج انتباهك", "Needs your attention");
+        AttentionButton.Content = Loc.T("المركز الذكي", "Smart Center");
         FromPicker.SelectedDate = DateTime.Today;
         ToPicker.SelectedDate = DateTime.Today;
         FromLabel.Text = Loc.T("من", "From");
@@ -29,10 +35,54 @@ public partial class DashboardView : UserControl
         RecentTitle.Text = Loc.T("أحدث المبيعات", "Recent sales");
         TopTitle.Text = Loc.T("أكثر المنتجات مبيعاً", "Top products");
         LowTitle.Text = Loc.T("تنبيه المخزون", "Low stock");
-        Loaded += async (_, _) => await LoadAsync();
+        Loaded += async (_, _) => { await LoadAsync(); await LoadAttentionAsync(); };
     }
 
     private void Refresh_Click(object sender, RoutedEventArgs e) => _ = LoadAsync();
+
+    private void Attention_Click(object sender, RoutedEventArgs e) => _navigate?.Invoke("insights");
+
+    private async Task LoadAttentionAsync()
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(await _session.Api.GetRawAsync("/api/insights"));
+            var items = new List<(string Severity, string Text)>();
+            if (doc.RootElement.TryGetProperty("notifications", out var arr) && arr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var n in arr.EnumerateArray())
+                {
+                    var group = n.TryGetProperty("group", out var g) ? g.GetString() ?? "" : "";
+                    if (group is "daily_summary" or "sales_report") continue;
+                    var sev = n.TryGetProperty("severity", out var s) ? s.GetString() ?? "info" : "info";
+                    var text = Loc.IsArabic
+                        ? (n.TryGetProperty("ar", out var ar) ? ar.GetString() ?? "" : "")
+                        : (n.TryGetProperty("en", out var en) ? en.GetString() ?? "" : "");
+                    items.Add((sev, text));
+                    if (items.Count >= 4) break;
+                }
+            }
+            AttentionList.Children.Clear();
+            if (items.Count == 0) { AttentionCard.Visibility = Visibility.Collapsed; return; }
+            foreach (var (sev, text) in items)
+            {
+                var row = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
+                var chip = new Border
+                {
+                    CornerRadius = new CornerRadius(8), Padding = new Thickness(8, 2, 8, 2), Margin = new Thickness(0, 0, 8, 0),
+                    VerticalAlignment = VerticalAlignment.Top,
+                    Background = (Brush)Ui.Res(sev == "critical" ? "Danger" : sev == "warn" ? "Brass500" : "Forest700"),
+                    Child = new TextBlock { Text = sev == "critical" ? Loc.T("حرج", "Critical") : sev == "warn" ? Loc.T("تنبيه", "Warning") : Loc.T("معلومة", "Info"), FontSize = 11.5, Foreground = Brushes.White },
+                };
+                DockPanel.SetDock(chip, Dock.Left);
+                row.Children.Add(chip);
+                row.Children.Add(new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center });
+                AttentionList.Children.Add(row);
+            }
+            AttentionCard.Visibility = Visibility.Visible;
+        }
+        catch { AttentionCard.Visibility = Visibility.Collapsed; }
+    }
 
     private async Task LoadAsync()
     {

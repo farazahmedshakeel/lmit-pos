@@ -122,8 +122,34 @@
           <TextBlock x:Name="ReceiptMsg" Foreground="{StaticResource Ok}" TextWrapping="Wrap" Margin="0,0,0,8" />
           <WrapPanel>
             <Button x:Name="SaveReceiptButton" Style="{StaticResource PrimaryButton}" Click="SaveReceipt_Click" Margin="0,0,8,0" />
-            <Button x:Name="TestPrintButton" Style="{StaticResource LineButton}" Click="TestPrint_Click" />
+            <Button x:Name="TestPrintButton" Style="{StaticResource LineButton}" Click="TestPrint_Click" Margin="0,0,8,0" />
+            <Button x:Name="ReceiptPreviewButton" Style="{StaticResource LineButton}" Click="ReceiptPreview_Click" />
           </WrapPanel>
+        </StackPanel>
+      </Border>
+
+      <Border x:Name="PrintersCard" Style="{StaticResource Card}" Margin="0,0,0,12">
+        <StackPanel>
+          <TextBlock x:Name="PrintersTitle" FontSize="17" FontWeight="Bold" Margin="0,0,0,8" />
+          <TextBlock x:Name="PrintersHint" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,8" />
+          <TextBlock x:Name="PrintersChosen" TextWrapping="Wrap" Margin="0,0,0,8" />
+          <WrapPanel Margin="0,0,0,8">
+            <RadioButton x:Name="PrintModeAutoBox" GroupName="PrintMode" Margin="0,0,18,4" Checked="PrintMode_Checked" />
+            <RadioButton x:Name="PrintModePreviewBox" GroupName="PrintMode" Margin="0,0,18,4" Checked="PrintMode_Checked" />
+          </WrapPanel>
+          <WrapPanel>
+            <Button x:Name="ManagePrintersButton" Style="{StaticResource PrimaryButton}" Click="ManagePrinters_Click" Margin="0,0,8,0" />
+            <Button x:Name="ManageAlertsButton" Style="{StaticResource LineButton}" Click="ManageAlerts_Click" />
+          </WrapPanel>
+          <TextBlock x:Name="PrintersMsg" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,6,0,0" />
+        </StackPanel>
+      </Border>
+
+      <Border x:Name="AutomationCard" Style="{StaticResource Card}" Margin="0,0,0,12">
+        <StackPanel>
+          <TextBlock x:Name="AutomationTitle" FontSize="17" FontWeight="Bold" Margin="0,0,0,8" />
+          <TextBlock x:Name="AutomationHint" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,10" />
+          <Button x:Name="OpenAutomationButton" Style="{StaticResource PrimaryButton}" Click="OpenAutomation_Click" HorizontalAlignment="Left" />
         </StackPanel>
       </Border>
 

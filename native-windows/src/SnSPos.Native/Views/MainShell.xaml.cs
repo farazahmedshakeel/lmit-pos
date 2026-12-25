@@ -47,6 +47,10 @@ public partial class MainShell : UserControl
         NavAdvanced.Content = Loc.T("إعدادات متقدمة", "Advanced Settings");
         LangButton.Content = Loc.IsArabic ? "English" : "العربية";
         LogoutButton.Content = Loc.T("تسجيل الخروج", "Sign out");
+        AlertsButton.Content = Loc.T("التنبيهات", "Alerts");
+        var canSeeAlerts = string.Equals(state.User?.Role, "owner", StringComparison.OrdinalIgnoreCase)
+            || (state.User?.Permissions.Contains("reports.view") ?? false);
+        AlertsButton.Visibility = canSeeAlerts ? Visibility.Visible : Visibility.Collapsed;
 
         _branchInit = true;
         var active = state.Branches.Where((b) => b.Active != 0).Select((b) => new BranchOption { Id = b.Id, Name = b.Name }).ToList();
@@ -81,6 +85,12 @@ public partial class MainShell : UserControl
     }
 
     internal void ShowPageForTest(string key) => ShowPage(key);
+
+    private void Alerts_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new AlertsWindow(_session, (key) => ShowPage(key)) { Owner = Window.GetWindow(this) };
+        dialog.ShowDialog();
+    }
 
     private void Nav_Click(object sender, RoutedEventArgs e)
     {
@@ -163,7 +173,7 @@ public partial class MainShell : UserControl
                     break;
                 default:
                     TitleText.Text = Loc.T("لوحة التحكم", "Dashboard");
-                    PageHost.Content = new DashboardView(_session);
+                    PageHost.Content = new DashboardView(_session, (next) => ShowPage(next));
                     break;
             }
         }

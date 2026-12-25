@@ -14,6 +14,16 @@
         <TextBlock x:Name="StatusText" Foreground="{StaticResource Muted}" VerticalAlignment="Center" TextWrapping="Wrap" />
       </DockPanel>
 
+      <Border x:Name="AttentionCard" Style="{StaticResource Card}" Margin="0,0,0,12" Visibility="Collapsed">
+        <StackPanel>
+          <DockPanel Margin="0,0,0,6">
+            <Button x:Name="AttentionButton" Style="{StaticResource LineButton}" DockPanel.Dock="Right" Click="Attention_Click" Padding="10,5" />
+            <TextBlock x:Name="AttentionTitle" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" />
+          </DockPanel>
+          <StackPanel x:Name="AttentionList" />
+        </StackPanel>
+      </Border>
+
       <UniformGrid Rows="2" Columns="4" Margin="-5,0,-5,8">
         <Border Style="{StaticResource Card}" Margin="5" Padding="14">
           <StackPanel><TextBlock x:Name="LblTotal" Foreground="{StaticResource Muted}" FontSize="12.5" /><TextBlock x:Name="ValTotal" FontSize="22" FontWeight="Bold" Margin="0,4,0,0" FlowDirection="LeftToRight" /></StackPanel>

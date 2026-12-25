@@ -64,6 +64,21 @@ public sealed class SettingsData
     [JsonPropertyName("store")] public StoreData Store { get; set; } = new();
     [JsonPropertyName("receipt")] public ReceiptData Receipt { get; set; } = new();
     [JsonPropertyName("prefix")] public string Prefix { get; set; } = "SNS";
+    [JsonPropertyName("alerts")] public AlertsData Alerts { get; set; } = new();
+}
+
+public sealed class AlertsData
+{
+    [JsonPropertyName("low_stock")] public bool LowStock { get; set; } = true;
+    [JsonPropertyName("payment_failed")] public bool PaymentFailed { get; set; } = true;
+    [JsonPropertyName("printer_failed")] public bool PrinterFailed { get; set; } = true;
+    [JsonPropertyName("unusual_discount")] public bool UnusualDiscount { get; set; } = true;
+    [JsonPropertyName("excessive_refund")] public bool ExcessiveRefund { get; set; } = true;
+    [JsonPropertyName("register_discrepancy")] public bool RegisterDiscrepancy { get; set; } = true;
+    [JsonPropertyName("discount_pct")] public double DiscountPct { get; set; } = 15;
+    [JsonPropertyName("refund_amount")] public long RefundAmount { get; set; } = 50000;
+    [JsonPropertyName("refund_count")] public int RefundCount { get; set; } = 3;
+    [JsonPropertyName("cash_diff")] public long CashDiff { get; set; } = 2000;
 }
 
 public sealed class SellerData
@@ -210,6 +225,8 @@ public sealed class Sale
     [JsonPropertyName("change_due")] public long ChangeDue { get; set; }
     [JsonPropertyName("note")] public string Note { get; set; } = "";
     [JsonPropertyName("qr")] public string Qr { get; set; } = "";
+    [JsonPropertyName("kind")] public string Kind { get; set; } = "sale";
+    [JsonPropertyName("hijri")] public string Hijri { get; set; } = "";
     public string TotalText => Loc.Money(Total);
     public string WhenText => Loc.When(Ts);
     public string StatusText => Status == "voided" ? Loc.T("ملغاة", "Voided")
@@ -613,6 +630,96 @@ public sealed class ZatcaResponse
     [JsonPropertyName("ok")] public bool Ok { get; set; } = true;
     [JsonPropertyName("error")] public string Error { get; set; } = "";
     [JsonPropertyName("zatca")] public ZatcaStatus? Zatca { get; set; }
+}
+
+// ---------- Printers and print jobs ----------
+public sealed class PrinterInfo
+{
+    [JsonPropertyName("id")] public int Id { get; set; }
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+    [JsonPropertyName("transport")] public string Transport { get; set; } = "agent";
+    [JsonPropertyName("host")] public string Host { get; set; } = "";
+    [JsonPropertyName("port")] public int Port { get; set; }
+    [JsonPropertyName("manufacturer")] public string Manufacturer { get; set; } = "";
+    [JsonPropertyName("model")] public string Model { get; set; } = "";
+    [JsonPropertyName("branch_id")] public int BranchId { get; set; } = 1;
+    [JsonPropertyName("terminal")] public string Terminal { get; set; } = "";
+    [JsonPropertyName("paper_width")] public string PaperWidth { get; set; } = "80";
+    [JsonPropertyName("copies")] public int Copies { get; set; } = 1;
+    [JsonPropertyName("autocut")] public bool Autocut { get; set; } = true;
+    [JsonPropertyName("encoding")] public string Encoding { get; set; } = "cp1256";
+    [JsonPropertyName("arabic")] public bool Arabic { get; set; } = true;
+    [JsonPropertyName("drawer")] public bool Drawer { get; set; }
+    [JsonPropertyName("is_default")] public bool IsDefault { get; set; }
+    [JsonPropertyName("enabled")] public bool Enabled { get; set; } = true;
+    [JsonPropertyName("last_status")] public string LastStatus { get; set; } = "";
+    [JsonPropertyName("last_error")] public string LastError { get; set; } = "";
+    [JsonPropertyName("last_ok_at")] public long? LastOkAt { get; set; }
+    public string TransportText => Transport switch
+    {
+        "agent" => Loc.T("وكيل Windows (ESC/POS)", "Windows agent (ESC/POS)"),
+        "epson_epos" => "Epson ePOS-Print",
+        "star_webprnt" => "Star WebPRNT",
+        "browser" => Loc.T("المتصفح / نافذة النظام", "Browser / system dialog"),
+        _ => Transport,
+    };
+    public string AddressText => Transport == "browser" ? "Browser" : $"{Host}{(Port > 0 ? ":" + Port : "")}";
+    public string StatusText => !Enabled ? Loc.T("معطلة", "Disabled")
+        : LastStatus == "online" ? Loc.T("متصل", "Online")
+        : LastStatus == "offline" ? Loc.T("غير متصل", "Offline")
+        : Loc.T("لم يُختبر", "Not tested");
+    public string LastOkText => LastOkAt is long ts ? Loc.T("آخر اختبار: ", "Last OK: ") + Loc.When(ts) : Loc.T("لم يُختبر", "Never tested");
+}
+
+public sealed class PrintersResponse
+{
+    [JsonPropertyName("printers")] public List<PrinterInfo> Printers { get; set; } = new();
+}
+
+public sealed class PrinterResponse
+{
+    [JsonPropertyName("printer")] public PrinterInfo? Printer { get; set; }
+}
+
+public sealed class PrintJobInfo
+{
+    [JsonPropertyName("id")] public int Id { get; set; }
+    [JsonPropertyName("job_id")] public string JobId { get; set; } = "";
+    [JsonPropertyName("ts")] public long Ts { get; set; }
+    [JsonPropertyName("type")] public string Type { get; set; } = "";
+    [JsonPropertyName("printer_id")] public int PrinterId { get; set; }
+    [JsonPropertyName("printer_name")] public string PrinterName { get; set; } = "";
+    [JsonPropertyName("sale_id")] public int? SaleId { get; set; }
+    [JsonPropertyName("status")] public string Status { get; set; } = "";
+    [JsonPropertyName("attempts")] public int Attempts { get; set; }
+    [JsonPropertyName("error")] public string Error { get; set; } = "";
+    [JsonPropertyName("created_by")] public string CreatedBy { get; set; } = "";
+    [JsonPropertyName("completed_at")] public long? CompletedAt { get; set; }
+    public string WhenText => Loc.When(Ts);
+    public string TypeText => Type switch
+    {
+        "receipt" => Loc.T("فاتورة", "Receipt"),
+        "duplicate" => Loc.T("نسخة", "Duplicate"),
+        "refund" => Loc.T("مرتجع", "Refund"),
+        "register_report" => Loc.T("تقرير صندوق", "Register report"),
+        "kitchen_ticket" => Loc.T("تذكرة مطبخ", "Kitchen ticket"),
+        "label" => Loc.T("ملصق", "Label"),
+        "test" => Loc.T("اختبار", "Test"),
+        _ => Type,
+    };
+    public string StatusText => Status switch
+    {
+        "pending" => Loc.T("بانتظار", "Pending"),
+        "processing" => Loc.T("قيد الإرسال", "Processing"),
+        "completed" => Loc.T("تمت", "Completed"),
+        "failed" => Loc.T("فشلت", "Failed"),
+        _ => Status,
+    };
+}
+
+public sealed class PrintJobsResponse
+{
+    [JsonPropertyName("jobs")] public List<PrintJobInfo> Jobs { get; set; } = new();
 }
 
 public static class UiLabels

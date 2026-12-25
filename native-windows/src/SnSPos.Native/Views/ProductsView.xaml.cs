@@ -19,6 +19,7 @@ public partial class ProductsView : UserControl
         EditButton.Content = Loc.T("تعديل", "Edit");
         StockButton.Content = Loc.T("تعديل المخزون", "Adjust stock");
         DeleteButton.Content = Loc.T("حذف", "Delete");
+        LabelButton.Content = Loc.T("ملصقات الباركود", "Barcode labels");
         SearchLabel.Text = Loc.T("بحث", "Search");
         Loaded += async (_, _) => await ReloadAsync();
     }
@@ -46,6 +47,13 @@ public partial class ProductsView : UserControl
     }
 
     private void Search_TextChanged(object sender, TextChangedEventArgs e) => Filter();
+
+    private async void Label_Click(object sender, RoutedEventArgs e)
+    {
+        try { await _session.ReloadProductsAsync(); }
+        catch (Exception ex) { StatusText.Text = ex.Message; return; }
+        new LabelDesignerWindow(_session) { Owner = Window.GetWindow(this) }.ShowDialog();
+    }
 
     private async void Add_Click(object sender, RoutedEventArgs e)
     {

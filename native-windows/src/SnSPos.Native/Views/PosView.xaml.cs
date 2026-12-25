@@ -281,7 +281,12 @@ public partial class PosView : UserControl
                 : Loc.T($"تم حفظ الفاتورة {res.Sale.Number} بنجاح.", $"Sale {res.Sale.Number} saved.");
             try { await _session.ReloadProductsAsync(); FilterProducts(); } catch { /* sale is saved */ }
             if (_session.Settings.Receipt.AutoPrint)
-                PrintService.PrintReceipt(Window.GetWindow(this), res, _session.Settings);
+            {
+                if (UiPrefs.Current.PrintMode == "preview")
+                    new ReceiptPreviewWindow(res, _session.Settings) { Owner = Window.GetWindow(this) }.ShowDialog();
+                else
+                    await ReceiptPrinting.PrintSaleAsync(Window.GetWindow(this), _session, res);
+            }
         }
         catch (ApiException ex) { ShowErr(ex.Message); }
         catch (Exception ex) { ShowErr(ex.Message); }
@@ -293,10 +298,15 @@ public partial class PosView : UserControl
         }
     }
 
-    private void PrintLast_Click(object sender, RoutedEventArgs e)
+    private async void PrintLast_Click(object sender, RoutedEventArgs e)
     {
         if (_lastSale is null) return;
-        PrintService.PrintReceipt(Window.GetWindow(this), _lastSale, _session.Settings);
+        if (UiPrefs.Current.PrintMode == "preview")
+        {
+            new ReceiptPreviewWindow(_lastSale, _session.Settings) { Owner = Window.GetWindow(this) }.ShowDialog();
+            return;
+        }
+        await ReceiptPrinting.PrintSaleAsync(Window.GetWindow(this), _session, _lastSale);
     }
 
     private async Task<bool> HoldCurrentAsync(bool silent)

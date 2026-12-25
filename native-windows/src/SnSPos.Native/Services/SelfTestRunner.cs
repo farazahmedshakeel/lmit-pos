@@ -100,7 +100,47 @@ public static class SelfTestRunner
             }
 
             using (var ins = JsonDocument.Parse(await api.GetRawAsync("/api/insights")))
-                log.Add("insights: ok=" + ins.RootElement.ValueKind);
+            {
+                foreach (var key in new[] { "daily", "weekly", "forecast", "suggestions", "reconcile", "monitoring", "alerts", "notifications" })
+                    if (!ins.RootElement.TryGetProperty(key, out _)) throw new Exception($"Insights reply has no {key}.");
+                log.Add("insights: overview, stock, monitor and reconcile data ok");
+            }
+
+            // Smart Center: automation settings, assistant and bank settlements
+            using (var auto = JsonDocument.Parse(await api.GetRawAsync("/api/automation")))
+            {
+                if (!auto.RootElement.TryGetProperty("automation", out var aroot) || !aroot.TryGetProperty("low_stock", out _))
+                    throw new Exception("Automation reply is not valid.");
+            }
+            await api.PutAsync<JsonElement>("/api/automation", new { automation = new { low_stock = new { use_forecast = true, days_left = 5 } } });
+            var autoReply = await api.SendRawAsync(System.Net.Http.HttpMethod.Post, "/api/assistant", JsonSerializer.Serialize(new { question = "What are today's sales?", lang = "en" }));
+            using (var ans = JsonDocument.Parse(autoReply))
+            {
+                if (!ans.RootElement.TryGetProperty("answer", out var ansEl) || ansEl.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(ansEl.GetString()))
+                    throw new Exception("Assistant did not answer.");
+            }
+            log.Add("automation + assistant: ok");
+            var day = DateTimeOffset.UtcNow.AddHours(3).ToString("yyyy-MM-dd");
+            await api.PutAsync<JsonElement>("/api/settlements", new { day, amount = 0 });
+            log.Add("settlement: saved");
+
+            // Printers: create, list, status report and delete
+            var created = await api.PostAsync<PrinterResponse>("/api/printers", new
+            {
+                name = "Selftest printer", transport = "agent", host = "127.0.0.1", port = 9100, branch_id = branchId,
+                paper_width = "80", copies = 1, enabled = true, is_default = false, autocut = true, arabic = true,
+            });
+            var printerId = created.Printer?.Id ?? throw new Exception("Printer creation did not return an id.");
+            var printers = await api.GetAsync<PrintersResponse>("/api/printers");
+            if (!printers.Printers.Any((p) => p.Id == printerId)) throw new Exception("Printer is not in the list.");
+            await api.PostAsync<JsonElement>($"/api/printers/{printerId}/status", new { ok = false, message = "selftest", kind = "test" });
+            using (var jobs = JsonDocument.Parse(await api.GetRawAsync("/api/print-jobs?limit=5")))
+            {
+                if (!jobs.RootElement.TryGetProperty("jobs", out var jarr) || jarr.ValueKind != JsonValueKind.Array)
+                    throw new Exception("Print jobs reply is not valid.");
+            }
+            await api.DeleteAsync($"/api/printers/{printerId}");
+            log.Add("printers: create/list/status/delete ok");
 
             var backup = await Backend.Current.CreateBackupAsync();
             if (!backup.Ok || backup.Backup is null) throw new Exception("Verified database backup failed: " + backup.Message);
@@ -142,6 +182,33 @@ public static class SelfTestRunner
             shell.ShowPageForTest(key);
             await Task.Delay(key is "pos" or "reports" or "settings" ? 1000 : 500);
             log.Add("ui page " + key + ": ok");
+        }
+        // Smart Center tabs render from the live insights reply.
+        var session = new AppSession(api, state);
+        await session.ReloadAsync();
+        var insights = new InsightsView(session);
+        window.RootHost.Content = insights;
+        await Task.Delay(900);
+        foreach (var tab in new[] { "stock", "monitor", "reconcile", "ask", "overview" })
+        {
+            insights.ShowTabForTest(tab);
+            await Task.Delay(250);
+            log.Add("ui smart tab " + tab + ": ok");
+        }
+        // New native windows build without errors (not shown).
+        foreach (var (name, factory) in new (string, Func<Window>)[]
+        {
+            ("label designer", () => new LabelDesignerWindow(session)),
+            ("printers", () => new PrintersWindow(session)),
+            ("automation", () => new AutomationWindow(session)),
+            ("alerts", () => new AlertsWindow(session)),
+            ("receipt preview", () => new ReceiptPreviewWindow(PrintService.SampleDetail("Selftest"), session.Settings)),
+        })
+        {
+            var w = factory();
+            w.Close();
+            log.Add("ui window " + name + ": ok");
+            await Task.Delay(100);
         }
         window.RootHost.Content = null;
         await Task.Delay(150);

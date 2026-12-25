@@ -114,6 +114,20 @@ public partial class SettingsView : UserControl
         ShowBarcodeBox.Content = Loc.T("إظهار الباركود", "Show barcode");
         SaveReceiptButton.Content = Loc.T("حفظ تصميم الإيصال", "Save receipt design");
         TestPrintButton.Content = Loc.T("طباعة إيصال تجريبي", "Test print");
+        ReceiptPreviewButton.Content = Loc.T("معاينة الإيصال", "Preview receipt");
+
+        PrintersTitle.Text = Loc.T("الأجهزة والطابعات", "Devices and printers");
+        PrintersHint.Text = Loc.T("اختر طابعة Windows للإيصالات، واضبط وقت المعاينة، وأدر طابعات الشبكة ووكيل الطباعة وسجل الطباعة.", "Choose the Windows receipt printer, set the preview timing, and manage network printers, the print agent and print history.");
+        PrintModeAutoBox.Content = Loc.T("الطباعة في الخلفية مباشرة", "Print in background");
+        PrintModePreviewBox.Content = Loc.T("اعرض المعاينة أولاً", "Show preview first");
+        ManagePrintersButton.Content = Loc.T("إدارة الطابعات", "Manage printers");
+        ManageAlertsButton.Content = Loc.T("التنبيهات التشغيلية", "Operational alerts");
+        PrintersCard.Visibility = CanManage ? Visibility.Visible : Visibility.Collapsed;
+
+        AutomationTitle.Text = Loc.T("مركز أتمتة الأعمال", "Business Automation Center");
+        AutomationHint.Text = Loc.T("تحكم في التنبيهات والتقارير التلقائية وحدود التنبيهات التشغيلية.", "Control automatic alerts and reports and the operational alert thresholds.");
+        OpenAutomationButton.Content = Loc.T("فتح مركز الأتمتة", "Open Automation Center");
+        AutomationCard.Visibility = CanManage ? Visibility.Visible : Visibility.Collapsed;
 
         TaxTitle.Text = Loc.T("الإقرار الضريبي", "VAT return");
         TaxHint.Text = Loc.T("احسب صافي المبيعات والضريبة المستحقة لفترة، ثم اطبع الإقرار أو صدّره CSV.", "Calculate taxable sales and VAT due for a period, then print the return or export CSV.");
@@ -159,11 +173,53 @@ public partial class SettingsView : UserControl
         PasswordCard.Visibility = IsOwner ? Visibility.Visible : Visibility.Collapsed;
 
         FillFields();
+        RefreshPrinterPrefs();
         Loaded += async (_, _) =>
         {
             await LoadCloudStatusAsync();
             await LoadZatcaAsync();
         };
+    }
+
+    private void RefreshPrinterPrefs()
+    {
+        var prefs = UiPrefs.Current;
+        PrintersChosen.Text = Loc.T("الطابعة المختارة: ", "Selected printer: ") + (string.IsNullOrWhiteSpace(prefs.WindowsPrinter) ? Loc.T("الطابعة الافتراضية في Windows", "Windows default printer") : prefs.WindowsPrinter);
+        PrintModeAutoBox.IsChecked = prefs.PrintMode != "preview";
+        PrintModePreviewBox.IsChecked = prefs.PrintMode == "preview";
+    }
+
+    private void PrintMode_Checked(object sender, RoutedEventArgs e)
+    {
+        if (!IsInitialized || PrintersMsg is null) return;
+        var preview = PrintModePreviewBox.IsChecked == true;
+        if (UiPrefs.Current.PrintMode == (preview ? "preview" : "auto")) return;
+        UiPrefs.Current.PrintMode = preview ? "preview" : "auto";
+        UiPrefs.Current.Save();
+        PrintersMsg.Text = preview
+            ? Loc.T("ستظهر معاينة الإيصال قبل الطباعة.", "The receipt preview will show before printing.")
+            : Loc.T("ستُطبع الإيصالات في الخلفية مباشرة.", "Receipts will print in the background.");
+    }
+
+    private void ManagePrinters_Click(object sender, RoutedEventArgs e)
+    {
+        PrintersMsg.Text = "";
+        var dialog = new PrintersWindow(_session) { Owner = Owner ?? Window.GetWindow(this) };
+        dialog.ShowDialog();
+        RefreshPrinterPrefs();
+        PrintersMsg.Text = Loc.T("الطابعة المختارة: ", "Selected printer: ") + (string.IsNullOrWhiteSpace(UiPrefs.Current.WindowsPrinter) ? Loc.T("الطابعة الافتراضية في Windows", "Windows default printer") : UiPrefs.Current.WindowsPrinter);
+    }
+
+    private void ManageAlerts_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new AlertsWindow(_session) { Owner = Owner ?? Window.GetWindow(this) };
+        dialog.ShowDialog();
+    }
+
+    private void OpenAutomation_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new AutomationWindow(_session) { Owner = Owner ?? Window.GetWindow(this) };
+        dialog.ShowDialog();
     }
 
     private static string ComboText(ComboBox box) => (box.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "";
@@ -410,9 +466,8 @@ public partial class SettingsView : UserControl
         finally { SaveReceiptButton.IsEnabled = true; }
     }
 
-    private void TestPrint_Click(object sender, RoutedEventArgs e)
+    private SettingsData BuildReceiptSampleSettings()
     {
-        ReceiptMsg.Text = "";
         var baseSettings = _session.Settings;
         var receipt = baseSettings.Receipt;
         var rc = new ReceiptData
@@ -442,24 +497,31 @@ public partial class SettingsView : UserControl
                 District = seller.District, City = seller.City, Postal = seller.Postal, Logo = seller.Logo,
             },
         };
-        var detail = new SaleDetailResponse
-        {
-            Sale = new Sale
-            {
-                Id = 0, Number = "SNS-000123", Ts = DateTimeOffset.Now.ToUnixTimeMilliseconds(), Gross = 11500, Discount = 500,
-                Net = 9565, Vat = 1435, Total = 11000, Payment = "cash", Paid = 12000, ChangeDue = 1000,
-                Cashier = _session.State.User?.Name ?? "Cashier", Status = "completed",
-            },
-            Items = new List<SaleItem>
-            {
-                new() { NameAr = "قهوة عربية", NameEn = "Arabic coffee", Qty = 2, Price = 2500, LineTotal = 5000, LineNet = 4348, LineVat = 652 },
-                new() { NameAr = "تمر سكري", NameEn = "Sukkari dates", Qty = 1, Price = 6500, LineTotal = 6500, LineNet = 5652, LineVat = 848 },
-            },
-        };
+        return sampleSettings;
+    }
+
+    private void TestPrint_Click(object sender, RoutedEventArgs e)
+    {
+        ReceiptMsg.Text = "";
         try
         {
+            var sampleSettings = BuildReceiptSampleSettings();
+            var detail = PrintService.SampleDetail(_session.State.User?.Name ?? Loc.T("كاشير", "Cashier"));
             if (PrintService.PrintReceipt(Owner ?? Window.GetWindow(this)!, detail, sampleSettings))
                 SetMsg(ReceiptMsg, Loc.T("تم إرسال الإيصال التجريبي إلى الطابعة.", "Test receipt sent to the printer."));
+        }
+        catch (Exception ex) { SetMsg(ReceiptMsg, ex.Message, false); }
+    }
+
+    private void ReceiptPreview_Click(object sender, RoutedEventArgs e)
+    {
+        ReceiptMsg.Text = "";
+        try
+        {
+            var sampleSettings = BuildReceiptSampleSettings();
+            var detail = PrintService.SampleDetail(_session.State.User?.Name ?? Loc.T("كاشير", "Cashier"));
+            var window = new ReceiptPreviewWindow(detail, sampleSettings, showDuplicate: false) { Owner = Owner ?? Window.GetWindow(this) };
+            window.ShowDialog();
         }
         catch (Exception ex) { SetMsg(ReceiptMsg, ex.Message, false); }
     }
