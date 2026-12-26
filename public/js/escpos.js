@@ -207,7 +207,7 @@ export function buildReceiptBytes(doc = {}, opts = {}) {
       if (!row || row.label === undefined) continue;
       text(twoSides(row.label, row.value ?? '', width), { bold: !!row.bold });
     }
-    if (doc.payment) text(twoSides('Payment', doc.payment, width));
+    if (doc.payment) text(twoSides('Payment', doc.payment, width), { bold: true });
     if (doc.note) for (const l of wrap(doc.note, width)) text(l);
     if (doc.qr && opts.qr !== false) {
       try {

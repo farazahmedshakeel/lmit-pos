@@ -344,7 +344,7 @@ test('store login rejects other origins and employees cannot change the owner pa
     const empCsrf = r.data.csrf;
     r = await call('POST', '/api/password', { current: 'secret123', next: 'hacked123', email: 'evil@store.local' }, { cookie: empCookie, csrf: empCsrf });
     assert.equal(r.status, 403);
-    assert.equal(r.data.error.code, 'owner_only');
+    assert.equal(r.data.error.code, 'contact_admin');
 
     // An employee without settings access cannot start or finish ZATCA onboarding.
     for (const step of ['/api/zatca/onboard', '/api/zatca/compliance-checks', '/api/zatca/production']) {
@@ -353,12 +353,13 @@ test('store login rejects other origins and employees cannot change the owner pa
       assert.equal(r.data.error.code, 'permission', step);
     }
 
-    // The owner can still change the password from the same site.
+    // The sign-in email and password are managed by the platform admin only.
     r = await call('POST', '/api/password', { current: 'secret123', next: 'newsecret1', email: 'owner@store.local' }, { cookie: ownerCookie, csrf });
+    assert.equal(r.status, 403);
+    assert.equal(r.data.error.code, 'contact_admin');
+    r = await call('POST', '/api/login', { identifier: 'owner@store.local', secret: 'secret123' });
     assert.equal(r.status, 200);
     r = await call('POST', '/api/login', { identifier: 'owner@store.local', secret: 'newsecret1' });
-    assert.equal(r.status, 200);
-    r = await call('POST', '/api/login', { identifier: 'owner@store.local', secret: 'secret123' });
     assert.equal(r.status, 401);
   } finally {
     if (sqlite) sqlite.close();

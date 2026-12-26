@@ -1878,8 +1878,12 @@ export class Pos extends DurableObject {
           const logo = this.vStr(body.seller.logo ?? current.logo ?? '', 'seller.logo', { max: 160_000 });
           if (logo && !/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(logo))
             throw { status: 400, code: 'invalid', message: 'seller.logo must be a PNG, JPEG or WebP image.' };
+          // The store name is managed by the platform administrator. It can be set
+          // once during the first setup; later changes from the app are ignored.
+          const requestedName = this.vStr(body.seller.name ?? current.name, 'seller.name', { max: 120, req: true });
+          const sellerName = ['', 'SnS POS'].includes(String(current.name || '').trim()) ? requestedName : current.name;
           this.setSetting('seller', {
-            name: this.vStr(body.seller.name ?? current.name, 'seller.name', { max: 120, req: true }),
+            name: sellerName,
             vat: this.vStr(body.seller.vat ?? current.vat, 'seller.vat', { max: 20 }),
             crn: this.vStr(body.seller.crn ?? current.crn ?? '', 'seller.crn', { max: 20 }),
             branch_name: this.vStr(body.seller.branch_name ?? current.branch_name ?? '', 'seller.branch_name', { max: 80 }),
@@ -1968,10 +1972,11 @@ export class Pos extends DurableObject {
           });
         }
         if (body.seller?.name) {
-          // The first branch is created before the store has a name; keep it in step until the owner renames it.
+          // The first branch is created before the store has a name; keep it in step until the store is named.
+          const savedName = String((this.getSetting('seller') || {}).name || '').slice(0, 120);
           const only = this.all('SELECT id,name FROM branches');
-          if (only.length === 1 && ['SnS POS', 'Main branch'].includes(only[0].name))
-            this.sql.exec('UPDATE branches SET name=? WHERE id=?', String(body.seller.name).slice(0, 120), only[0].id);
+          if (savedName && only.length === 1 && ['SnS POS', 'Main branch'].includes(only[0].name))
+            this.sql.exec('UPDATE branches SET name=? WHERE id=?', savedName, only[0].id);
         }
         if (body.prefix !== undefined) this.setSetting('prefix', this.vStr(body.prefix, 'prefix', { max: 12, req: true }) || 'SNS');
         void user;
@@ -1986,21 +1991,9 @@ export class Pos extends DurableObject {
       }
     }
     if (method === 'POST' && path === '/api/password') {
-      const user = await this.requireUser(request);
-      if (user.employeeId)
-        throw { status: 403, code: 'owner_only', message: 'Only the store owner can change the sign-in password.' };
-      if (!this.rateLimit(`password:${this.clientIp(request)}`, 10, 15 * 60000))
-        throw { status: 429, code: 'slow_down', message: 'Too many tries. Wait a bit.' };
-      const body = await this.readBody(request);
-      const account = this.getSetting('account') || {};
-      if (!account.pass || !(await this.verifyPassword(String(body.current ?? ''), account.pass)))
-        throw { status: 400, code: 'bad_credentials', message: 'Current password is not correct.' };
-      const next = String(body.next ?? '');
-      if (next.length < 6) throw { status: 400, code: 'weak_password', message: 'Use at least 6 characters.' };
-      const email = this.cleanEmail(this.vStr(body.email, 'email', { max: 160, req: true }));
-      this.setSetting('account', { pass: await this.hashPassword(next), email });
-      this.sql.exec('DELETE FROM sessions');
-      return json({ ok: true });
+      await this.requireUser(request);
+      // The sign-in email and password are managed by the platform administrator only.
+      throw { status: 403, code: 'contact_admin', message: 'Contact the administrator to change the sign-in email or password.' };
     }
 
     if (path === '/api/sales') {

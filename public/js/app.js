@@ -825,7 +825,8 @@ async function renderOnboardingLegacy() {
         <p class="muted">${t('onboard_sub')}</p>
         <form id="ob-form">
           <h2>${t('onboard_business')}</h2>
-          <label class="ob-field"><span class="req">${t('seller_name')}</span><input id="ob-name" maxlength="120" required value="${esc(seller.name || '')}"></label>
+          <label class="ob-field"><span class="req">${t('seller_name')}</span><input id="ob-name" maxlength="120" required value="${esc(seller.name || '')}" ${seller.name && seller.name !== 'SnS POS' ? 'readonly' : ''}></label>
+          ${seller.name && seller.name !== 'SnS POS' ? `<p class="muted" style="font-size:12px">${setupText('يُدار اسم المتجر من الإدارة. تواصل مع الإدارة لتغييره.', 'The store name is managed by the administrator. Contact the administrator to change it.')}</p>` : ''}
           <div class="ob-grid">
             <label class="ob-field"><span class="req">${t('vat_no')}</span><input id="ob-vat" maxlength="20" inputmode="numeric" value="${esc(seller.vat || '')}"></label>
             <label class="ob-field">${t('crn')}<input id="ob-crn" maxlength="20" inputmode="numeric" value="${esc(seller.crn || '')}"></label>
@@ -1063,7 +1064,8 @@ async function renderOnboarding() {
   } else if (step === 'business') {
     body = `${head(L('بيانات متجرك', 'Your store details'), L('نستخدم هذه البيانات في الفواتير والإيصالات.', 'We use these details on receipts and invoices.'))}
       <div class="err" id="su-err" hidden></div>
-      <label class="ob-field"><span class="req">${L('اسم المتجر', 'Store name')}</span><input id="su-name" maxlength="120" value="${esc(se.name || '')}" placeholder="${L('سوبرماركت النور', 'Al Noor Supermarket')}"></label>
+      <label class="ob-field"><span class="req">${L('اسم المتجر', 'Store name')}</span><input id="su-name" maxlength="120" value="${esc(se.name || '')}" placeholder="${L('سوبرماركت النور', 'Al Noor Supermarket')}" ${se.name && se.name !== 'SnS POS' ? 'readonly' : ''}></label>
+      ${se.name && se.name !== 'SnS POS' ? `<p class="muted" style="font-size:12px">${L('يُدار اسم المتجر من الإدارة. تواصل مع الإدارة لتغييره.', 'The store name is managed by the administrator. Contact the administrator to change it.')}</p>` : ''}
       <div class="ob-grid">
         <label class="ob-field">${L('الرقم الضريبي', 'VAT number')}<input id="su-vat" maxlength="20" inputmode="numeric" dir="ltr" value="${esc(se.vat || '')}"></label>
         <label class="ob-field">${L('المدينة', 'City')}<input id="su-city" maxlength="80" value="${esc(se.city || '')}"></label>
@@ -2495,7 +2497,7 @@ function wirePos() {
   document.getElementById('cart-resume')?.addEventListener('click', pendingInvoicesModal);
   document.getElementById('pos-print')?.addEventListener('click', f2Action);
   document.getElementById('pos-reprint')?.addEventListener('click', () => {
-    if (state.lastSale?.sale) showReceipt(state.lastSale.sale, state.lastSale.items, true);
+    if (state.lastSale?.sale) reprintLastSale();
     else toast(t('no_data'), true);
   });
   document.getElementById('pos-cash')?.addEventListener('click', openCashPanel);
@@ -2789,10 +2791,16 @@ function openRegisterForm(done) {
   });
 }
 
+function reprintLastSale() {
+  const last = state.lastSale;
+  if (!last?.sale) return;
+  if (printing && printing.getPrintMode && printing.getPrintMode() === 'preview') showReceipt(last.sale, last.items, false);
+  else printReceiptOffscreen(last.sale, last.items);
+}
 function f2Action() {
   if (state.cart.length) return checkout();
   if (state.lastSale?.sale) {
-    showReceipt(state.lastSale.sale, state.lastSale.items, true);
+    reprintLastSale();
     return;
   }
   toast(t('pos_empty'), true);
@@ -2989,9 +2997,11 @@ async function submitSale(extra = {}, opts = {}) {
     await loadData();
     render();
     if (opts.silentReceipt) toast(t('sale_completed'));
-    else {
-      const preview = printing && printing.getPrintMode && printing.getPrintMode() === 'preview';
-      showReceipt(res.sale, res.items, !preview);
+    else if (printing && printing.getPrintMode && printing.getPrintMode() === 'preview') {
+      showReceipt(res.sale, res.items, false);
+    } else {
+      // Background print: no preview window during the sale.
+      printReceiptOffscreen(res.sale, res.items);
     }
     // The completed bill is no longer an open draft.
     try { recovery?.clear(); } catch { /* ignore */ }
@@ -3380,25 +3390,79 @@ async function standaloneReceiptHtml(settings, root) {
   }
   const raw = settings.receipt?.width;
   const width = raw === 'a4' ? 210 : raw === '58' ? 58 : 80;
-  // Thermal printers cannot print to the paper edge. An 80mm roll prints about
-  // 72mm and a 58mm roll about 48mm. Keep the receipt inside that safe width,
-  // centered, so the right and left columns never get clipped. The margins are
-  // fixed from the saved paper width, so they never change or reset per print.
-  const printable = width === 210 ? 190 : width - 10;
+  // Thermal receipts keep the old paper margins: full roll width with the
+  // receipt's own 14px 17px padding. The 6mm bottom padding keeps the thank-you
+  // line above the printer's unprintable bottom edge on long receipts.
   const pageCss = width === 210 ? '@page{size:A4;margin:0}' : `@page{size:${width}mm auto;margin:0}`;
   // #modal-root raises the specificity above the app's .receipt.w80 print rule.
   const receiptSel = '#modal-root .receipt';
   const bodyCss = width === 210
     ? `html,body{margin:0;padding:0;background:#fff}body{padding:10mm;box-sizing:border-box}${receiptSel}{width:100%!important;max-width:100%!important;min-height:0!important;margin:0!important;padding:0!important;border:0!important;box-shadow:none!important}`
-    : `html,body{width:${width}mm;margin:0;padding:0;background:#fff}body{box-sizing:border-box}${receiptSel}{width:${printable}mm!important;max-width:${printable}mm!important;margin:0 auto!important;padding:2mm 0 6mm!important;border:0!important;box-shadow:none!important;box-sizing:border-box!important;overflow-wrap:anywhere}`;
+    : `html,body{width:${width}mm;margin:0;padding:0;background:#fff}body{box-sizing:border-box}${receiptSel}{width:${width}mm!important;max-width:${width}mm!important;margin:0 auto!important;padding:14px 17px 6mm!important;border:0!important;box-shadow:none!important;box-sizing:border-box!important;overflow-wrap:anywhere}`;
   // The app print CSS hides every body child except #modal-root, so keep the
   // standalone receipt inside that wrapper and force it visible for printing.
-  // The 6mm bottom padding keeps the thank-you line above the printer's
-  // unprintable bottom edge on long receipts.
   const fixCss = `@media print{html,body{margin:0!important;padding:0!important;height:auto!important;overflow:visible!important}body>*{display:block!important}${receiptSel}{${width === 210
     ? 'width:100%!important;max-width:100%!important;min-height:0!important;margin:0!important;padding:0!important;border:0!important;box-shadow:none!important'
-    : `width:${printable}mm!important;max-width:${printable}mm!important;margin:0 auto!important;padding:2mm 0 6mm!important;border:0!important;box-shadow:none!important`}}}`;
+    : `width:${width}mm!important;max-width:${width}mm!important;margin:0 auto!important;padding:14px 17px 6mm!important;border:0!important;box-shadow:none!important`}}}`;
   return `<!doctype html><html><head><meta charset="utf-8"><style>${receiptCssCache}\n${pageCss}\n${bodyCss}\n${fixCss}</style></head><body><div id="modal-root">${root.outerHTML}</div></body></html>`;
+}
+
+function receiptPageWidth(raw) {
+  return raw === 'a4' ? 210 : raw === '58' ? 58 : 80;
+}
+function printFailureText() {
+  return state.lang === 'ar' ? 'تعذرت الطباعة. راجع الطابعة في الإعدادات.' : 'The print did not start. Check the printer in Settings.';
+}
+// Print a receipt without opening the preview window. Used after a sale and for
+// the reprint shortcut when the preview setting is off (background printing).
+async function printReceiptOffscreen(sale, items, { duplicate = false } = {}) {
+  const settings = state.settings;
+  const desktop = !!(printing && printing.isDesktop && printing.isDesktop() && window.snsDesktop?.printHtml);
+  let net = { fallback: true };
+  try {
+    if (printing) net = await printing.printSaleReceipt(sale, items, { duplicate: !!duplicate });
+  } catch { net = { fallback: true }; }
+  if (!net.fallback) {
+    if (net.ok) { toast(net.duplicate ? net.message : (state.lang === 'ar' ? 'تمت الطباعة' : 'Printed')); return true; }
+    if (!desktop) { toast(net.error || printFailureText(), true); return false; }
+  }
+  const host = document.createElement('div');
+  host.setAttribute('aria-hidden', 'true');
+  host.style.cssText = 'position:fixed;top:0;inset-inline-start:-10000px;visibility:hidden;pointer-events:none';
+  document.body.appendChild(host);
+  try {
+    host.innerHTML = receiptHtml(sale, items, settings);
+    const root = host.querySelector('.receipt');
+    if (!root) throw new Error(state.lang === 'ar' ? 'لا يوجد إيصال للطباعة.' : 'There is no receipt to print.');
+    await waitForReceiptAssets(root);
+    const html = await standaloneReceiptHtml(settings, root);
+    if (!html) throw new Error(state.lang === 'ar' ? 'لا يوجد إيصال للطباعة.' : 'There is no receipt to print.');
+    if (desktop) {
+      const widthMm = receiptPageWidth(settings.receipt?.width);
+      const heightMm = settings.receipt?.width === 'a4' ? 0 : receiptPageHeightMm(root);
+      const res = await printing.printWithWindowsPrinter(html, { deviceName: printing.getWindowsPrinter(), widthMm, heightMm });
+      if (res && res.ok) toast(state.lang === 'ar' ? 'تمت الطباعة' : 'Printed');
+      else toast((res && res.error) || printFailureText(), true);
+      return !!(res && res.ok);
+    }
+    // Browser build: print from a hidden frame so no preview covers the sell screen.
+    const frame = document.createElement('iframe');
+    frame.setAttribute('aria-hidden', 'true');
+    frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden';
+    document.body.appendChild(frame);
+    const doc = frame.contentDocument;
+    doc.open(); doc.write(html); doc.close();
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    try { frame.contentWindow.focus(); frame.contentWindow.print(); }
+    catch { frame.remove(); throw new Error(printFailureText()); }
+    setTimeout(() => frame.remove(), 30000);
+    return true;
+  } catch (e) {
+    toast(e?.message || printFailureText(), true);
+    return false;
+  } finally {
+    host.remove();
+  }
 }
 
 function showReceipt(sale, items, autoPrint = false, settings = state.settings) {
@@ -3624,7 +3688,6 @@ function wireInventory() {
   $app.querySelectorAll('[data-edit]').forEach((b) => b.addEventListener('click', () =>
     productForm(state.products.find((p) => p.id === Number(b.dataset.edit)))));
   $app.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
-    if (!confirm(`${t('del')}?`)) return;
     try { await api('DELETE', `/api/products/${b.dataset.del}`); await loadData(); render(); }
     catch (e) { alert(e.message); }
   }));
@@ -4254,7 +4317,8 @@ function viewSettings() {
       <div class="card">
         <div class="err" id="set-err" hidden></div>
         <div class="settings-subhead">${t('business_identity')}</div>
-        <label class="field"><span class="req">${t('seller_name')}</span><input id="se-name" value="${esc(seller.name || '')}"></label>
+        <label class="field"><span class="req">${t('seller_name')}</span><input id="se-name" value="${esc(seller.name || '')}" readonly></label>
+        <p class="muted" style="font-size:12px;margin:2px 0 8px">${setupText('يُدار اسم المتجر من الإدارة. تواصل مع الإدارة لتغييره.', 'The store name is managed by the administrator. Contact the administrator to change it.')}</p>
         <label class="field"><span>${t('store_logo')}</span><input id="se-logo" type="file" accept="image/png,image/jpeg,image/webp"></label>
         <p class="muted" style="font-size:12px;margin:2px 0 8px">${t('logo_hint')}</p>
         <input type="hidden" id="se-logo-value" value="${esc(seller.logo || '')}">
@@ -4393,12 +4457,7 @@ function viewSettings() {
         </div>
         <div class="card">
           <h2>${t('signin_card')}</h2>
-          <div class="err" id="pw-err" hidden></div>
-          <label class="field"><span class="req">${t('signin_email')}</span><input type="email" id="pw-email" dir="ltr" autocomplete="email" required value="${esc((state.account && state.account.email) || '')}"></label>
-          <p class="muted" style="font-size:12px;margin:-4px 0 8px">${t('email_hint_req')}</p>
-          <label class="field"><span>${t('current_pass')}</span><input type="password" id="pw-cur" autocomplete="current-password"></label>
-          <label class="field"><span>${t('new_pass')}</span><input type="password" id="pw-new" autocomplete="new-password"></label>
-          <button class="btn" id="pw-save">${t('change_pass')}</button>
+          <p class="muted" style="font-size:12.5px">${setupText('لتغيير بريد الدخول أو كلمة المرور، تواصل مع الإدارة. لا يمكن تغييرهما من التطبيق.', 'To change the sign-in email or password, contact the administrator. They cannot be changed from the app.')}</p>
         </div>
       </div>
       <div class="card brand-banner" style="margin-top:12px">
@@ -4438,7 +4497,6 @@ function wireSettings() {
       else localStorage.removeItem(logoKey);
       const res = await api('PUT', '/api/settings', {
         seller: {
-          name: document.getElementById('se-name').value,
           vat: document.getElementById('se-vat').value.trim(),
           address: document.getElementById('se-addr').value,
           street: document.getElementById('se-street').value,
@@ -4554,21 +4612,6 @@ function wireSettings() {
       toast(setupText('تعذر إكمال نسختك الاحتياطية. مبيعاتك الحالية محفوظة. تأكد من توفر مساحة كافية وحاول مرة أخرى.', "We couldn't complete your backup. Your current sales are still saved. Check that you have enough storage space and try again."), true);
     }
     button.disabled = false;
-  });
-  document.getElementById('pw-save')?.addEventListener('click', async () => {
-    try {
-      await api('POST', '/api/password', {
-        current: document.getElementById('pw-cur').value,
-        next: document.getElementById('pw-new').value,
-        email: document.getElementById('pw-email').value.trim(),
-      });
-      alert(t('saved'));
-      navigator.serviceWorker?.controller?.postMessage('clear-api'); state.authed = false; state.csrf = null; localStorage.removeItem(csrfKey); localStorage.removeItem(logoKey);
-      location.reload();
-    } catch (e) {
-      const err = document.getElementById('pw-err');
-      err.textContent = e.message; err.hidden = false;
-    }
   });
   previewReceipt();
   loadZatca();

@@ -167,8 +167,12 @@ table.list tr.voided td { opacity: .55; text-decoration: line-through; }
 .receipt table { width: 100%; border-collapse: collapse; margin: 8px 0; }
 .receipt th { border-block: 1px solid #000; padding: 3px 2px; text-align: start; font-size: .92em; }
 .receipt td { padding: 3px 2px; vertical-align: top; }
-.receipt .r-tot td { padding: 2px; }
+.receipt .r-tot td { padding: 2px; font-weight: 700; }
 .receipt .r-tot .grand td { border-top: 1px solid #000; font-weight: 800; padding-top: 5px; }
+.receipt .r-meta-row span { font-weight: 600; }
+.receipt .r-party, .receipt .r-note { font-weight: 600; }
+.receipt .r-items th { font-weight: 700; }
+.receipt .r-payment span, .receipt .r-payment b { font-weight: 700; }
 .receipt .r-qr { text-align: center; margin: 10px 0 4px; }
 .receipt .r-qr svg { width: 180px; height: 180px; }
 .receipt .r-hash { word-break: break-all; font-size: .8em; color: #333; }
@@ -249,9 +253,9 @@ table.list tr.voided td { opacity: .55; text-decoration: line-through; }
 .a4-barcode small { display: block; margin-top: 1mm; font-size: 9.5px; letter-spacing: .08em; direction: ltr; text-align: center; }
 .a4-parties { display: grid; grid-template-columns: repeat(auto-fit, minmax(38mm, 1fr)); gap: 3mm 6mm; margin: 5mm 0; padding: 3.5mm 0; border-block: 1px solid #bbb; }
 .a4-parties span { display: block; margin-bottom: .5mm; font-size: 9px; color: #555; text-transform: uppercase; letter-spacing: .03em; }
-.a4-parties b { font-size: 11.5px; }
+.a4-parties b { font-size: 11.5px; font-weight: 700; }
 .a4-items { width: 100%; table-layout: fixed; border-collapse: collapse; margin: 5mm 0; font-size: 11.5px; }
-.a4-items th { padding: 2.2mm 1.6mm; border-block: 1.5px solid #111; background: #f1f1ef; color: #222; font-size: 10px; text-align: start; white-space: nowrap; }
+.a4-items th { padding: 2.2mm 1.6mm; border-block: 1.5px solid #111; background: #f1f1ef; color: #222; font-size: 10px; font-weight: 700; text-align: start; white-space: nowrap; }
 .a4-items td { padding: 2.2mm 1.6mm; border-bottom: .5px solid #c9c9c9; vertical-align: top; }
 .a4-items .a4-num { width: 9mm; text-align: center; white-space: nowrap; }
 .a4-items .a4-qty { width: 15mm; text-align: center; white-space: nowrap; }
@@ -264,10 +268,10 @@ table.list tr.voided td { opacity: .55; text-decoration: line-through; }
 .a4-payment { display: grid; gap: 1.5mm; max-width: 82mm; font-size: 10.5px; }
 .a4-payment div { display: flex; justify-content: space-between; gap: 5mm; padding-bottom: 1mm; border-bottom: 1px dotted #999; }
 .a4-payment span { color: #444; }
-.a4-payment b { white-space: nowrap; }
+.a4-payment b { font-weight: 700; white-space: nowrap; }
 .a4-qr svg { display: block; width: 28mm; height: 28mm; }
 .a4-totals { width: 100%; border-collapse: collapse; font-size: 11px; }
-.a4-totals td { padding: 2mm 1.6mm; border-bottom: 1px solid #ddd; }
+.a4-totals td { padding: 2mm 1.6mm; border-bottom: 1px solid #ddd; font-weight: 600; }
 .a4-totals td:last-child { text-align: end; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .a4-totals .grand td { padding-top: 2.6mm; border-top: 2px solid #111; font-size: 13.5px; font-weight: 800; }
 .a4-footer { display: flex; justify-content: space-between; gap: 8mm; margin-top: 8mm; padding-top: 3.5mm; border-top: 1px solid #111; font-size: 10.5px; }
