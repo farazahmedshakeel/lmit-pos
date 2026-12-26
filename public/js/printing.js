@@ -42,17 +42,80 @@ export function getPrintMode() {
   try { return localStorage.getItem(PRINT_MODE_KEY) === 'preview' ? 'preview' : 'auto'; } catch { return 'auto'; }
 }
 export function setPrintMode(mode) {
-  try { localStorage.setItem(PRINT_MODE_KEY, mode === 'preview' ? 'preview' : 'auto'); } catch { /* ignore */ }
+  try {
+    const m = mode === 'preview' ? 'preview' : 'auto';
+    localStorage.setItem(PRINT_MODE_KEY, m);
+    localStorage.setItem(PREVIEW_KEYS.receipt, m === 'preview' ? '1' : '0');
+  } catch { /* ignore */ }
+}
+// Independent print preview switches: receipt, report and label.
+const PREVIEW_KEYS = { receipt: 'pos_preview_receipt', report: 'pos_preview_report', label: 'pos_preview_label' };
+export function getPreview(kind) {
+  try {
+    const key = PREVIEW_KEYS[kind];
+    if (!key) return false;
+    const v = localStorage.getItem(key);
+    if (v === '1') return true;
+    if (v === '0') return false;
+    // First run after upgrade: keep the old receipt preview choice.
+    return kind === 'receipt' && getPrintMode() === 'preview';
+  } catch { return false; }
+}
+export function setPreview(kind, on) {
+  try {
+    const key = PREVIEW_KEYS[kind];
+    if (!key) return;
+    localStorage.setItem(key, on ? '1' : '0');
+    if (kind === 'receipt') localStorage.setItem(PRINT_MODE_KEY, on ? 'preview' : 'auto');
+  } catch { /* ignore */ }
 }
 export async function listWindowsPrinters() {
   if (!isDesktopPOS()) return { ok: false, printers: [], error: 'System printers are available in the Windows app.' };
   try { return await window.snsDesktop.listPrinters(); }
   catch (e) { return { ok: false, printers: [], error: e?.message || 'Could not read the Windows printer list.' }; }
 }
-export async function printWithWindowsPrinter(html, { deviceName = '', widthMm = 80, heightMm = 0, pageSize = null } = {}) {
+export async function printWithWindowsPrinter(html, { deviceName, widthMm = 80, heightMm = 0, pageSize = null, jobKind = '' } = {}) {
   if (!isDesktopPOS()) return { ok: false, error: 'System printing is available in the Windows app.' };
-  try { return await window.snsDesktop.printHtml({ html, deviceName: deviceName || getWindowsPrinter(), widthMm, heightMm, pageSize }); }
+  try { return await window.snsDesktop.printHtml({ html, deviceName: deviceName === undefined ? getWindowsPrinter() : deviceName, widthMm, heightMm, pageSize, jobKind }); }
   catch (e) { return { ok: false, error: e?.message || 'The printer did not accept the job.' }; }
+}
+
+// Print an HTML document from a hidden frame. This opens the normal print dialog
+// in web browsers without a pop-up window, so pop-up blockers cannot stop it.
+export function printHtmlInFrame(html) {
+  return new Promise((resolve) => {
+    if (typeof document === 'undefined' || !document.body) { resolve(); return; }
+    const clean = String(html || '').replace(/<script[\s\S]*?<\/script>/gi, '');
+    const frame = document.createElement('iframe');
+    frame.setAttribute('aria-hidden', 'true');
+    frame.tabIndex = -1;
+    frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden;';
+    let settled = false;
+    let timer = null;
+    const cleanup = () => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      try { frame.remove(); } catch { /* ignore */ }
+      resolve();
+    };
+    document.body.appendChild(frame);
+    const doc = frame.contentDocument || frame.contentWindow?.document;
+    if (!doc) { cleanup(); return; }
+    doc.open(); doc.write(clean); doc.close();
+    const fw = frame.contentWindow;
+    const run = () => {
+      // Wait briefly for styles and fonts to lay out, then print once.
+      setTimeout(() => {
+        try { fw.addEventListener('afterprint', cleanup, { once: true }); } catch { /* ignore */ }
+        try { fw.focus(); fw.print(); } catch { /* ignore */ }
+        // Some browsers do not fire afterprint. Remove the hidden frame later.
+        timer = setTimeout(cleanup, 60000);
+      }, 250);
+    };
+    if (doc.readyState === 'complete') run();
+    else frame.addEventListener('load', run, { once: true });
+  });
 }
 
 async function fetchWithTimeout(url, options = {}, ms = 9000) {
@@ -146,7 +209,7 @@ export function initPrinting(ctx) {
     return lang === 'auto' ? (state.lang === 'ar' ? 'ar' : 'en') : lang;
   }
   function payLabel(method) {
-    const map = ar()
+    const map = receiptLang() === 'ar'
       ? { cash: 'نقداً', card: 'بطاقة', mada: 'مدى', transfer: 'تحويل', credit: 'آجل', split: 'مقسّم', other: 'أخرى' }
       : { cash: 'Cash', card: 'Card', mada: 'Mada', transfer: 'Transfer', credit: 'Credit', split: 'Split', other: 'Other' };
     return map[method] || method || '';
@@ -179,6 +242,7 @@ export function initPrinting(ctx) {
     if (sale.note) meta.push({ label: label('ملاحظة', 'Note'), value: sale.note });
     return {
       kind: type,
+      lang,
       title,
       copy_label: duplicate ? label('نسخة مكررة', 'DUPLICATE') : '',
       header: lang === 'ar' ? (receipt.header_ar || '') : (receipt.header_en || ''),
@@ -199,9 +263,11 @@ export function initPrinting(ctx) {
     };
   }
   function buildReportDoc(session, { type = 'register_report' } = {}) {
-    const label = (a, e) => (ar() ? a : e);
+    const lang = receiptLang();
+    const label = (a, e) => (lang === 'ar' ? a : e);
     return {
       kind: type,
+      lang,
       title: label('تقرير إغلاق الصندوق', 'REGISTER REPORT'),
       store: storeBlock(),
       invoice: { number: session.register ? `${session.register}` : '', iso: new Date(session.closed_at || Date.now()).toISOString() },
@@ -225,13 +291,15 @@ export function initPrinting(ctx) {
           { label: label('الفرق', 'Difference'), value: money(session.difference || 0), bold: true },
         ]),
       ],
-      footer: state.settings.receipt?.footer_ar && ar() ? state.settings.receipt.footer_ar : '',
+      footer: state.settings.receipt?.footer_ar && lang === 'ar' ? state.settings.receipt.footer_ar : '',
     };
   }
   function buildTestDoc() {
-    const label = (a, e) => (ar() ? a : e);
+    const lang = receiptLang();
+    const label = (a, e) => (lang === 'ar' ? a : e);
     return {
       kind: 'test',
+      lang,
       title: label('اختبار الطباعة', 'TEST RECEIPT'),
       store: storeBlock(),
       invoice: { number: 'TEST', iso: new Date().toISOString() },
@@ -245,9 +313,11 @@ export function initPrinting(ctx) {
     };
   }
   function buildKitchenDoc(ticket) {
+    const lang = receiptLang();
     return {
       kind: 'kitchen_ticket',
-      title: ticket?.title || (ar() ? 'تذكرة المطبخ' : 'KITCHEN TICKET'),
+      lang,
+      title: ticket?.title || (lang === 'ar' ? 'تذكرة المطبخ' : 'KITCHEN TICKET'),
       store: { ...storeBlock(), address: '', phone: '', vat: '', crn: '' },
       invoice: { number: ticket?.number || '', iso: new Date().toISOString() },
       meta: ticket?.meta || [],
@@ -271,12 +341,13 @@ export function initPrinting(ctx) {
     };
     push('<initialize/>');
     const s = doc.store || {};
+    const ar = doc.lang === 'ar';
     if (s.name) text(s.name, { align: 'center', bold: true, dw: true, dh: true });
     if (s.branch) text(s.branch, { align: 'center' });
     if (s.address) text(s.address, { align: 'center' });
-    if (s.phone) text(`Tel: ${s.phone}`, { align: 'center' });
-    if (s.vat) text(`VAT: ${s.vat}`, { align: 'center' });
-    if (s.crn) text(`CR: ${s.crn}`, { align: 'center' });
+    if (s.phone) text(`${ar ? 'هاتف' : 'Tel'}: ${s.phone}`, { align: 'center' });
+    if (s.vat) text(`${ar ? 'الرقم الضريبي' : 'VAT'}: ${s.vat}`, { align: 'center' });
+    if (s.crn) text(`${ar ? 'السجل التجاري' : 'CR'}: ${s.crn}`, { align: 'center' });
     text('------------------------------------------------');
     if (doc.title) text(doc.title, { align: 'center', bold: true });
     if (doc.header) text(doc.header, { align: 'center' });
@@ -290,7 +361,7 @@ export function initPrinting(ctx) {
     }
     text('------------------------------------------------');
     for (const row of doc.totals || []) if (row?.label !== undefined) text(`${row.label}: ${row.value ?? ''}`, { bold: !!row.bold });
-    if (doc.payment) text(`Payment: ${doc.payment}`, { bold: true });
+    if (doc.payment) text(`${doc.lang === 'ar' ? 'الدفع' : 'Payment'}: ${doc.payment}`, { bold: true });
     if (doc.note) text(doc.note);
     if (doc.footer) text(doc.footer, { align: 'center' });
     if (doc.footer2) text(doc.footer2, { align: 'center' });
@@ -320,11 +391,12 @@ export function initPrinting(ctx) {
       out.push(`<alignment position="${align}"/><text ${attrs.join(' ')}>${xmlEsc(value)}&#10;</text>`);
     };
     const s = doc.store || {};
+    const ar = doc.lang === 'ar';
     if (s.name) text(s.name, { align: 'center', bold: true, dw: true, dh: true });
     if (s.branch) text(s.branch, { align: 'center' });
     if (s.address) text(s.address, { align: 'center' });
-    if (s.phone) text(`Tel: ${s.phone}`, { align: 'center' });
-    if (s.vat) text(`VAT: ${s.vat}`, { align: 'center' });
+    if (s.phone) text(`${ar ? 'هاتف' : 'Tel'}: ${s.phone}`, { align: 'center' });
+    if (s.vat) text(`${ar ? 'الرقم الضريبي' : 'VAT'}: ${s.vat}`, { align: 'center' });
     text('------------------------------------------------');
     if (doc.title) text(doc.title, { align: 'center', bold: true });
     if (doc.copy_label) text(doc.copy_label, { align: 'center', bold: true });
@@ -337,7 +409,7 @@ export function initPrinting(ctx) {
     }
     text('------------------------------------------------');
     for (const row of doc.totals || []) if (row?.label !== undefined) text(`${row.label}: ${row.value ?? ''}`, { bold: !!row.bold });
-    if (doc.payment) text(`Payment: ${doc.payment}`, { bold: true });
+    if (doc.payment) text(`${doc.lang === 'ar' ? 'الدفع' : 'Payment'}: ${doc.payment}`, { bold: true });
     if (doc.footer) text(doc.footer, { align: 'center' });
     const copies = Math.max(1, Math.min(5, Number(printer.copies) || 1));
     let body = `<initialize/>${out.join('')}`;
@@ -495,7 +567,7 @@ export function initPrinting(ctx) {
     dispatch, runJob, printSaleReceipt, printDocument, retryJob, testReceipt,
     eposXml, starXml, getAgentConfig, setAgentConfig,
     isDesktop: isDesktopPOS, listSystemPrinters: listWindowsPrinters, printWithWindowsPrinter,
-    getWindowsPrinter, setWindowsPrinter, getPrintMode, setPrintMode,
+    getWindowsPrinter, setWindowsPrinter, getPrintMode, setPrintMode, getPreview, setPreview,
   };
 }
 

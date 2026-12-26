@@ -531,7 +531,7 @@ export class Pos extends DurableObject {
   }
   receiptSettings() {
     const receipt = { ...DEFAULT_SETTINGS.receipt, ...this.getSetting('receipt') };
-    if (!['80', 'a4'].includes(receipt.width)) receipt.width = '80';
+    if (!['80', '58', 'a4'].includes(receipt.width)) receipt.width = '80';
     if (!['auto', 'ar', 'en'].includes(receipt.lang)) receipt.lang = 'auto';
     if (!['center', 'left', 'right'].includes(receipt.cashier_pos)) receipt.cashier_pos = 'center';
     for (const key of ['margin_top', 'margin_right', 'margin_bottom', 'margin_left']) {

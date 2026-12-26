@@ -1,5 +1,10 @@
 import { code128Svg } from './code128.js';
-import { isDesktopPOS, listWindowsPrinters, getWindowsPrinter, printWithWindowsPrinter } from './printing.js';
+import { isDesktopPOS, listWindowsPrinters, printWithWindowsPrinter, printHtmlInFrame, getPreview } from './printing.js';
+import { showPrintPreview } from './print-preview.js';
+
+const MAX_COPIES = 100;
+const MAX_JOB_LABELS = 500;
+const CONFIRM_ABOVE = 100;
 
 // Common label sizes in millimetres (width x height). Any other size is allowed
 // through the custom width and height fields.
@@ -44,7 +49,7 @@ export function resolveLabelConfig(raw = {}) {
     barcode: source.barcode !== false,
     store: source.store === true,
     both: source.both === true,
-    copies: Math.max(1, Math.min(500, Math.round(Number(source.copies)) || 1)),
+    copies: Math.max(1, Math.min(MAX_COPIES, Math.round(Number(source.copies)) || 1)),
     printer: typeof source.printer === 'string' ? source.printer : '',
   };
 }
@@ -172,8 +177,8 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
             </select></label>
             <label class="field"><span>${L('المسافة بين الملصقات (مم) - A4', 'Space between labels (mm) - A4')}</span><input id="lb-gap" type="number" min="0" max="30" step="0.5" value="${cfg.gap}"></label>
             <label class="field"><span>${L('الطباعة', 'Output')}</span><select id="lb-layout"><option value="roll" ${cfg.layout === 'roll' ? 'selected' : ''}>${L('رول ملصقات', 'Label roll')}</option><option value="sheet" ${cfg.layout === 'sheet' ? 'selected' : ''}>${L('ورقة A4', 'A4 sheet')}</option></select></label>
-            <label class="field"><span>${L('عدد النسخ لكل صنف', 'Copies per item')}</span><input id="lb-copies" type="number" min="1" max="500" value="${cfg.copies}"></label>
-            ${isDesktopPOS() ? `<label class="field"><span>${L('طابعة الملصقات', 'Label printer')}</span><select id="lb-printer"><option value="">${L('طابعة الإيصالات المختارة', 'Selected receipt printer')}</option></select></label>` : ''}
+            <label class="field"><span>${L('عدد النسخ لكل صنف', 'Copies per item')}</span><input id="lb-copies" type="number" min="1" max="${MAX_COPIES}" value="${cfg.copies}"></label>
+            ${isDesktopPOS() ? `<label class="field"><span>${L('طابعة الملصقات', 'Label printer')}</span><select id="lb-printer"><option value="">${L('اختر طابعة الملصقات', 'Choose label printer')}</option></select></label>` : ''}
           </div>
           <label class="row"><input type="checkbox" id="lb-name" ${cfg.name ? 'checked' : ''}> <span>${L('اسم الصنف', 'Item name')}</span></label>
           <label class="row"><input type="checkbox" id="lb-both" ${cfg.both ? 'checked' : ''}> <span>${L('عربي وإنجليزي معاً', 'Arabic and English together')}</span></label>
@@ -203,12 +208,16 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
       listWindowsPrinters().then((res) => {
         const sel = document.getElementById('lb-printer');
         if (!sel || !res?.ok) return;
-        for (const p of res.printers || []) {
+        const labelsOnly = (res.printers || []).filter((p) => p.kind === 'label');
+        for (const p of labelsOnly) {
           const option = document.createElement('option');
           option.value = p.name;
-          option.textContent = `${p.displayName || p.name}${p.kind === 'label' ? ` (${L('ملصقات', 'labels')})` : ''}`;
+          option.textContent = p.displayName || p.name;
           sel.appendChild(option);
         }
+        // An old saved receipt printer must not be used for labels.
+        if (cfg.printer && !labelsOnly.some((p) => p.name === cfg.printer)) cfg.printer = '';
+        if (!cfg.printer && labelsOnly.length === 1) cfg.printer = labelsOnly[0].name;
         sel.value = cfg.printer || '';
       }).catch(() => {});
     }
@@ -229,7 +238,7 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
     const alignEl = document.getElementById('lb-align');
     cfg.align = alignEl && ['left', 'center', 'right'].includes(alignEl.value) ? alignEl.value : 'center';
     cfg.layout = document.getElementById('lb-layout').value === 'sheet' ? 'sheet' : 'roll';
-    cfg.copies = Math.max(1, Math.min(500, Number(document.getElementById('lb-copies').value) || 1));
+    cfg.copies = Math.max(1, Math.min(MAX_COPIES, Number(document.getElementById('lb-copies').value) || 1));
     for (const k of ['name', 'both', 'price', 'barcode', 'store']) cfg[k] = document.getElementById(`lb-${k}`).checked;
     const printerEl = document.getElementById('lb-printer');
     if (printerEl) cfg.printer = printerEl.value;
@@ -238,30 +247,39 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
   const sendToPrinter = async (labelsHtml, single = false) => {
     const sheet = cfg.layout === 'sheet' && !single;
     const html = labelDocumentHtml({ labels: labelsHtml, cfg, ar, single });
-    // The Windows app prints straight to the selected printer without a pop-up window.
-    if (isDesktopPOS() && window.snsDesktop?.printHtml) {
-      const res = await printWithWindowsPrinter(html, {
-        deviceName: cfg.printer || getWindowsPrinter(),
-        widthMm: sheet ? 210 : cfg.width,
-        pageSize: sheet ? 'A4' : { width: Math.round(cfg.width * 1000), height: Math.round(cfg.height * 1000) },
-      });
-      if (res?.ok) toast(single ? L('تم إرسال الملصق التجريبي للطباعة', 'Test label sent to the printer') : L('تم إرسال الملصقات للطباعة', 'Labels sent to the printer'));
-      else toast(res?.error || L('تعذرت الطباعة. راجع الطابعة في إعدادات Windows.', 'The print did not start. Check the printer in Windows settings.'), true);
+    const send = async () => {
+      // The Windows app prints straight to the selected printer without a pop-up window.
+      if (isDesktopPOS() && window.snsDesktop?.printHtml) {
+        const res = await printWithWindowsPrinter(html, {
+          deviceName: cfg.printer || '',
+          widthMm: sheet ? 210 : cfg.width,
+          pageSize: sheet ? 'A4' : { width: Math.round(cfg.width * 1000), height: Math.round(cfg.height * 1000) },
+          jobKind: 'label',
+        });
+        if (res?.ok) toast(single ? L('تم إرسال الملصق التجريبي للطباعة', 'Test label sent to the printer') : L('تم إرسال الملصقات للطباعة', 'Labels sent to the printer'));
+        else toast(res?.error || L('تعذرت الطباعة. راجع الطابعة في إعدادات Windows.', 'The print did not start. Check the printer in Windows settings.'), true);
+        return;
+      }
+      // Plain web page: print in a hidden frame, so pop-up blockers never stop it.
+      await printHtmlInFrame(html);
+    };
+    if (!single && getPreview('label')) {
+      showPrintPreview({ title: L('معاينة الملصقات', 'Label preview'), html, lang: ar ? 'ar' : 'en',
+        onPrint: () => { send().catch((e) => toast(e?.message || L('تعذرت الطباعة', 'The print did not start'), true)); } });
       return;
     }
-    const win = window.open('', '_blank');
-    if (!win) { toast(L('اسمح بالنوافذ المنبثقة للطباعة', 'Allow pop-ups to print'), true); return; }
-    win.document.write(html);
-    win.document.close();
-    win.focus();
-    const startPrint = () => setTimeout(() => { try { win.focus(); win.print(); } catch { /* window closed */ } }, 250);
-    if (/^(complete|interactive)$/.test(win.document.readyState)) startPrint();
-    else win.addEventListener('load', startPrint, { once: true });
+    await send();
   };
   const printLabels = async () => {
     read();
     const chosen = products.filter((p) => pick.has(p.id));
     if (!chosen.length) { toast(L('اختر صنفاً واحداً على الأقل', 'Select at least one item'), true); return; }
+    const total = chosen.length * cfg.copies;
+    if (total > MAX_JOB_LABELS) {
+      toast(L(`عدد الملصقات ${total} أكبر من الحد الأقصى (${MAX_JOB_LABELS}). قلل النسخ أو الأصناف.`, `This job has ${total} labels, over the limit of ${MAX_JOB_LABELS}. Reduce copies or items.`), true);
+      return;
+    }
+    if (total > CONFIRM_ABOVE && !confirm(L(`سيتم إرسال ${total} ملصقاً للطابعة. هل تريد المتابعة؟`, `This will send ${total} labels to the printer. Continue?`))) return;
     const labels = chosen.flatMap((p) => Array.from({ length: cfg.copies }, () => labelHtml(p))).join('');
     await sendToPrinter(labels, false);
   };

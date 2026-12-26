@@ -1,5 +1,6 @@
 import { pickPaper, withPaper } from './paper.js';
-import { isDesktopPOS, getWindowsPrinter, printWithWindowsPrinter } from './printing.js';
+import { isDesktopPOS, getWindowsPrinter, printWithWindowsPrinter, printHtmlInFrame, getPreview } from './printing.js';
+import { showPrintPreview } from './print-preview.js';
 // Smart Center and Business Automation Center. Self-contained UI; the app passes in its helpers.
 const TABS = ['overview', 'stock', 'monitor', 'reconcile', 'ask'];
 const AUTOMATIONS = [
@@ -41,6 +42,9 @@ export function initSmart(ctx) {
   const { state, esc, api, sar, toast } = ctx;
   const ar = () => state.lang === 'ar';
   const L = (a, e) => (ar() ? a : e);
+  const printAr = () => { const l = state.settings?.receipt?.lang; return (l === 'ar' || l === 'en' ? l : state.lang) === 'ar'; };
+  const LP = (a, e) => (printAr() ? a : e);
+  const nmPrint = (x) => (printAr() ? x.name_ar : x.name_en || x.name_ar);
   const nm = (x) => (ar() ? x.name_ar : x.name_en || x.name_ar);
   const sm = () => (state.smart ||= { tab: 'overview', data: null, loading: false, chat: [] });
   const pct = (v) => (v === null || v === undefined ? '' : `<span class="sm-delta ${v >= 0 ? 'up' : 'down'}">${v >= 0 ? '+' : ''}${v}%</span>`);
@@ -93,7 +97,29 @@ export function initSmart(ctx) {
           ${kpi(L('الفواتير', 'Invoices'), d.weekly.count)}
           ${kpi(L('الربح التقريبي', 'Estimated profit'), sar(d.weekly.profit))}
         </div>
+      </section>
+      <section class="card" id="sm-tips">
+        <h2>${L('نصائح ذكية اليوم', 'Smart tips for today')}</h2>
+        ${smartTips(d)}
       </section>`;
+  }
+
+  // Short, data-based suggestions built from the same insights payload.
+  function smartTips(d) {
+    const tips = [];
+    const add = (text) => { if (text && tips.length < 5) tips.push(text); };
+    if (d.suggestions?.length) add(L(`${d.suggestions.length} صنف يحتاج إعادة طلب بقيمة ${sar(d.suggestions_total)}.`, `${d.suggestions.length} products need reordering, about ${sar(d.suggestions_total)}.`));
+    const expired = (d.expiring || []).filter((x) => x.expired).length;
+    if (expired) add(L(`${expired} صنف منتهي الصلاحية. اعزله أو أتلفه.`, `${expired} products are expired. Remove or dispose of them.`));
+    const soon = (d.expiring || []).filter((x) => !x.expired && x.days <= 7).length;
+    if (soon) add(L(`${soon} صنف ينتهي خلال 7 أيام. اعمل عليه بعروض أو خصم.`, `${soon} products expire in 7 days. Promote them.`));
+    const slow = (d.forecast || []).filter((f) => f.status === 'slow' && f.stock > 0).length;
+    if (slow) add(L(`${slow} صنف راكد لم يُبع. قلل طلبه أو اعرضه.`, `${slow} products are not selling. Order less or promote them.`));
+    if (d.weekly?.change_pct !== null && d.weekly?.change_pct !== undefined && d.weekly.change_pct <= -10) add(L(`المبيعات أقل من الأسبوع السابق بنسبة ${Math.abs(d.weekly.change_pct)}%. راجع الأصناف الأكثر مبيعاً.`, `Sales are ${Math.abs(d.weekly.change_pct)}% below last week. Check your best sellers.`));
+    if (d.daily?.busiest_hour !== null && d.daily?.busiest_hour !== undefined) add(L(`أكثر ساعة ازدحاماً ${hour(d.daily.busiest_hour)}. جهز الكاشير والمواد قبلها.`, `Busiest hour is ${hour(d.daily.busiest_hour)}. Prepare the till and stock before it.`));
+    if (d.daily?.receivables > 0) add(L(`على العملاء ${sar(d.daily.receivables)}. تابع التحصيل.`, `Customers owe ${sar(d.daily.receivables)}. Follow up on collection.`));
+    if (!tips.length) add(L('كل شيء جيد: المخزون كافٍ ولا توجد تنبيهات عاجلة.', 'All good: stock is enough and there are no urgent alerts.'));
+    return `<ul class="sm-list">${tips.map((x) => `<li><span>${esc(x)}</span></li>`).join('')}</ul>`;
   }
 
   function stock(d) {
@@ -171,9 +197,18 @@ export function initSmart(ctx) {
 
   function ask() {
     const s = sm();
-    const samples = [L('كم مبيعات اليوم؟', 'What are today\'s sales?'), L('ما الربح هذا الأسبوع؟', 'What was the profit this week?'),
+    const samples = [L('ملخص اليوم', 'Today summary'), L('كم مبيعات اليوم؟', 'What are today\'s sales?'),
+      L('ما الربح هذا الأسبوع؟', 'What was the profit this week?'), L('كم الضريبة هذا الشهر؟', 'How much VAT this month?'),
+      L('كم عدد الفواتير اليوم؟', 'How many invoices today?'), L('كم الخصومات هذا الأسبوع؟', 'What discounts this week?'),
       L('ما أكثر المنتجات مبيعاً هذا الشهر؟', 'Best selling products this month?'), L('ما الأصناف الناقصة؟', 'Which products are running out?'),
-      L('من عليه دين؟', 'Who owes money?'), L('كم المصروفات هذا الأسبوع؟', 'What were expenses this week?')];
+      L('ما الأصناف التي تنتهي صلاحيتها؟', 'Which products are expiring?'), L('ما قيمة المخزون؟', 'What is the stock value?'),
+      L('من عليه دين؟', 'Who owes money?'), L('أفضل العملاء هذا الشهر؟', 'Top customers this month?'),
+      L('كم علينا للموردين؟', 'What do we owe suppliers?'), L('كم المشتريات هذا الشهر؟', 'Purchases this month?'),
+      L('كم المصروفات هذا الأسبوع؟', 'What were expenses this week?'), L('فرق الصندوق هذا الأسبوع؟', 'Register difference this week?'),
+      L('أكبر فاتورة اليوم؟', 'Largest invoice today?'), L('ما أكثر المنتجات ربحاً؟', 'Most profitable products?'),
+      L('ما الأصناف التي نفدت؟', 'Which products are out of stock?'), L('كم عدد الأصناف؟', 'How many products are there?'),
+      L('ما الأصناف بدون باركود؟', 'Which products have no barcode?'), L('ما الأصناف بدون تكلفة؟', 'Which products have no cost?'),
+      L('ما أفضل يوم هذا الشهر؟', 'What was the best day this month?'), L('قارن الأسبوع بالأسبوع الماضي', 'Compare this week with last week')];
     return `
       <section class="card">
         <h2>${L('اسأل عن أداء متجرك', 'Ask about your business')}</h2>
@@ -188,40 +223,46 @@ export function initSmart(ctx) {
   }
 
   async function printHtml(title, body) {
-    const paper = await pickPaper(state.lang);
+    const paper = await pickPaper(printAr() ? 'ar' : 'en');
     if (!paper) return;
-    const html = `<!doctype html><html dir="${ar() ? 'rtl' : 'ltr'}" lang="${state.lang}"><head><meta charset="utf-8"><title>${esc(title)}</title>
-      <style>body{font-family:system-ui,sans-serif;padding:24px;color:#111}table{width:100%;border-collapse:collapse;margin:8px 0 16px}th,td{border-bottom:1px solid #ccc;padding:6px;text-align:start}
+    const pl = printAr() ? 'ar' : 'en';
+    const html = `<!doctype html><html dir="${pl === 'ar' ? 'rtl' : 'ltr'}" lang="${pl}"><head><meta charset="utf-8"><title>${esc(title)}</title>
+      <style>@page{size:A4;margin:0}body{font-family:system-ui,sans-serif;padding:12mm;color:#111;box-sizing:border-box}table{width:100%;border-collapse:collapse;margin:8px 0 16px}th,td{border-bottom:1px solid #ccc;padding:6px;text-align:start}
       .tot td{font-weight:700;border-top:2px solid #111}</style></head><body><h1>${esc(title)}</h1>${body}</body></html>`;
     const styled = withPaper(html, paper, false);
-    // Windows app: print straight to the chosen printer, without a pop-up window.
-    if (isDesktopPOS() && window.snsDesktop?.printHtml) {
-      const widthMm = paper === 'a4' ? 210 : paper === '58' ? 58 : 80;
-      const res = await printWithWindowsPrinter(styled, {
-        deviceName: getWindowsPrinter(), widthMm, pageSize: paper === 'a4' ? 'A4' : null,
-      });
-      toast(res?.ok ? L('تم إرسال المستند للطباعة', 'Document sent to the printer') : (res?.error || L('تعذرت الطباعة', 'The print did not start')), !res?.ok);
+    const send = async () => {
+      // Windows app: print straight to the chosen printer, without a pop-up window.
+      if (isDesktopPOS() && window.snsDesktop?.printHtml) {
+        const widthMm = paper === 'a4' ? 210 : paper === '58' ? 58 : 80;
+        const res = await printWithWindowsPrinter(styled, {
+          deviceName: getWindowsPrinter(), widthMm, pageSize: paper === 'a4' ? 'A4' : null, jobKind: 'report',
+        });
+        toast(res?.ok ? L('تم إرسال المستند للطباعة', 'Document sent to the printer') : (res?.error || L('تعذرت الطباعة', 'The print did not start')), !res?.ok);
+        return;
+      }
+      // Plain web page: print in a hidden frame, so pop-up blockers never stop it.
+      await printHtmlInFrame(styled);
+    };
+    if (getPreview('report')) {
+      showPrintPreview({ title, html: styled, lang: state.lang, onPrint: () => { send().catch((e) => toast(e?.message || L('تعذرت الطباعة', 'The print did not start'), true)); } });
       return;
     }
-    const w = window.open('', '_blank');
-    if (!w) { toast(L('اسمح بالنوافذ المنبثقة للطباعة', 'Allow pop-ups to print'), true); return; }
-    w.document.write(styled);
-    w.document.close(); w.focus(); setTimeout(() => w.print(), 250);
+    await send();
   }
   function dailyReport(d) {
     const t = d.daily.today;
-    const rows = [[L('عدد الفواتير', 'Invoices'), t.count], [L('المبيعات', 'Sales'), sar(t.total)], [L('صافي قبل الضريبة', 'Net before VAT'), sar(t.net)],
-      [L('ضريبة القيمة المضافة', 'VAT'), sar(t.vat)], [L('الخصومات', 'Discounts'), sar(t.discount)], [L('المرتجعات', 'Refunds'), sar(t.refunds)],
-      [L('تكلفة البضاعة', 'Cost of goods'), sar(t.cost)], [L('المصروفات', 'Expenses'), sar(t.expenses)], [L('الربح التقريبي', 'Estimated profit'), sar(t.profit)]];
+    const rows = [[LP('عدد الفواتير', 'Invoices'), t.count], [LP('المبيعات', 'Sales'), sar(t.total)], [LP('صافي قبل الضريبة', 'Net before VAT'), sar(t.net)],
+      [LP('ضريبة القيمة المضافة', 'VAT'), sar(t.vat)], [LP('الخصومات', 'Discounts'), sar(t.discount)], [LP('المرتجعات', 'Refunds'), sar(t.refunds)],
+      [LP('تكلفة البضاعة', 'Cost of goods'), sar(t.cost)], [LP('المصروفات', 'Expenses'), sar(t.expenses)], [LP('الربح التقريبي', 'Estimated profit'), sar(t.profit)]];
     const rec = d.reconcile[0];
-    printHtml(`${L('تقرير الإغلاق اليومي', 'Daily closing report')} ${d.daily.day}`, `
+    printHtml(`${LP('تقرير الإغلاق اليومي', 'Daily closing report')} ${d.daily.day}`, `
       <table><tbody>${rows.map(([a, b]) => `<tr><td>${esc(a)}</td><td>${b}</td></tr>`).join('')}</tbody></table>
-      <h3>${L('طرق الدفع', 'Payment methods')}</h3>
-      <table><tbody><tr><td>${L('نقد', 'Cash')}</td><td>${sar(rec.cash)}</td></tr><tr><td>${L('شبكة وتحويل', 'Card and transfer')}</td><td>${sar(rec.card + rec.transfer)}</td></tr>
-      <tr><td>${L('آجل', 'Credit')}</td><td>${sar(rec.credit)}</td></tr></tbody></table>
-      <h3>${L('أبرز الأصناف', 'Top items')}</h3>
-      <table><tbody>${d.daily.top.map((p) => `<tr><td>${esc(nm(p))}</td><td>${p.qty}</td><td>${sar(p.total)}</td></tr>`).join('') || '<tr><td>-</td></tr>'}</tbody></table>
-      <p>${L('أصناف قاربت على النفاد', 'Low-stock items')}: ${d.daily.low_stock_count} | ${L('قريبة الانتهاء', 'Expiring')}: ${d.daily.expiring_count} | ${L('تنبيهات', 'Alerts')}: ${d.daily.open_alerts}</p>`);
+      <h3>${LP('طرق الدفع', 'Payment methods')}</h3>
+      <table><tbody><tr><td>${LP('نقد', 'Cash')}</td><td>${sar(rec.cash)}</td></tr><tr><td>${LP('شبكة وتحويل', 'Card and transfer')}</td><td>${sar(rec.card + rec.transfer)}</td></tr>
+      <tr><td>${LP('آجل', 'Credit')}</td><td>${sar(rec.credit)}</td></tr></tbody></table>
+      <h3>${LP('أبرز الأصناف', 'Top items')}</h3>
+      <table><tbody>${d.daily.top.map((p) => `<tr><td>${esc(nmPrint(p))}</td><td>${p.qty}</td><td>${sar(p.total)}</td></tr>`).join('') || '<tr><td>-</td></tr>'}</tbody></table>
+      <p>${LP('أصناف قاربت على النفاد', 'Low-stock items')}: ${d.daily.low_stock_count} | ${LP('قريبة الانتهاء', 'Expiring')}: ${d.daily.expiring_count} | ${LP('تنبيهات', 'Alerts')}: ${d.daily.open_alerts}</p>`);
   }
   function orderText(d) {
     return d.suggestions.map((f) => `${nm(f)}: ${f.suggest}${f.supplier ? ` (${f.supplier})` : ''}`).join('\n');
@@ -252,8 +293,8 @@ export function initSmart(ctx) {
     document.getElementById('sm-copy-order')?.addEventListener('click', async () => {
       try { await navigator.clipboard.writeText(orderText(s.data)); toast(L('تم نسخ القائمة', 'List copied')); } catch { toast(orderText(s.data)); }
     });
-    document.getElementById('sm-print-order')?.addEventListener('click', () => printHtml(L('طلب شراء مقترح', 'Suggested purchase order'),
-      `<table><tbody>${s.data.suggestions.map((f) => `<tr><td>${esc(nm(f))}</td><td>${f.suggest}</td><td>${esc(f.supplier)}</td></tr>`).join('')}</tbody></table>`));
+    document.getElementById('sm-print-order')?.addEventListener('click', () => printHtml(LP('طلب شراء مقترح', 'Suggested purchase order'),
+      `<table><tbody>${s.data.suggestions.map((f) => `<tr><td>${esc(nmPrint(f))}</td><td>${f.suggest}</td><td>${esc(f.supplier)}</td></tr>`).join('')}</tbody></table>`));
     document.querySelectorAll('.sm-settle').forEach((i) => i.addEventListener('change', async () => {
       try {
         await api('PUT', '/api/settlements', { day: i.dataset.day, amount: Math.round(Number(i.value || 0) * 100) });
