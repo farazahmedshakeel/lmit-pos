@@ -233,11 +233,15 @@ export function initSmart(ctx) {
     const send = async () => {
       // Windows app: print straight to the chosen printer, without a pop-up window.
       if (isDesktopPOS() && window.snsDesktop?.printHtml) {
-        const widthMm = paper === 'a4' ? 210 : paper === '58' ? 58 : 80;
+        // Thermal reports print on the printable width (72mm/48mm), not the full roll width.
+        const widthMm = paper === 'a4' ? 210 : paper === '58' ? 48 : 72;
         const res = await printWithWindowsPrinter(styled, {
           deviceName: getWindowsPrinter(), widthMm, pageSize: paper === 'a4' ? 'A4' : null, jobKind: 'report',
         });
-        toast(res?.ok ? L('تم إرسال المستند للطباعة', 'Document sent to the printer') : (res?.error || L('تعذرت الطباعة', 'The print did not start')), !res?.ok);
+        const err = res?.code === 'receipt_needs_receipt_printer'
+          ? L('الطابعة المختارة طابعة ملصقات ولا تُستخدم للإيصالات. اختر طابعة إيصالات من الإعدادات ← الأجهزة والطابعات.', 'The selected printer is a label printer and is not used for receipts. Choose a receipt printer in Settings > Devices & printers.')
+          : (res?.error || L('تعذرت الطباعة', 'The print did not start'));
+        toast(res?.ok ? L('تم إرسال المستند للطباعة', 'Document sent to the printer') : err, !res?.ok);
         return;
       }
       // Plain web page: print in a hidden frame, so pop-up blockers never stop it.

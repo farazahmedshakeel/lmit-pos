@@ -176,14 +176,16 @@ function registerDesktopIpc() {
       if (!deviceName) {
         const labels = ranked.filter((p) => p.active && p.kind === 'label');
         if (labels.length === 1) deviceName = labels[0].name;
-        else return { ok: false, error: labels.length ? 'Choose a label printer in the Label designer.' : 'No label printer found. Install the label printer driver in Windows.' };
+        else return labels.length
+          ? { ok: false, code: 'choose_label_printer', error: 'Choose a label printer in the Label designer.' }
+          : { ok: false, code: 'no_label_printer', error: 'No label printer found. Install the label printer driver in Windows.' };
       } else if (chosen && (chosen.kind === '80' || chosen.kind === '58')) {
-        return { ok: false, error: 'The selected printer is a receipt printer. Choose a label printer in the Label designer.' };
+        return { ok: false, code: 'label_needs_label_printer', error: 'The selected printer is a receipt printer. Choose a label printer in the Label designer.' };
       }
     } else if (jobKind) {
       const chosen = ranked.find((p) => p.name === deviceName);
       if (chosen && chosen.kind === 'label') {
-        return { ok: false, error: 'The selected printer is a label printer. Choose a receipt printer in Settings > Printers.' };
+        return { ok: false, code: 'receipt_needs_receipt_printer', error: 'The selected printer is a label printer. Choose a receipt printer in Settings > Printers.' };
       }
       if (!deviceName) {
         // Pick a receipt printer, not a label printer, PDF printer or random Windows default.
@@ -227,8 +229,10 @@ function registerDesktopIpc() {
       await new Promise((resolve) => setTimeout(resolve, 150));
       // Measure the page at the real paper width. A receipt must use its full
       // height, otherwise the printer shrinks or clips it into a small slip.
+      // Measure the printed element, not documentElement: the hidden window is
+      // 1200px tall, so documentElement.scrollHeight is always at least that tall.
       const measuredMm = await win.webContents.executeJavaScript(
-        "Math.ceil(Math.max(document.body ? document.body.scrollHeight : 0, document.documentElement.scrollHeight) * 25.4 / 96)",
+        "(() => { const el = document.querySelector('#modal-root > .receipt') || document.querySelector('#modal-root > *') || document.body; if (!el) return 0; const r = el.getBoundingClientRect(); return Math.ceil(Math.max(el.scrollHeight || 0, r.height || 0) * 25.4 / 96); })()",
       ).catch(() => 0);
       let pageSize = requestedPageSize;
       if (!pageSize) {
