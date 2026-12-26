@@ -75,6 +75,7 @@ function render() {
       <td><div class="actions">
         <a class="btn line sm" href="${esc(url)}" target="_blank" rel="noopener">Open</a>
         <button class="btn line sm" data-edit-account="${tenant.id}">Edit account</button>
+        <button class="btn line sm" data-rename="${tenant.id}">Rename</button>
         <button class="btn line sm" data-subscription="${tenant.id}">Subscription</button>
         <button class="btn line sm" data-access="${tenant.id}">Access</button>
         <button class="btn line sm" data-reset="${tenant.id}">Password</button>
@@ -212,6 +213,7 @@ function render() {
     }));
   }
   $app.querySelectorAll('[data-edit-account]').forEach((b) => b.addEventListener('click', () => editAccount(Number(b.dataset.editAccount))));
+  $app.querySelectorAll('[data-rename]').forEach((b) => b.addEventListener('click', () => renameStore(Number(b.dataset.rename))));
   $app.querySelectorAll('[data-reset]').forEach((b) => b.addEventListener('click', () => resetPassword(Number(b.dataset.reset))));
   $app.querySelectorAll('[data-unbind]').forEach((b) => b.addEventListener('click', async () => {
     const tenant = state.tenants.find((x) => x.id === Number(b.dataset.unbind));
@@ -346,6 +348,37 @@ function editAccount(id) {
       render();
     } catch (e) {
       const err = document.getElementById('account-edit-err');
+      err.textContent = e.message; err.hidden = false;
+    }
+  });
+}
+
+function renameStore(id) {
+  const tenant = state.tenants.find((x) => x.id === id);
+  if (!tenant) return;
+  $modal.innerHTML = `<div class="modal-back"><div class="modal">
+    <h2>Rename store</h2>
+    <p class="muted">${esc(tenant.slug)} · The store owner cannot change this name.</p>
+    <form id="rename-form">
+      <label class="field"><span>Store name</span><input name="name" required maxlength="120" value="${esc(tenant.name || '')}"></label>
+      <div class="err" id="rename-err" hidden></div>
+      <div class="row" style="margin-top:12px">
+        <button class="btn" type="submit">Save name</button>
+        <button class="btn line" type="button" id="close-rename">Cancel</button>
+      </div>
+    </form>
+  </div></div>`;
+  document.getElementById('close-rename').addEventListener('click', () => { $modal.innerHTML = ''; });
+  document.getElementById('rename-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const name = String(new FormData(event.currentTarget).get('name') || '').trim();
+    try {
+      await api('POST', `/api/admin/tenants/${id}/name`, { name });
+      $modal.innerHTML = '';
+      await loadTenants();
+      render();
+    } catch (e) {
+      const err = document.getElementById('rename-err');
       err.textContent = e.message; err.hidden = false;
     }
   });

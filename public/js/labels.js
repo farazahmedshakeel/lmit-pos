@@ -7,6 +7,7 @@ const SIZES = { '50x30': [50, 30], '40x30': [40, 30], '38x25': [38, 25], '58x40'
 export function openLabelDesigner({ state, esc, openModal, closeModal, toast, money }) {
   const ar = state.lang === 'ar';
   const L = (a, e) => (ar ? a : e);
+  const labelAr = () => { const l = state.settings?.receipt?.lang; return (l === 'ar' || l === 'en' ? l : state.lang) === 'ar'; };
   const seller = state.settings?.seller || {};
   const products = state.products.filter((p) => p.active !== 0);
   const cfg = JSON.parse(localStorage.getItem('label_cfg') || 'null') || { size: '50x30', layout: 'roll', name: true, price: true, barcode: true, store: false, copies: 1, both: false, printer: '' };
@@ -14,7 +15,7 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
   const pick = new Set();
   let query = '';
 
-  const nameOf = (p) => (cfg.both ? `${p.name_ar}${p.name_en ? ` / ${p.name_en}` : ''}` : ar ? p.name_ar : p.name_en || p.name_ar);
+  const nameOf = (p) => (cfg.both ? `${p.name_ar}${p.name_en ? ` / ${p.name_en}` : ''}` : labelAr() ? p.name_ar : p.name_en || p.name_ar);
   const labelHtml = (p) => {
     const [w, h] = SIZES[cfg.size];
     const bars = cfg.barcode && p.barcode ? code128Svg(p.barcode, { height: 40 }) : '';
@@ -120,14 +121,15 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
           ? 'body{background:#e9e6dd;padding:6mm}.sheet{box-sizing:border-box;width:210mm;min-height:297mm;background:#fff;box-shadow:0 0 0 .2mm #bbb;margin:0 auto}.lb{outline:.2mm dashed #999}'
           : 'body{background:#e9e6dd;padding:4mm;display:flex;flex-direction:column;align-items:center}.lb{outline:.2mm dashed #999}')
         : '';
-      return `<!doctype html><html dir="${ar ? 'rtl' : 'ltr'}"><head><meta charset="utf-8"><title>${L('ملصقات', 'Labels')}</title><style>body{margin:0}${css}${pageCss}${guideCss}</style></head><body>${sheet ? `<div class="sheet">${labels}</div>` : labels}</body></html>`;
+      const pl = labelAr() ? 'ar' : 'en';
+      return `<!doctype html><html dir="${pl === 'ar' ? 'rtl' : 'ltr'}" lang="${pl}"><head><meta charset="utf-8"><title>${L('ملصقات', 'Labels')}</title><style>body{margin:0}${css}${pageCss}${guideCss}</style></head><body>${sheet ? `<div class="sheet">${labels}</div>` : labels}</body></html>`;
     };
     const html = makeHtml(false);
     if (getPreview('label')) {
       showPrintPreview({
         title: L('معاينة ملصقات الباركود', 'Barcode label preview'),
         html: makeHtml(true),
-        lang: ar ? 'ar' : 'en',
+        lang: labelAr() ? 'ar' : 'en',
         onPrint: () => { sendLabels(html, w, h, sheet); },
       });
       return;

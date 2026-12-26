@@ -215,7 +215,9 @@ const DEFAULT_SETTINGS = {
     show_customer: false, show_branch: true, show_vat_no: true, show_crn: false, show_address: true,
     show_phone: true, show_email: false, show_item_sku: false, show_payment: true, show_barcode: false,
     phone: '', thank_you_ar: '', thank_you_en: '',
+    margin_top: 0, margin_right: 0, margin_bottom: 0, margin_left: 0,
   },
+  ui: { font_size: 'normal' },
   prefix: 'SNS',
 };
 
@@ -533,7 +535,16 @@ export class Pos extends DurableObject {
     const receipt = { ...DEFAULT_SETTINGS.receipt, ...this.getSetting('receipt') };
     if (!['80', '58', 'a4'].includes(receipt.width)) receipt.width = '80';
     if (!['auto', 'ar', 'en'].includes(receipt.lang)) receipt.lang = 'auto';
+    for (const key of ['margin_top', 'margin_right', 'margin_bottom', 'margin_left']) {
+      const n = Number(receipt[key]);
+      receipt[key] = Number.isFinite(n) ? Math.max(0, Math.min(20, Math.round(n * 10) / 10)) : 0;
+    }
     return receipt;
+  }
+  uiSettings() {
+    const ui = { ...DEFAULT_SETTINGS.ui, ...this.getSetting('ui') };
+    if (!['normal', 'large', 'xlarge'].includes(ui.font_size)) ui.font_size = 'normal';
+    return ui;
   }
   parseJson(text, fallback = null) {
     if (text === null || text === undefined || text === '') return fallback;
@@ -734,6 +745,17 @@ export class Pos extends DurableObject {
     if (!row) throw { status: 404, code: 'not_found', message: 'This computer has not asked for access yet.' };
     return { ok: true, status: row.status, device: row };
   }
+  async adminSetName(name) {
+    const clean = String(name ?? '').trim().slice(0, 120);
+    if (!clean) throw new Error('Store name is required.');
+    const seller = { ...DEFAULT_SETTINGS.seller, ...this.getSetting('seller') };
+    const oldName = seller.name;
+    this.setSetting('seller', { ...seller, name: clean });
+    const only = this.all('SELECT id,name FROM branches');
+    if (only.length === 1 && (only[0].name === oldName || ['SnS POS', 'Main branch'].includes(only[0].name)))
+      this.sql.exec('UPDATE branches SET name=? WHERE id=?', clean, only[0].id);
+    return { ok: true, name: clean };
+  }
   adminRequests() {
     return this.all("SELECT * FROM change_requests WHERE status='pending' ORDER BY id");
   }
@@ -854,9 +876,16 @@ export class Pos extends DurableObject {
         if (maxSeq) this.setSetting('sequence', maxSeq);
       }
       if (settings) {
-        for (const key of ['seller', 'store', 'receipt', 'alerts']) {
-          if (settings[key] && typeof settings[key] === 'object')
-            this.setSetting(key, { ...(DEFAULT_SETTINGS[key] || {}), ...settings[key] });
+        for (const key of ['seller', 'store', 'receipt', 'alerts', 'ui']) {
+          if (settings[key] && typeof settings[key] === 'object') {
+            const merged = { ...(DEFAULT_SETTINGS[key] || {}), ...settings[key] };
+            // The store name belongs to the platform administrator once it is set.
+            if (key === 'seller') {
+              const currentName = this.getSetting('seller')?.name;
+              if (currentName && currentName !== DEFAULT_SETTINGS.seller.name) merged.name = currentName;
+            }
+            this.setSetting(key, merged);
+          }
         }
         if (typeof settings.prefix === 'string' && settings.prefix.trim())
           this.setSetting('prefix', this.vStr(settings.prefix, 'prefix', { max: 12 }) || 'SNS');
@@ -1501,7 +1530,7 @@ export class Pos extends DurableObject {
         const store = { ...DEFAULT_SETTINGS.store, ...this.getSetting('store') };
         const receipt = this.receiptSettings();
         return json({
-          settings: { seller, store, receipt, prefix: this.getSetting('prefix') || 'SNS', alerts: this.alertSettings() },
+          settings: { seller, store, receipt, ui: this.uiSettings(), prefix: this.getSetting('prefix') || 'SNS', alerts: this.alertSettings() },
           branches: this.all('SELECT id,name,phone,address,active FROM branches ORDER BY id'),
         });
       }
@@ -1513,8 +1542,13 @@ export class Pos extends DurableObject {
           const logo = this.vStr(body.seller.logo ?? current.logo ?? '', 'seller.logo', { max: 160_000 });
           if (logo && !/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(logo))
             throw { status: 400, code: 'invalid', message: 'seller.logo must be a PNG, JPEG or WebP image.' };
+          // The store name is owned by the platform administrator once it is set.
+          const nameLocked = !!String(current.name || '').trim() && current.name !== DEFAULT_SETTINGS.seller.name;
+          const nextName = nameLocked
+            ? current.name
+            : this.vStr(body.seller.name ?? current.name, 'seller.name', { max: 120, req: true });
           this.setSetting('seller', {
-            name: this.vStr(body.seller.name ?? current.name, 'seller.name', { max: 120, req: true }),
+            name: nextName,
             vat: this.vStr(body.seller.vat ?? current.vat, 'seller.vat', { max: 20 }),
             crn: this.vStr(body.seller.crn ?? current.crn ?? '', 'seller.crn', { max: 20 }),
             branch_name: this.vStr(body.seller.branch_name ?? current.branch_name ?? '', 'seller.branch_name', { max: 80 }),
@@ -1565,6 +1599,10 @@ export class Pos extends DurableObject {
           }
           this.setSetting('alerts', next);
         }
+        if (body.ui) {
+          const cur = this.uiSettings();
+          this.setSetting('ui', { ...cur, font_size: ['normal', 'large', 'xlarge'].includes(body.ui.font_size) ? body.ui.font_size : cur.font_size });
+        }
         if (body.receipt) {
           const current = this.receiptSettings();
           const r = body.receipt;
@@ -1598,13 +1636,18 @@ export class Pos extends DurableObject {
             show_item_sku: r.show_item_sku ?? current.show_item_sku,
             show_payment: r.show_payment ?? current.show_payment,
             show_barcode: r.show_barcode ?? current.show_barcode,
+            ...Object.fromEntries(['margin_top', 'margin_right', 'margin_bottom', 'margin_left'].map((key) => {
+              const n = Number(r[key] ?? current[key] ?? 0);
+              return [key, Number.isFinite(n) ? Math.max(0, Math.min(20, Math.round(n * 10) / 10)) : 0];
+            })),
           });
         }
         if (body.seller?.name) {
-          // The first branch is created before the store has a name; keep it in step until the owner renames it.
+          // The first branch is created before the store has a name; keep it in step with the saved store name.
+          const saved = { ...DEFAULT_SETTINGS.seller, ...this.getSetting('seller') };
           const only = this.all('SELECT id,name FROM branches');
-          if (only.length === 1 && ['SnS POS', 'Main branch'].includes(only[0].name))
-            this.sql.exec('UPDATE branches SET name=? WHERE id=?', String(body.seller.name).slice(0, 120), only[0].id);
+          if (only.length === 1 && ['SnS POS', 'Main branch'].includes(only[0].name) && saved.name && saved.name !== DEFAULT_SETTINGS.seller.name)
+            this.sql.exec('UPDATE branches SET name=? WHERE id=?', String(saved.name).slice(0, 120), only[0].id);
         }
         if (body.prefix !== undefined) this.setSetting('prefix', this.vStr(body.prefix, 'prefix', { max: 12, req: true }) || 'SNS');
         void user;
@@ -1613,15 +1656,15 @@ export class Pos extends DurableObject {
         const receipt = this.receiptSettings();
         const account = this.getSetting('account') || {};
         return json({
-          settings: { seller, store, receipt, prefix: this.getSetting('prefix') || 'SNS', alerts: this.alertSettings() },
+          settings: { seller, store, receipt, ui: this.uiSettings(), prefix: this.getSetting('prefix') || 'SNS', alerts: this.alertSettings() },
           account: { email: account.email || '' },
         });
       }
     }
     if (method === 'POST' && path === '/api/password') {
       const user = await this.requireUser(request);
-      if (user.employeeId)
-        throw { status: 403, code: 'owner_only', message: 'Only the store owner can change the sign-in password.' };
+      // Sign-in passwords are changed only from the platform admin panel.
+      throw { status: 403, code: 'admin_only', message: 'Passwords are changed from the admin panel only.' };
       if (!this.rateLimit(`password:${this.clientIp(request)}`, 10, 15 * 60000))
         throw { status: 429, code: 'slow_down', message: 'Too many tries. Wait a bit.' };
       const body = await this.readBody(request);
@@ -1803,6 +1846,7 @@ export class Pos extends DurableObject {
           seller: { ...DEFAULT_SETTINGS.seller, ...this.getSetting('seller') },
           store: { ...DEFAULT_SETTINGS.store, ...this.getSetting('store') },
           receipt: this.receiptSettings(),
+          ui: this.uiSettings(),
           prefix: this.getSetting('prefix') || 'SNS',
         },
       });
@@ -3983,7 +4027,7 @@ export class Platform extends DurableObject {
       const result = await stub.adminClearProducts();
       return json({ ok: true, ...result });
     }
-    const tenantAction = /^\/api\/admin\/tenants\/(\d+)\/(password|active|backup|features|subscription|account|unbind)$/.exec(path);
+    const tenantAction = /^\/api\/admin\/tenants\/(\d+)\/(password|name|active|backup|features|subscription|account|unbind)$/.exec(path);
     if (tenantAction) {
       const tenant = this.one('SELECT * FROM tenants WHERE id=?', Number(tenantAction[1]));
       if (!tenant) throw { status: 404, code: 'not_found', message: 'Store not found.' };
@@ -4007,6 +4051,14 @@ export class Platform extends DurableObject {
         if (password.length < 8) throw { status: 400, code: 'weak_password', message: 'Use at least 8 characters.' };
         await stub.adminSetPassword(password);
         return json({ ok: true, password });
+      }
+      if (tenantAction[2] === 'name' && method === 'POST') {
+        const body = await this.readBody(request);
+        const name = this.vStr(body.name, 'Store name', { max: 120, req: true });
+        await stub.adminSetName(name);
+        this.sql.exec('UPDATE tenants SET name=? WHERE id=?', name, tenant.id);
+        const updated = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,sub_number,created_at,category FROM tenants WHERE id=?', tenant.id);
+        return json({ ok: true, tenant: tenantSummary(updated) });
       }
       if (tenantAction[2] === 'subscription' && method === 'POST') {
         const body = await this.readBody(request);

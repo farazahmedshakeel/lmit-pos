@@ -14,6 +14,10 @@
 @font-face { font-family: 'IBM Plex Sans Arabic'; src: url('/fonts/plex-arabic-500.woff') format('woff'); font-weight: 500; font-display: swap; unicode-range: U+0600-06FF, U+0750-077F, U+FB50-FDFF, U+FE70-FEFF; }
 @font-face { font-family: 'IBM Plex Sans Arabic'; src: url('/fonts/plex-arabic-600.woff') format('woff'); font-weight: 600 700; font-display: swap; unicode-range: U+0600-06FF, U+0750-077F, U+FB50-FDFF, U+FE70-FEFF; }
 * { box-sizing: border-box; }
+/* Optional larger UI text, saved on this device and in the backup. */
+html.ui-font-large { zoom: 1.1; }
+html.ui-font-xlarge { zoom: 1.22; }
+@media print { html.ui-font-large, html.ui-font-xlarge { zoom: 1; } }
 html, body { margin: 0; padding: 0; }
 body { background: var(--cream-50); color: var(--ink); font: 15px/1.55 'Jost', 'IBM Plex Sans Arabic', system-ui, 'Segoe UI', Tahoma, sans-serif; }
 body[dir="ltr"] { text-align: left; }
@@ -167,9 +171,12 @@ table.list tr.voided td { opacity: .55; text-decoration: line-through; }
 .receipt[dir="ltr"] { text-align: left; }
 .receipt[dir="rtl"] { text-align: right; }
 .receipt { background: #fff; margin: 0 auto; padding: 18px 20px; color: #000; border: 1px dashed #bbb; -webkit-print-color-adjust: exact; print-color-adjust: exact; font-variant-numeric: tabular-nums; }
-.receipt.w80 { width: 80mm; max-width: 100%; font-size: 12.5px; padding: 14px 17px; }
-.receipt.w58 { width: 58mm; max-width: 100%; font-size: 11.5px; padding: 10px 11px; }
-.receipt.wa4 { width: 210mm; max-width: 100%; min-height: 297mm; padding: 12mm; font-size: 12px; border-style: solid; }
+.receipt.w80 { width: 80mm; max-width: 100%; font-size: 12.5px;
+  padding: calc(14px + var(--rm-t, 0mm)) calc(17px + var(--rm-r, 0mm)) calc(14px + var(--rm-b, 0mm)) calc(17px + var(--rm-l, 0mm)); }
+.receipt.w58 { width: 58mm; max-width: 100%; font-size: 11.5px;
+  padding: calc(10px + var(--rm-t, 0mm)) calc(11px + var(--rm-r, 0mm)) calc(10px + var(--rm-b, 0mm)) calc(11px + var(--rm-l, 0mm)); }
+.receipt.wa4 { width: 210mm; max-width: 100%; min-height: 297mm; font-size: 12px; border-style: solid;
+  padding: calc(12mm + var(--rm-t, 0mm)) calc(12mm + var(--rm-r, 0mm)) calc(12mm + var(--rm-b, 0mm)) calc(12mm + var(--rm-l, 0mm)); }
 .receipt.f-s { font-size: 10.5px; } .receipt.f-l { font-size: 15px; }
 .receipt .r-center { text-align: center; }
 .receipt .r-title { font-weight: 800; margin: 6px 0 2px; }
@@ -299,7 +306,10 @@ table.list tr.voided td { opacity: .55; text-decoration: line-through; }
   .modal { border: 0; padding: 0; max-width: none; overflow: visible; }
   .no-print { display: none !important; }
   .receipt { border: 0; }
-  .receipt.w80 { width: 80mm !important; }
+  /* 80mm paper has about 72mm of printable width. Fit the receipt inside it so the sides are never cut. */
+  .receipt.w80 { width: calc(72mm - var(--rm-l, 0mm) - var(--rm-r, 0mm)) !important; max-width: none !important;
+    margin-left: calc(4mm + var(--rm-l, 0mm)) !important; margin-right: calc(4mm + var(--rm-r, 0mm)) !important;
+    padding: calc(2mm + var(--rm-t, 0mm)) 0 calc(2mm + var(--rm-b, 0mm)) 0 !important; overflow: hidden; }
   .receipt.w58 { width: 58mm !important; }
   .receipt.wa4 { width: auto !important; max-width: none !important; min-height: 0 !important; padding: 0 !important; border: 0 !important; }
 }

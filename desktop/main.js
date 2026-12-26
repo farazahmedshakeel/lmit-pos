@@ -30,6 +30,13 @@ let mainWindow = null;
 let localServer = null;
 let serverClosed = false;
 
+// Native message boxes and the hidden print window can leave the POS window
+// without keyboard focus on Windows. Put focus back so typed forms keep working.
+function focusMain() {
+  if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || mainWindow.isMinimized()) return;
+  try { mainWindow.focus(); mainWindow.webContents.focus(); } catch { /* ignore */ }
+}
+
 function resolveDataDir() {
   if (process.env.SNS_DATA_DIR) return process.env.SNS_DATA_DIR;
   const candidates = [];
@@ -77,14 +84,15 @@ function buildMenu() {
       submenu: [
         {
           label: `About ${appTitle}`,
-          click: () => {
-            dialog.showMessageBox(mainWindow, {
+          click: async () => {
+            await dialog.showMessageBox(mainWindow, {
               type: 'info',
               title: `About ${appTitle}`,
               message: `${appTitle} ${app.getVersion()}`,
               detail: `Offline supermarket point of sale.\nAll sales, stock, reports and backups are stored on this computer.${isTest ? '\nTest edition: no sign-in is needed.' : ''}`,
               buttons: ['OK'],
             });
+            focusMain();
           },
         },
       ],
@@ -163,15 +171,19 @@ function registerDesktopIpc() {
         if (best) deviceName = best.name;
       } catch { /* use the Windows default printer */ }
     }
+    const wasFocused = !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused();
     const win = new BrowserWindow({
       width: contentPx,
       height: 1200,
       useContentSize: true,
       frame: false,
       show: false,
+      focusable: false,
+      skipTaskbar: true,
       title: 'SnS PoS print',
-      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: false },
+      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: false, backgroundThrottling: false },
     });
+    win.setMenuBarVisibility(false);
     const tmpFile = path.join(app.getPath('temp'), `sns-print-${Date.now()}-${Math.random().toString(36).slice(2)}.html`);
     try {
       // Write a temp file instead of a data URL so long label rolls also print.
@@ -232,6 +244,8 @@ function registerDesktopIpc() {
     } finally {
       if (!win.isDestroyed()) win.destroy();
       try { fs.rmSync(tmpFile, { force: true }); } catch { /* ignore */ }
+      // The hidden print window must never leave the forms without keyboard focus.
+      if (wasFocused) focusMain();
     }
   });
 }
@@ -259,6 +273,7 @@ function createWindow(baseUrl) {
   win.once('ready-to-show', () => {
     win.maximize();
     win.show();
+    win.focus();
   });
   win.on('closed', () => { mainWindow = null; });
   // Windows shutdown/logoff does not always reach will-quit. Save a backup now.
@@ -285,7 +300,8 @@ if (!gotLock) {
   app.on('second-instance', () => {
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.focus();
+      if (!mainWindow.isVisible()) mainWindow.show();
+      focusMain();
     }
   });
 

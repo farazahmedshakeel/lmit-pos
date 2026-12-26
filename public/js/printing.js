@@ -171,7 +171,7 @@ export function initPrinting(ctx) {
     return lang === 'auto' ? (state.lang === 'ar' ? 'ar' : 'en') : lang;
   }
   function payLabel(method) {
-    const map = ar()
+    const map = receiptLang() === 'ar'
       ? { cash: 'نقداً', card: 'بطاقة', mada: 'مدى', transfer: 'تحويل', credit: 'آجل', split: 'مقسّم', other: 'أخرى' }
       : { cash: 'Cash', card: 'Card', mada: 'Mada', transfer: 'Transfer', credit: 'Credit', split: 'Split', other: 'Other' };
     return map[method] || method || '';
@@ -204,6 +204,7 @@ export function initPrinting(ctx) {
     if (sale.note) meta.push({ label: label('ملاحظة', 'Note'), value: sale.note });
     return {
       kind: type,
+      lang,
       title,
       copy_label: duplicate ? label('نسخة مكررة', 'DUPLICATE') : '',
       header: lang === 'ar' ? (receipt.header_ar || '') : (receipt.header_en || ''),
@@ -224,9 +225,11 @@ export function initPrinting(ctx) {
     };
   }
   function buildReportDoc(session, { type = 'register_report' } = {}) {
-    const label = (a, e) => (ar() ? a : e);
+    const lang = receiptLang();
+    const label = (a, e) => (lang === 'ar' ? a : e);
     return {
       kind: type,
+      lang,
       title: label('تقرير إغلاق الصندوق', 'REGISTER REPORT'),
       store: storeBlock(),
       invoice: { number: session.register ? `${session.register}` : '', iso: new Date(session.closed_at || Date.now()).toISOString() },
@@ -250,13 +253,15 @@ export function initPrinting(ctx) {
           { label: label('الفرق', 'Difference'), value: money(session.difference || 0), bold: true },
         ]),
       ],
-      footer: state.settings.receipt?.footer_ar && ar() ? state.settings.receipt.footer_ar : '',
+      footer: state.settings.receipt?.footer_ar && lang === 'ar' ? state.settings.receipt.footer_ar : '',
     };
   }
   function buildTestDoc() {
-    const label = (a, e) => (ar() ? a : e);
+    const lang = receiptLang();
+    const label = (a, e) => (lang === 'ar' ? a : e);
     return {
       kind: 'test',
+      lang,
       title: label('اختبار الطباعة', 'TEST RECEIPT'),
       store: storeBlock(),
       invoice: { number: 'TEST', iso: new Date().toISOString() },
@@ -270,9 +275,11 @@ export function initPrinting(ctx) {
     };
   }
   function buildKitchenDoc(ticket) {
+    const lang = receiptLang();
     return {
       kind: 'kitchen_ticket',
-      title: ticket?.title || (ar() ? 'تذكرة المطبخ' : 'KITCHEN TICKET'),
+      lang,
+      title: ticket?.title || (lang === 'ar' ? 'تذكرة المطبخ' : 'KITCHEN TICKET'),
       store: { ...storeBlock(), address: '', phone: '', vat: '', crn: '' },
       invoice: { number: ticket?.number || '', iso: new Date().toISOString() },
       meta: ticket?.meta || [],
@@ -315,7 +322,7 @@ export function initPrinting(ctx) {
     }
     text('------------------------------------------------');
     for (const row of doc.totals || []) if (row?.label !== undefined) text(`${row.label}: ${row.value ?? ''}`, { bold: !!row.bold });
-    if (doc.payment) text(`Payment: ${doc.payment}`);
+    if (doc.payment) text(`${doc.lang === 'ar' ? 'الدفع' : 'Payment'}: ${doc.payment}`);
     if (doc.note) text(doc.note);
     if (doc.footer) text(doc.footer, { align: 'center' });
     if (doc.footer2) text(doc.footer2, { align: 'center' });
@@ -362,7 +369,7 @@ export function initPrinting(ctx) {
     }
     text('------------------------------------------------');
     for (const row of doc.totals || []) if (row?.label !== undefined) text(`${row.label}: ${row.value ?? ''}`, { bold: !!row.bold });
-    if (doc.payment) text(`Payment: ${doc.payment}`);
+    if (doc.payment) text(`${doc.lang === 'ar' ? 'الدفع' : 'Payment'}: ${doc.payment}`);
     if (doc.footer) text(doc.footer, { align: 'center' });
     const copies = Math.max(1, Math.min(5, Number(printer.copies) || 1));
     let body = `<initialize/>${out.join('')}`;

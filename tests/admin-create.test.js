@@ -46,19 +46,22 @@ test('platform admin creates a store account and the owner can sign in', async (
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-admin-create-'));
   const platformSqlite = await openSqlite(path.join(dir, 'platform.sqlite'));
   const stores = new Map();
+  const storeFor = async (name) => {
+    let store = stores.get(name);
+    if (!store) {
+      const sqlite = await openSqlite(path.join(dir, `${name}.sqlite`));
+      store = { sqlite, pos: new Pos(ctxOf(sqlite), {}) };
+      stores.set(name, store);
+    }
+    return store.pos;
+  };
   const env = {
     POS: {
       idFromName: (name) => name,
       get: (name) => ({
-        adminInit: async (args) => {
-          let store = stores.get(name);
-          if (!store) {
-            const sqlite = await openSqlite(path.join(dir, `${name}.sqlite`));
-            store = { sqlite, pos: new Pos(ctxOf(sqlite), {}) };
-            stores.set(name, store);
-          }
-          return store.pos.adminInit(args);
-        },
+        adminInit: async (args) => (await storeFor(name)).adminInit(args),
+        adminSetPassword: async (password) => (await storeFor(name)).adminSetPassword(password),
+        adminSetName: async (newName) => (await storeFor(name)).adminSetName(newName),
       }),
     },
   };
@@ -106,6 +109,11 @@ test('platform admin creates a store account and the owner can sign in', async (
     assert.equal(updated.data.tenant.plan, 'Pro');
     assert.equal(updated.data.tenant.amount, 50000);
 
+    // The admin panel can rename the store.
+    const renamed = await call('POST', `/api/admin/tenants/${created.data.tenant.id}/name`, { name: 'Renamed Store' });
+    assert.equal(renamed.status, 200, JSON.stringify(renamed.data));
+    assert.equal(renamed.data.tenant.name, 'Renamed Store');
+
     // The new store owner signs in with the email and password the admin set.
     const store = [...stores.values()][0];
     const login = await store.pos.fetch(new Request('https://store.test/api/login', {
@@ -114,7 +122,7 @@ test('platform admin creates a store account and the owner can sign in', async (
     }));
     assert.equal(login.status, 200, await login.text());
     const branch = store.sqlite.exec('SELECT name FROM branches ORDER BY id LIMIT 1').toArray()[0];
-    assert.equal(branch.name, 'Test Store', 'the default branch uses the store name');
+    assert.equal(branch.name, 'Renamed Store', 'the default branch uses the store name');
 
     // A blank password is generated and returned, so every store account is
     // created by the platform admin and nobody has to sign up on the store page.
@@ -132,6 +140,16 @@ test('platform admin creates a store account and the owner can sign in', async (
       body: JSON.stringify({ identifier: 'gen@store.local', secret: generated.data.password }),
     }));
     assert.equal(generatedLogin.status, 200, await generatedLogin.text());
+
+    // Password changes work from the admin panel, not from the store.
+    const reset = await call('POST', `/api/admin/tenants/${created.data.tenant.id}/password`, { password: 'newpass123' });
+    assert.equal(reset.status, 200, JSON.stringify(reset.data));
+    assert.equal(reset.data.password, 'newpass123');
+    const relog = await store.pos.fetch(new Request('https://store.test/api/login', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ identifier: 'owner@store.local', secret: 'newpass123' }),
+    }));
+    assert.equal(relog.status, 200, await relog.text());
   } finally {
     platformSqlite.close();
     for (const store of stores.values()) store.sqlite.close();

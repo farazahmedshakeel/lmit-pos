@@ -50,6 +50,10 @@ const $modal = document.getElementById('modal-root');
 let _smart = null;
 const smart = () => (_smart ||= initSmart({ state, esc, api, sar, toast, can, render: () => render() }));
 
+const UI_FONT_KEY = 'pos_ui_font';
+function uiFontSize() { try { const v = localStorage.getItem(UI_FONT_KEY); return ['normal', 'large', 'xlarge'].includes(v) ? v : 'normal'; } catch { return 'normal'; } }
+function setUiFontSize(v) { const size = ['normal', 'large', 'xlarge'].includes(v) ? v : 'normal'; try { localStorage.setItem(UI_FONT_KEY, size); } catch { /* ignore */ } return size; }
+function applyUiFont() { const v = uiFontSize(); const root = document.documentElement; root.classList.toggle('ui-font-large', v === 'large'); root.classList.toggle('ui-font-xlarge', v === 'xlarge'); }
 const T = {
   ar: {
     app: 'نقطة بيع SnS', dashboard: 'لوحة التحكم', pos: 'البيع', inventory: 'المنتجات والمخزون', sales: 'المبيعات',
@@ -128,7 +132,7 @@ const T = {
     sub_active: 'ساري', sub_ended: 'منتهي', sub_days_left: 'باقٍ {n} يوماً', sub_day_left: 'باقٍ يوم واحد',
     sub_none: 'بدون تاريخ انتهاء',
     contact_title: 'المبيعات والدعم', contact_note: 'لشراء أنظمة ERP أو لطلب الدعم داخل التطبيق.',
-    simplified: 'فاتورة ضريبية مبسطة', simplified_en: 'Simplified Tax Invoice',
+    simplified: 'فاتورة ضريبية مبسطة', simplified_en: 'Simplified Tax Invoice', refund_receipt: 'إشعار مرتجع', refund_receipt_en: 'Refund receipt',
     print: 'طباعة', close: 'إغلاق', back: 'عودة',
     vat_missing_warn: 'أضف الرقم الضريبي من الإعدادات ليصبح رمز QR صالحاً.',
     required: 'هذا الحقل مطلوب', saved: 'تم الحفظ', hash: 'بصمة السلسلة',
@@ -238,7 +242,7 @@ const T = {
     sub_active: 'Active', sub_ended: 'Expired', sub_days_left: '{n} days left', sub_day_left: '1 day left',
     sub_none: 'No expiry date',
     contact_title: 'Sales and support', contact_note: 'For ERP purchases or help in the app.',
-    simplified: 'فاتورة ضريبية مبسطة', simplified_en: 'Simplified Tax Invoice',
+    simplified: 'فاتورة ضريبية مبسطة', simplified_en: 'Simplified Tax Invoice', refund_receipt: 'إشعار مرتجع', refund_receipt_en: 'Refund receipt',
     print: 'Print', close: 'Close', back: 'Back',
     vat_missing_warn: 'Add the VAT number in Settings to make the QR valid.',
     required: 'This field is required', saved: 'Saved', hash: 'Chain hash',
@@ -344,7 +348,7 @@ Object.assign(T.ar, {
   pos_previous: 'فواتير سابقة', pos_cash_fund: 'إدارة الصندوق', pos_shortcuts: 'الاختصارات',
   pos_close_screen: 'إغلاق شاشة البيع', pos_select_all: 'تحديد الكل', pos_selected: 'محدد',
   pos_multi_edit: 'تعديل جماعي', pos_remove_selected: 'حذف المحدد',
-  pos_clear_confirm: 'هل تريد تفريغ الفاتورة الحالية؟', pos_remove_confirm: 'هل تريد حذف هذا الصنف من الفاتورة؟',
+  pos_clear_confirm: 'هل تريد تفريغ الفاتورة الحالية؟',
   pos_resume_replaces: 'سيتم حفظ الفاتورة الحالية كمعلقة ثم استئناف الفاتورة المختارة.',
   pos_held_search: 'ابحث في الفواتير المعلقة...', pos_held_created: 'وقت الإنشاء', pos_held_by: 'أنشأها',
   pos_held_contents: 'المحتويات', pos_nav_hint: 'التنقل بين النتائج والأسطر', pos_held_delete_confirm: 'هل تريد حذف الفاتورة المعلقة؟',
@@ -426,7 +430,7 @@ Object.assign(T.en, {
   pos_previous: 'Previous invoices', pos_cash_fund: 'Cash management', pos_shortcuts: 'Shortcuts',
   pos_close_screen: 'Close sales screen', pos_select_all: 'Select all', pos_selected: 'selected',
   pos_multi_edit: 'Multi-edit', pos_remove_selected: 'Remove selected',
-  pos_clear_confirm: 'Clear the current invoice?', pos_remove_confirm: 'Remove this item from the invoice?',
+  pos_clear_confirm: 'Clear the current invoice?',
   pos_resume_replaces: 'The current invoice will be held, then the selected invoice will resume.',
   pos_held_search: 'Search pending invoices...', pos_held_created: 'Created', pos_held_by: 'Created by',
   pos_held_contents: 'Contents', pos_nav_hint: 'Navigate results and rows', pos_held_delete_confirm: 'Delete this pending invoice?',
@@ -649,6 +653,7 @@ async function api(method, path, body, _retried = false) {
 
 // ---------- boot ----------
 async function boot() {
+  applyUiFont();
   document.documentElement.lang = state.lang;
   document.documentElement.dir = state.lang === 'ar' ? 'rtl' : 'ltr';
   const savedCsrf = localStorage.getItem(csrfKey);
@@ -738,6 +743,7 @@ async function loadData() {
   if (sup.suppliers) state.suppliers = sup.suppliers;
   if (p.branch?.id) state.branchId = p.branch.id;
   state.settings = applyLocalLogo(s.settings);
+  applyUiFont();
   if (s.account) state.account = s.account;
   if (Array.isArray(s.branches) && s.branches.length) state.branches = s.branches;
   const session = localStorage.getItem(csrfKey);
@@ -817,6 +823,7 @@ async function renderOnboardingLegacy() {
   const roles = state.permList.roles;
   const currencies = ['SAR', 'AED', 'KWD', 'QAR', 'BHD', 'OMR', 'EGP', 'USD'];
   const team = state.obTeam || 'none';
+  const nameLocked = !!(seller.name && seller.name !== 'SnS POS');
   $app.innerHTML = `
     <div class="onboard-wrap">
       <div class="onboard">
@@ -825,7 +832,8 @@ async function renderOnboardingLegacy() {
         <p class="muted">${t('onboard_sub')}</p>
         <form id="ob-form">
           <h2>${t('onboard_business')}</h2>
-          <label class="ob-field"><span class="req">${t('seller_name')}</span><input id="ob-name" maxlength="120" required value="${esc(seller.name || '')}"></label>
+          <label class="ob-field"><span class="req">${t('seller_name')}</span><input id="ob-name" maxlength="120" required value="${esc(seller.name || '')}" ${nameLocked ? 'disabled' : ''}></label>
+          ${nameLocked ? `<p class="muted">${setupText('اسم المتجر تحدده الإدارة ولا يمكن تغييره من هنا.', 'The store name is set by the administrator and cannot be changed here.')}</p>` : ''}
           <div class="ob-grid">
             <label class="ob-field"><span class="req">${t('vat_no')}</span><input id="ob-vat" maxlength="20" inputmode="numeric" value="${esc(seller.vat || '')}"></label>
             <label class="ob-field">${t('crn')}<input id="ob-crn" maxlength="20" inputmode="numeric" value="${esc(seller.crn || '')}"></label>
@@ -1033,6 +1041,7 @@ async function renderOnboarding() {
   const L = setupText;
   const se = state.settings?.seller || {};
   const st = state.settings?.store || {};
+  const nameLocked = !!(se.name && se.name !== 'SnS POS');
   const step = state.setup.step;
   if (step === 'printer') {
     try { const p = await api('GET', '/api/printers'); state.printers = p.printers || []; } catch { /* keep */ }
@@ -1063,7 +1072,8 @@ async function renderOnboarding() {
   } else if (step === 'business') {
     body = `${head(L('بيانات متجرك', 'Your store details'), L('نستخدم هذه البيانات في الفواتير والإيصالات.', 'We use these details on receipts and invoices.'))}
       <div class="err" id="su-err" hidden></div>
-      <label class="ob-field"><span class="req">${L('اسم المتجر', 'Store name')}</span><input id="su-name" maxlength="120" value="${esc(se.name || '')}" placeholder="${L('سوبرماركت النور', 'Al Noor Supermarket')}"></label>
+      <label class="ob-field"><span class="req">${L('اسم المتجر', 'Store name')}</span><input id="su-name" maxlength="120" value="${esc(se.name || '')}" placeholder="${L('سوبرماركت النور', 'Al Noor Supermarket')}" ${nameLocked ? 'disabled' : ''}></label>
+      ${nameLocked ? `<p class="muted">${L('اسم المتجر تحدده الإدارة ولا يمكن تغييره من هنا.', 'The store name is set by the administrator and cannot be changed here.')}</p>` : ''}
       <div class="ob-grid">
         <label class="ob-field">${L('الرقم الضريبي', 'VAT number')}<input id="su-vat" maxlength="20" inputmode="numeric" dir="ltr" value="${esc(se.vat || '')}"></label>
         <label class="ob-field">${L('المدينة', 'City')}<input id="su-city" maxlength="80" value="${esc(se.city || '')}"></label>
@@ -2083,8 +2093,8 @@ function viewPos() {
           ${payment === 'split' ? splitBlock(summary.total) : ''}
           ${payment === 'cash' ? `<div class="ord-cash">
             <label class="ord-paid-field"><span>${t('paid')}</span><input type="number" min="0" step="0.5" inputmode="decimal" id="cart-paid" value="${esc(state.cartPaid || '')}" placeholder="${money(summary.total)}"></label>
-            <div class="ord-cash-stat"><span>${t('pos_remaining')}</span><b class="${remaining ? 'due' : ''}">${money(remaining)}</b></div>
-            <div class="ord-cash-stat"><span>${t('change')}</span><b class="ok">${money(change)}</b></div>
+            <div class="ord-cash-stat"><span>${t('pos_remaining')}</span><b id="cart-remaining" class="${remaining ? 'due' : ''}">${money(remaining)}</b></div>
+            <div class="ord-cash-stat"><span>${t('change')}</span><b id="cart-change" class="ok">${money(change)}</b></div>
           </div>` : ''}
         </div>
 
@@ -2448,7 +2458,6 @@ function wirePos() {
   document.querySelectorAll('[data-note]').forEach((b) => b.addEventListener('click', () => lineNoteForm(Number(b.dataset.note))));
   document.querySelectorAll('[data-rm]').forEach((b) => b.addEventListener('click', () => {
     const i = Number(b.dataset.rm);
-    if (!confirm(t('pos_remove_confirm'))) return;
     const removed = state.cart.splice(i, 1)[0];
     if (removed) state.posSel = state.posSel.filter((id) => id !== removed.id);
     state.posActive = -1; state.focusScan = true; refreshPos();
@@ -2458,7 +2467,17 @@ function wirePos() {
   const note = document.getElementById('cart-note');
   if (note) note.addEventListener('input', () => { state.cartNote = note.value; });
   const paidBox = document.getElementById('cart-paid');
-  if (paidBox) paidBox.addEventListener('change', () => { state.cartPaid = paidBox.value; refreshPos(); });
+  if (paidBox) paidBox.addEventListener('input', () => {
+    state.cartPaid = paidBox.value;
+    const summary = cartSummary(state.cart, state.cartDiscount || 0, state.settings.store?.vat_enabled !== false);
+    const tendered = toHalalas(paidBox.value);
+    const remaining = tendered > 0 && tendered < summary.total ? summary.total - tendered : 0;
+    const change = tendered > summary.total ? tendered - summary.total : 0;
+    const remEl = document.getElementById('cart-remaining');
+    const chgEl = document.getElementById('cart-change');
+    if (remEl) { remEl.textContent = money(remaining); remEl.classList.toggle('due', remaining > 0); }
+    if (chgEl) chgEl.textContent = money(change);
+  });
   bindSplit();
   const paySelect = document.getElementById('cart-payment');
   if (paySelect) {
@@ -3006,12 +3025,18 @@ async function submitSale(extra = {}, opts = {}) {
     try { recovery?.clear(); } catch { /* ignore */ }
   } catch (e) {
     toast(e.message, true);
-    if (button) button.disabled = false;
   } finally {
     state.checkoutBusy = false;
-    if (button && document.body.contains(button)) {
-      button.disabled = !state.cart.length;
-      if (buttonLabel) buttonLabel.textContent = t('checkout');
+    const liveCheckout = document.getElementById('checkout');
+    if (liveCheckout) {
+      liveCheckout.disabled = !state.cart.length;
+      const label = liveCheckout.querySelector('span');
+      if (label) label.textContent = t('checkout');
+    }
+    const mobileCheckout = document.getElementById('pmb-checkout');
+    if (mobileCheckout) {
+      mobileCheckout.disabled = !state.cart.length;
+      mobileCheckout.textContent = t('checkout');
     }
   }
 }
@@ -3179,13 +3204,28 @@ function barcodeSvg(text) {
   const width = cursor + 10;
   return `<svg class="r-barcode" viewBox="0 0 ${width} 100" preserveAspectRatio="none" role="img" aria-label="${esc(raw)}"><rect width="${width}" height="100" fill="#fff"/><g fill="#000">${bars.join('')}</g></svg>`;
 }
+function receiptMargins(settings) {
+  const r = settings?.receipt || {};
+  const m = (v) => { const n = Number(v); return Number.isFinite(n) ? Math.max(0, Math.min(20, Math.round(n * 10) / 10)) : 0; };
+  return { t: m(r.margin_top), r: m(r.margin_right), b: m(r.margin_bottom), l: m(r.margin_left) };
+}
+function receiptLanguage(settings = state.settings) {
+  const l = settings?.receipt?.lang;
+  return l === 'ar' || l === 'en' ? l : state.lang;
+}
+function printLang() { return receiptLanguage(); }
+function printAr() { return printLang() === 'ar'; }
+function printT(k) { const table = T[printLang()] || T.en; return table[k] ?? k; }
 function receiptHtml(sale, items, settings) {
   const r = settings.receipt || {};
   const seller = settings.seller || {};
   const isA4 = r.width === 'a4';
   const w = isA4 ? 'wa4 a4-sheet' : (r.width === '58' ? 'w58' : 'w80');
   const f = r.font === 's' ? 'f-s' : r.font === 'l' ? 'f-l' : '';
-  const lang = ['ar', 'en'].includes(r.lang) ? r.lang : state.lang;
+  const lang = receiptLanguage(settings);
+  const margins = receiptMargins(settings);
+  const marginStyle = `--rm-t:${margins.t}mm;--rm-r:${margins.r}mm;--rm-b:${margins.b}mm;--rm-l:${margins.l}mm`;
+  const isReturn = sale.kind === 'return';
   const rt = (k) => T[lang][k] ?? k;
   const customer = sale.customer_id ? (state.customers || []).find((c) => c.id === sale.customer_id) : null;
   const branch = (state.branches || []).find((b) => b.id === sale.branch_id);
@@ -3212,7 +3252,9 @@ function receiptHtml(sale, items, settings) {
   const barcodeText = barcodeSource.toUpperCase().replace(/[^0-9A-Z\-. $/+%]/g, '').trim().slice(0, 40);
   const barcode = r.show_barcode === true && barcodeText ? barcodeSvg(barcodeText) : '';
   const thankYou = (lang === 'ar' ? r.thank_you_ar || r.footer_ar : r.thank_you_en || r.footer_en) || '';
-  const invoiceTitle = rt(lang === 'en' ? 'simplified_en' : 'simplified');
+  const invoiceTitle = isReturn
+    ? rt(lang === 'en' ? 'refund_receipt_en' : 'refund_receipt')
+    : rt(lang === 'en' ? 'simplified_en' : 'simplified');
   const phone = r.phone || seller.phone || settings.store?.phone || '';
   const classes = `receipt ${w} ${f} r-align-${align} r-space-${spacing} r-layout-${esc(r.layout || 'classic')} ${items.length > 24 ? 'r-dense' : ''}`;
 
@@ -3239,7 +3281,7 @@ function receiptHtml(sale, items, settings) {
     }
     if (sale.payment === 'credit') payments.push([rt('credit'), money(sale.total)]);
     return `
-  <div class="${classes} sns-invoice-a4" dir="${lang === 'ar' ? 'rtl' : 'ltr'}">
+  <div class="${classes} sns-invoice-a4" dir="${lang === 'ar' ? 'rtl' : 'ltr'}" style="${marginStyle}">
     <header class="a4-head">
       <div class="a4-brand">
         ${r.show_logo && logo ? `<div class="a4-logo"><img src="${esc(logo)}" alt="${esc(seller.name || '')}"></div>` : ''}
@@ -3288,7 +3330,7 @@ function receiptHtml(sale, items, settings) {
   }
 
   return `
-  <div class="${classes} sns-receipt-80" dir="${lang === 'ar' ? 'rtl' : 'ltr'}">
+  <div class="${classes} sns-receipt-80" dir="${lang === 'ar' ? 'rtl' : 'ltr'}" style="${marginStyle}">
     <div class="r-head r-logo-${logoPos}">
       ${r.show_logo && logo ? `<div class="r-logo"><img src="${esc(logo)}" alt="${esc(seller.name || '')}"></div>` : ''}
       <div class="r-name">${esc(seller.name || '')}</div>
@@ -3339,12 +3381,13 @@ function receiptHtml(sale, items, settings) {
     ${sale.status === 'voided' ? `<div class="r-center r-title" style="color:#b3362b">✕ ${esc(rt('voided'))} ✕</div>` : ''}
   </div>`;
 }
-function applyPrintPage(width, heightMm) {
+function applyPrintPage(width, heightMm, settings = state.settings) {
   document.getElementById('print-page')?.remove();
   const style = document.createElement('style');
   style.id = 'print-page';
+  const m = receiptMargins(settings);
   style.textContent = width === 'a4'
-    ? '@page { size: A4; margin: 12mm; }'
+    ? `@page { size: A4; margin: ${12 + m.t}mm ${12 + m.r}mm ${12 + m.b}mm ${12 + m.l}mm; }`
     : `@page { size: ${width === '58' ? 58 : 80}mm ${Math.max(60, Math.ceil(Number(heightMm) || 160))}mm; margin: 0; }`;
   document.head.appendChild(style);
 }
@@ -3369,12 +3412,27 @@ async function waitForReceiptAssets(root) {
 }
 async function printReceiptDocument(settings, root) {
   await waitForReceiptAssets(root);
-  if (settings.receipt?.width === 'a4') applyPrintPage('a4');
-  else applyPrintPage(settings.receipt?.width === '58' ? '58' : '80', receiptPageHeightMm(root));
+  if (settings.receipt?.width === 'a4') applyPrintPage('a4', 0, settings);
+  else applyPrintPage(settings.receipt?.width === '58' ? '58' : '80', receiptPageHeightMm(root), settings);
   await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   window.print();
 }
 let receiptCssCache = null;
+async function loadAppCss() {
+  if (receiptCssCache) return receiptCssCache;
+  const res = await fetch('/css/app.css');
+  const css = await res.text();
+  receiptCssCache = css
+    .replace(/url\('\/fonts\//g, `url('${location.origin}/fonts/`)
+    .replace(/url\("\/fonts\//g, `url("${location.origin}/fonts/`);
+  return receiptCssCache;
+}
+async function standalonePageHtml(innerHtml) {
+  const css = await loadAppCss();
+  const m = receiptMargins(state.settings);
+  const lang = printLang();
+  return `<!doctype html><html dir="${lang === 'ar' ? 'rtl' : 'ltr'}" lang="${lang}"><head><meta charset="utf-8"><style>${css}\n@page{size:A4;margin:${12 + m.t}mm ${12 + m.r}mm ${12 + m.b}mm ${12 + m.l}mm}html,body{margin:0;padding:0;background:#fff}.no-print{display:none!important}</style></head><body><div id="modal-root">${innerHtml}</div></body></html>`;
+}
 async function standaloneReceiptHtml(settings, root) {
   if (!root) return '';
   if (!receiptCssCache) {
@@ -3386,7 +3444,8 @@ async function standaloneReceiptHtml(settings, root) {
   }
   const raw = settings.receipt?.width;
   const width = raw === 'a4' ? 210 : raw === '58' ? 58 : 80;
-  const pageCss = width === 210 ? '@page{size:A4;margin:10mm}' : `@page{size:${width}mm auto;margin:0}`;
+  const m = receiptMargins(settings);
+  const pageCss = width === 210 ? `@page{size:A4;margin:${10 + m.t}mm ${10 + m.r}mm ${10 + m.b}mm ${10 + m.l}mm}` : `@page{size:${width}mm auto;margin:0}`;
   const bodyCss = width === 210 ? 'html,body{margin:0;padding:0;background:#fff}' : `html,body{width:${width}mm;margin:0;padding:0;background:#fff} .receipt{margin:0;border:0!important;box-shadow:none!important}`;
   // The app print CSS hides every body child except #modal-root, so keep the
   // standalone receipt inside that wrapper and force it visible for printing.
@@ -3444,15 +3503,15 @@ function showReceipt(sale, items, autoPrint = false, settings = state.settings) 
   <div class="modal-back"><div class="modal ${settings.receipt?.width === 'a4' ? 'modal-wide' : ''}">
     <div class="row no-print" style="margin-bottom:10px">
       <h2 class="grow">${t('number')} ${esc(sale.number)}</h2>
-      ${sale.status === 'completed' && !(Number(sale.refunded) > 0) ? `<button class="btn danger sm" id="void-btn">${t('void')}</button>` : ''}
-      <button class="btn line sm" id="copy-btn">${state.lang === 'ar' ? 'نسخة مكررة' : 'Duplicate'}</button>
+      ${sale.status === 'completed' && sale.kind !== 'return' && !(Number(sale.refunded) > 0) ? `<button class="btn danger sm" id="void-btn">${t('void')}</button>` : ''}
+      ${sale.kind === 'return' ? '' : `<button class="btn line sm" id="copy-btn">${state.lang === 'ar' ? 'نسخة مكررة' : 'Duplicate'}</button>`}
       <button class="btn brass" id="print-btn">${t('print')}</button>
       <button class="btn line" id="close-btn">${t('close')}</button>
     </div>
     ${receiptHtml(sale, items, settings)}
   </div></div>`;
   const receiptRoot = $modal.querySelector('.receipt');
-  const syncPrintPage = () => applyPrintPage(settings.receipt?.width, receiptPageHeightMm(receiptRoot));
+  const syncPrintPage = () => applyPrintPage(settings.receipt?.width, receiptPageHeightMm(receiptRoot), settings);
   syncPrintPage();
   if (settings.receipt?.width !== 'a4' && receiptRoot) {
     requestAnimationFrame(syncPrintPage);
@@ -3489,7 +3548,7 @@ function showReceipt(sale, items, autoPrint = false, settings = state.settings) 
     try {
       // Network printer configured for the branch: send through the printing service.
       // Without one, keep the existing browser print flow unchanged.
-      const net = printing ? await printing.printSaleReceipt(sale, items, { duplicate: !!opts.duplicate }) : { fallback: true };
+      const net = printing ? await printing.printSaleReceipt(sale, items, { duplicate: !!opts.duplicate, type: sale.kind === 'return' ? 'refund' : 'receipt' }) : { fallback: true };
       if (net.fallback) { await browserPrint(); return; }
       if (net.ok) {
         toast(net.duplicate ? net.message : (state.lang === 'ar' ? 'تمت الطباعة' : 'Printed'));
@@ -3769,28 +3828,44 @@ function showPrintTable(title, headers, rows) {
     </div>
   </div></div>`;
   document.getElementById('pt-close').addEventListener('click', () => { $modal.innerHTML = ''; });
-  document.getElementById('pt-print').addEventListener('click', () => {
-    const html = `<!doctype html><html dir="${state.lang === 'ar' ? 'rtl' : 'ltr'}"><head><meta charset="utf-8"><title>${esc(title)}</title>
-      <style>@page{size:A4;margin:12mm}body{font-family:'IBM Plex Sans Arabic',system-ui,sans-serif;color:#111;font-size:12px}
-      h1{font-size:17px;margin:0 0 8px}table{width:100%;border-collapse:collapse;margin-top:8px}
-      th,td{border-bottom:1px solid #ccc;padding:5px 6px;text-align:start}th{background:#f4f1ea}</style></head><body>
-      <h1>${esc(title)}</h1>
-      <table><thead><tr>${head}</tr></thead><tbody>${body || `<tr><td colspan="${headers.length}">-</td></tr>`}</tbody></table>
-      </body></html>`;
-    openPaperPrint(html, true);
+  document.getElementById('pt-print').addEventListener('click', async () => {
+    if (window.snsDesktop?.printHtml && printing?.isDesktop?.()) {
+      try {
+        const card = $modal.querySelector('.card');
+        const html = await standalonePageHtml(card ? card.outerHTML : '');
+        const res = await printing.printWithWindowsPrinter(html, { deviceName: '', widthMm: 210, pageSize: 'A4' });
+        if (res?.ok) toast(state.lang === 'ar' ? 'تمت الطباعة' : 'Printed');
+        else toast(res?.error || (state.lang === 'ar' ? 'تعذرت الطباعة.' : 'The print did not start.'), true);
+      } catch (e) { toast(e?.message || (state.lang === 'ar' ? 'تعذرت الطباعة.' : 'The print did not start.'), true); }
+      return;
+    }
+    const paper = await pickPaper(state.lang);
+    if (!paper) return;
+    const css = paper === 'a4' ? '' : thermalCss(paper, true, '#modal-root');
+    const dirCss = `#modal-root{direction:${printAr() ? 'rtl' : 'ltr'}}`;
+    const st = document.createElement('style');
+    st.textContent = paper === 'a4'
+      ? `@media print{${dirCss}}`
+      : `@media print{@page{size:${paper}mm auto;margin:0}#modal-root .card{padding:3mm!important;border:0!important;box-shadow:none!important}${dirCss}${css}}`;
+    document.head.appendChild(st);
+    const cleanup = () => { st.remove(); window.removeEventListener('afterprint', cleanup); };
+    window.addEventListener('afterprint', cleanup);
+    window.print();
   });
 }
 
 function showPriceList() {
   const products = state.products.filter((p) => p.active);
-  showPrintTable(t('price_list'), [t('barcode'), t('name_ar'), t('unit'), t('price')],
-    products.map((p) => [esc(p.barcode || '-'), esc(state.lang === 'ar' ? p.name_ar : p.name_en || p.name_ar), esc(p.unit || '-'), money(p.price || 0)]));
+  const pa = printAr();
+  showPrintTable(printT('price_list'), [printT('barcode'), printT('name_ar'), printT('unit'), printT('price')],
+    products.map((p) => [esc(p.barcode || '-'), esc(pa ? p.name_ar : p.name_en || p.name_ar), esc(p.unit || '-'), money(p.price || 0)]));
 }
 
 function showInventoryPrint() {
   const products = state.products.filter((p) => p.active);
-  showPrintTable(t('inventory'), [t('barcode'), t('name_ar'), t('category'), t('unit'), t('cost'), t('price'), t('stock'), t('expiry')],
-    products.map((p) => [esc(p.barcode || '-'), esc(state.lang === 'ar' ? p.name_ar : p.name_en || p.name_ar), esc(p.category || '-'), esc(p.unit || '-'), money(p.cost || 0), money(p.price || 0), String(p.stock), esc(p.expiry || '-')]));
+  const pa = printAr();
+  showPrintTable(printT('inventory'), [printT('barcode'), printT('name_ar'), printT('category'), printT('unit'), printT('cost'), printT('price'), printT('stock'), printT('expiry')],
+    products.map((p) => [esc(p.barcode || '-'), esc(pa ? p.name_ar : p.name_en || p.name_ar), esc(p.category || '-'), esc(p.unit || '-'), money(p.cost || 0), money(p.price || 0), String(p.stock), esc(p.expiry || '-')]));
 }
 
 async function loadSampleProducts() {
@@ -4152,7 +4227,22 @@ async function returnForm(saleId) {
       await loadData();
       await loadSales();
       render();
-      toast(`${t('refunded')} · ${res.return?.number || money(res.return?.total || 0)}`);
+      const ret = res.return || {};
+      const retItems = (res.items || []).map((it) => ({
+        name_ar: it.name_ar || '', name_en: it.name_en || '', qty: it.qty,
+        price: Number(it.price) || 0, line_total: Number(it.line_total) || (Number(it.price) || 0) * (Number(it.qty) || 0),
+      }));
+      if (ret.number) {
+        const refundSale = {
+          id: null, kind: 'return', number: ret.number, iso: new Date(ret.ts || Date.now()).toISOString(),
+          cashier: ret.employee || state.user?.name || '', payment: ret.refund_method || 'cash',
+          gross: Number(ret.total) || 0, discount: 0, net: ret.net ?? Math.max(0, (Number(ret.total) || 0) - (Number(ret.vat) || 0)),
+          vat: Number(ret.vat) || 0, total: Number(ret.total) || 0, paid: 0, change_due: 0, qr: '', status: 'return', branch_id: state.branchId,
+        };
+        const preview = printing && printing.getPrintMode && printing.getPrintMode() === 'preview';
+        showReceipt(refundSale, retItems, !preview);
+      }
+      toast(`${t('refunded')} · ${ret.number || money(ret.total || 0)}`);
     } catch (e) { modalError('ret-err', e); save.disabled = false; }
   });
 }
@@ -4251,6 +4341,7 @@ function viewSettings() {
   const st = s.store || {};
   const r = s.receipt || {};
   const activeTab = state.settingsTab || 'store';
+  const nameLocked = !!(seller.name && seller.name !== 'SnS POS');
   const panel = (tab) => `settings-panel${tab === activeTab ? ' is-active' : ''}`;
   const tabBtn = (key, label) => `<button type="button" data-stab="${key}" class="${key === activeTab ? 'is-active' : ''}" aria-pressed="${key === activeTab ? 'true' : 'false'}">${label}</button>`;
   const taxFrom = state.taxRange?.from || `${todayStr().slice(0, 8)}01`;
@@ -4283,7 +4374,8 @@ function viewSettings() {
       <div class="card">
         <div class="err" id="set-err" hidden></div>
         <div class="settings-subhead">${t('business_identity')}</div>
-        <label class="field"><span class="req">${t('seller_name')}</span><input id="se-name" value="${esc(seller.name || '')}"></label>
+        <label class="field"><span class="req">${t('seller_name')}</span><input id="se-name" value="${esc(seller.name || '')}" ${nameLocked ? 'disabled' : ''}></label>
+        ${nameLocked ? `<p class="muted" style="font-size:12px;margin:-4px 0 8px">${setupText('اسم المتجر تحدده الإدارة ولا يمكن تغييره من هنا.', 'The store name is set by the administrator and cannot be changed here.')}</p>` : ''}
         <label class="field"><span>${t('store_logo')}</span><input id="se-logo" type="file" accept="image/png,image/jpeg,image/webp"></label>
         <p class="muted" style="font-size:12px;margin:2px 0 8px">${t('logo_hint')}</p>
         <input type="hidden" id="se-logo-value" value="${esc(seller.logo || '')}">
@@ -4342,6 +4434,15 @@ function viewSettings() {
         <label class="row" style="margin:4px 0"><input type="checkbox" id="st-offline-cash" ${st.offline_cash_only !== false ? 'checked' : ''}> <span>${state.lang === 'ar' ? 'بدون إنترنت: الدفع النقدي فقط' : 'Offline: cash payments only'}</span></label>
         <p class="muted" style="font-size:12px;margin:0 0 6px">${state.lang === 'ar' ? 'تُرسل الفواتير المحفوظة تلقائياً عند عودة الاتصال، ولا تتكرر الفاتورة أو تُخصم مرة ثانية.' : 'Queued sales sync automatically when the connection returns. The same sale is never recorded or deducted twice.'}</p>
         <button class="btn" id="store-save" style="margin-top:10px">${t('save')}</button>
+      </div>
+      <div class="card" id="settings-display" style="margin-top:10px">
+        <h2>${setupText('حجم الخط', 'Text size')}</h2>
+        <p class="muted" style="font-size:12.5px">${setupText('اختر حجماً أكبر للنصوص داخل التطبيق. يُحفظ هذا الإعداد على هذا الجهاز ومع نسختك الاحتياطية.', 'Choose a larger text size in the app. This setting is saved on this device and with your backup.')}</p>
+        <label class="field" style="max-width:280px"><span>${setupText('حجم الخط', 'Font size')}</span><select id="ui-font">
+          <option value="normal"${uiFontSize() === 'normal' ? ' selected' : ''}>${setupText('افتراضي', 'Default')}</option>
+          <option value="large"${uiFontSize() === 'large' ? ' selected' : ''}>${setupText('أكبر', 'Large')}</option>
+          <option value="xlarge"${uiFontSize() === 'xlarge' ? ' selected' : ''}>${setupText('أكبر كثيراً', 'Extra large')}</option>
+        </select></label>
       </div>
     </section>
 
@@ -4423,12 +4524,8 @@ function viewSettings() {
         </div>
         <div class="card">
           <h2>${t('signin_card')}</h2>
-          <div class="err" id="pw-err" hidden></div>
-          <label class="field"><span class="req">${t('signin_email')}</span><input type="email" id="pw-email" dir="ltr" autocomplete="email" required value="${esc((state.account && state.account.email) || '')}"></label>
-          <p class="muted" style="font-size:12px;margin:-4px 0 8px">${t('email_hint_req')}</p>
-          <label class="field"><span>${t('current_pass')}</span><input type="password" id="pw-cur" autocomplete="current-password"></label>
-          <label class="field"><span>${t('new_pass')}</span><input type="password" id="pw-new" autocomplete="new-password"></label>
-          <button class="btn" id="pw-save">${t('change_pass')}</button>
+          <p class="muted" style="font-size:12.5px">${setupText('لتغيير كلمة المرور أو بريد الدخول، تواصل مع مسؤول المنصة. يتم تغيير كلمة المرور من لوحة الإدارة فقط.', 'Contact the platform administrator to change your sign-in password or email. Passwords are changed from the admin panel only.')}</p>
+          ${state.account?.email ? `<p class="muted" style="font-size:12.5px">${t('signin_email')}: <bdi dir="ltr">${esc(state.account.email)}</bdi></p>` : ''}
         </div>
       </div>
       <div class="card brand-banner" style="margin-top:12px">
@@ -4461,6 +4558,11 @@ function previewReceipt() {
 }
 function wireSettings() {
   smart().wireAutomation();
+  document.getElementById('ui-font')?.addEventListener('change', (event) => {
+    setUiFontSize(event.target.value);
+    applyUiFont();
+    toast(t('saved'));
+  });
   document.getElementById('se-save')?.addEventListener('click', async () => {
     try {
       const logo = document.getElementById('se-logo-value').value;
@@ -4563,6 +4665,7 @@ function wireSettings() {
     const verified = readBackupData(data);
     if (!verified) return toast(setupText('هذا الملف ليس نسخة احتياطية من SnS. اختر الملف الذي حفظته سابقاً.', 'That file is not a SnS backup. Choose the backup file you saved earlier.'), true);
     confirmRestore(data, verified, async () => {
+      if (data?.preferences?.font_size) { setUiFontSize(data.preferences.font_size); applyUiFont(); }
       state.report = null; state.dashboard = null; state.loaded = {}; state.sales = [];
       await loadData();
       render();
@@ -4574,6 +4677,7 @@ function wireSettings() {
     button.disabled = true;
     try {
       const data = await api('GET', '/api/backup');
+      data.preferences = { ...(data.preferences || {}), font_size: uiFontSize() };
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
       downloadBlob(blob, `sns-backup-${todayStr()}.json`);
       backupDone();
@@ -4584,21 +4688,6 @@ function wireSettings() {
       toast(setupText('تعذر إكمال نسختك الاحتياطية. مبيعاتك الحالية محفوظة. تأكد من توفر مساحة كافية وحاول مرة أخرى.', "We couldn't complete your backup. Your current sales are still saved. Check that you have enough storage space and try again."), true);
     }
     button.disabled = false;
-  });
-  document.getElementById('pw-save')?.addEventListener('click', async () => {
-    try {
-      await api('POST', '/api/password', {
-        current: document.getElementById('pw-cur').value,
-        next: document.getElementById('pw-new').value,
-        email: document.getElementById('pw-email').value.trim(),
-      });
-      alert(t('saved'));
-      navigator.serviceWorker?.controller?.postMessage('clear-api'); state.authed = false; state.csrf = null; localStorage.removeItem(csrfKey); localStorage.removeItem(logoKey);
-      location.reload();
-    } catch (e) {
-      const err = document.getElementById('pw-err');
-      err.textContent = e.message; err.hidden = false;
-    }
   });
   previewReceipt();
   loadZatca();
@@ -4773,7 +4862,15 @@ function toast(message, bad) {
   setTimeout(() => el.remove(), 3200);
 }
 
-function closeModal() { $modal.innerHTML = ''; }
+let modalReturnFocus = null;
+function closeModal() {
+  $modal.innerHTML = '';
+  const prev = modalReturnFocus;
+  modalReturnFocus = null;
+  if (prev && prev.isConnected && !prev.disabled && prev.getClientRects().length) {
+    try { prev.focus(); } catch { /* ignore */ }
+  }
+}
 // Deleting or resetting never happens directly: the user files a request and the administrator decides.
 function requestApproval(kind, targetId, label) {
   openModal(`<h2>${t('req_title')}</h2>
@@ -4792,9 +4889,17 @@ function requestApproval(kind, targetId, label) {
   });
 }
 function openModal(html, extraClass = '') {
+  modalReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   $modal.innerHTML = `<div class="modal-back"><div class="modal ${extraClass}">${html}</div></div>`;
   const back = $modal.querySelector('.modal-back');
   back.addEventListener('click', (e) => { if (e.target === back) closeModal(); });
+  requestAnimationFrame(() => {
+    if (!$modal.innerHTML || $modal.contains(document.activeElement)) return;
+    const first = $modal.querySelector('input:not([type="hidden"]):not([disabled]):not([readonly]), select:not([disabled]), textarea:not([disabled])');
+    if (!first) return;
+    first.focus();
+    if (first.tagName === 'INPUT' && !['checkbox', 'radio', 'file'].includes(first.type) && first.select) first.select();
+  });
 }
 function modalError(id, e) {
   const box = document.getElementById(id);
@@ -5552,9 +5657,21 @@ async function handoverForm(done) {
 
 async function printClosing(session) {
   if (!session) return;
+  const pl = printLang();
+  const arP = pl === 'ar';
+  const pt = (k) => (T[pl] || T.en)[k] ?? k;
+  // A network printer configured for this branch receives a structured register report.
+  if (printing) {
+    const printer = printing.defaultPrinter(state.branchId);
+    if (printer && printer.transport !== 'browser') {
+      printing.printDocument(printer, printing.buildReportDoc(session), { type: 'register_report' })
+        .then((res) => { if (res.ok) toast(state.lang === 'ar' ? 'تمت طباعة تقرير الصندوق' : 'Register report printed'); });
+      return;
+    }
+  }
   const settings = state.settings.seller || {};
-  const html = `<!doctype html><html dir="${state.lang === 'ar' ? 'rtl' : 'ltr'}"><head><meta charset="utf-8">
-    <title>${t('closing_report')}</title><style>
+  const html = `<!doctype html><html dir="${arP ? 'rtl' : 'ltr'}" lang="${pl}"><head><meta charset="utf-8">
+    <title>${esc(pt('closing_report'))}</title><style>
       @page { size: A4; margin: 14mm; }
       body { font-family: 'IBM Plex Sans Arabic', system-ui, sans-serif; color: #111; }
       h1 { font-size: 18px; margin: 0 0 4px; } .muted { color: #666; font-size: 12px; }
@@ -5563,20 +5680,20 @@ async function printClosing(session) {
       .tot { font-weight: 700; }
       .sns-doc-brand{display:flex;align-items:center;gap:8px;border-bottom:3px solid #c9a34e;padding-bottom:7px;margin-bottom:12px}.sns-doc-logo{background:#0E2B2D;color:#f7f6f1;font-weight:800;font-size:16px;padding:4px 9px;border-radius:7px}.sns-doc-pos{color:#0E2B2D;font-weight:700;letter-spacing:1px}.sns-doc-brand em{margin-inline-start:auto;font-style:normal;color:#6b6a5f;font-size:11px}.sns-doc-foot{margin-top:14px;border-top:1px solid #d9d4c3;padding-top:6px;color:#8b8776;font-size:10px;text-align:center}
     </style></head><body>
-    <div class="sns-doc-brand"><span class="sns-doc-logo">SnS</span><span class="sns-doc-pos">POS</span><em>${t('closing_report')}</em></div>
-    <h1>${esc(settings.name_ar || settings.name || '')}: ${t('closing_report')}</h1>
+    <div class="sns-doc-brand"><span class="sns-doc-logo">SnS</span><span class="sns-doc-pos">POS</span><em>${esc(pt('closing_report'))}</em></div>
+    <h1>${esc(settings.name_ar || settings.name || '')}: ${esc(pt('closing_report'))}</h1>
     <div class="muted">${esc(session.register || '')} · ${when(session.opened_at)} → ${when(session.closed_at)}</div>
     <table>
-      <tr><td>${t('opening')}</td><td>${money(session.opening)}</td></tr>
-      <tr><td>${t('cash_sales')}</td><td>${money(session.cashSales)}</td></tr>
-      <tr><td>${t('card_sales')}</td><td>${money(session.cardSales)}</td></tr>
-      <tr><td>${t('cash_refunds')}</td><td>${money(session.cashRefunds)}</td></tr>
-      <tr><td>${t('expenses_t')}</td><td>${money(session.expenses)}</td></tr>
-      <tr><td>${t('sales_total')}</td><td>${money(session.total)}</td></tr>
-      <tr><td>${t('vat_total')}</td><td>${money(session.vat)}</td></tr>
-      <tr class="tot"><td>${t('expected_cash')}</td><td>${money(session.expectedCash)}</td></tr>
-      <tr><td>${t('counted_cash')}</td><td>${money(session.counted || 0)}</td></tr>
-      <tr class="tot"><td>${t('cash_diff')}</td><td>${money(session.difference || 0)}</td></tr>
+      <tr><td>${esc(pt('opening'))}</td><td>${money(session.opening)}</td></tr>
+      <tr><td>${esc(pt('cash_sales'))}</td><td>${money(session.cashSales)}</td></tr>
+      <tr><td>${esc(pt('card_sales'))}</td><td>${money(session.cardSales)}</td></tr>
+      <tr><td>${esc(pt('cash_refunds'))}</td><td>${money(session.cashRefunds)}</td></tr>
+      <tr><td>${esc(pt('expenses_t'))}</td><td>${money(session.expenses)}</td></tr>
+      <tr><td>${esc(pt('sales_total'))}</td><td>${money(session.total)}</td></tr>
+      <tr><td>${esc(pt('vat_total'))}</td><td>${money(session.vat)}</td></tr>
+      <tr class="tot"><td>${esc(pt('expected_cash'))}</td><td>${money(session.expectedCash)}</td></tr>
+      <tr><td>${esc(pt('counted_cash'))}</td><td>${money(session.counted || 0)}</td></tr>
+      <tr class="tot"><td>${esc(pt('cash_diff'))}</td><td>${money(session.difference || 0)}</td></tr>
     </table>
     <div class="sns-doc-foot">SnS POS · Every sale, clearly managed.</div>
     <script>window.onload=()=>window.print();</script></body></html>`;
@@ -5905,13 +6022,14 @@ function reportTotals(kind, rows, cols) {
   }
   return sums;
 }
-function reportFootRow(kind, rows, cols) {
+function reportFootRow(kind, rows, cols, lang = state.lang) {
   if (!rows.length) return '';
   const sums = reportTotals(kind, rows, cols);
+  const totalLabel = (T[lang] || T.en).total ?? t('total');
   let labelDone = false;
   const cells = cols.map((c) => {
-    if (c in sums) return `<td data-l="${esc(colLabel(c))}"><b>${MONEY_COLS.has(c) ? money(sums[c]) : esc(String(Math.round(sums[c] * 100) / 100))}</b></td>`;
-    if (!labelDone) { labelDone = true; return `<td><b>${esc(t('total'))}</b></td>`; }
+    if (c in sums) return `<td data-l="${esc(colLabel(c, lang))}"><b>${MONEY_COLS.has(c) ? money(sums[c]) : esc(String(Math.round(sums[c] * 100) / 100))}</b></td>`;
+    if (!labelDone) { labelDone = true; return `<td><b>${esc(totalLabel)}</b></td>`; }
     return '<td></td>';
   });
   return `<tfoot><tr class="rep-total">${cells.join('')}</tr></tfoot>`;
@@ -5935,21 +6053,22 @@ const COL_LABELS = {
   sales: ['المبيعات', 'Sales'], refunds: ['المرتجعات', 'Refunds'], gross: ['الإجمالي', 'Gross'], discount: ['الخصم', 'Discount'], vat: ['الضريبة', 'VAT'],
   net: ['الصافي', 'Net'], paid: ['المدفوع', 'Paid'], value: ['القيمة', 'Value'],
 };
-function reportLabel(kind) {
+function reportLabel(kind, lang = state.lang) {
   const pair = REPORT_LABELS[kind] || [kind, kind];
-  return pair[state.lang === 'ar' ? 0 : 1];
+  return pair[lang === 'ar' ? 0 : 1];
 }
-function colLabel(key) {
-  if (COL_LABELS[key]) return COL_LABELS[key][state.lang === 'ar' ? 0 : 1];
+function colLabel(key, lang = state.lang) {
+  if (COL_LABELS[key]) return COL_LABELS[key][lang === 'ar' ? 0 : 1];
+  if (lang !== state.lang) { const word = (T[lang] || {})[key]; if (word) return word; }
   const translated = t(key);
   if (translated !== key) return translated;
   return key.replace(/_/g, ' ');
 }
-function reportCell(key, value) {
+function reportCell(key, value, lang = state.lang) {
   if (value === null || value === undefined || value === '') return '';
   if (DATE_COLS.has(key)) return when(Number(value));
   if (MONEY_COLS.has(key) && !isNaN(Number(value))) return money(Number(value));
-  if (['payment', 'refund_method'].includes(key)) return esc(payName(String(value)));
+  if (['payment', 'refund_method'].includes(key)) return esc(payName(String(value), lang));
   return esc(value);
 }
 async function loadReport() {
@@ -6020,19 +6139,21 @@ function printReport() {
   const rows = state.reportRows?.rows || [];
   const cols = rows.length ? Object.keys(rows[0]) : [];
   const seller = state.settings.seller || {};
-  const html = `<!doctype html><html dir="${state.lang === 'ar' ? 'rtl' : 'ltr'}"><head><meta charset="utf-8"><title>${reportLabel(state.reportKind)}</title>
+  const pl = printLang();
+  const title = reportLabel(state.reportKind, pl);
+  const html = `<!doctype html><html dir="${pl === 'ar' ? 'rtl' : 'ltr'}" lang="${pl}"><head><meta charset="utf-8"><title>${esc(title)}</title>
     <style>@page{size:A4;margin:12mm}body{font-family:'IBM Plex Sans Arabic',system-ui,sans-serif;color:#111;font-size:12px}
     h1{font-size:17px;margin:0 0 2px}.muted{color:#666;font-size:11px}
     table{width:100%;border-collapse:collapse;margin-top:10px}th,td{border-bottom:1px solid #ddd;padding:6px;text-align:start}
     th{background:#f4f1ea}tfoot td{border-top:2px solid #111;background:#f4f1ea;padding:7px 6px}
     .sns-doc-brand{display:flex;align-items:center;gap:8px;border-bottom:3px solid #c9a34e;padding-bottom:7px;margin-bottom:12px}.sns-doc-logo{background:#0E2B2D;color:#f7f6f1;font-weight:800;font-size:16px;padding:4px 9px;border-radius:7px}.sns-doc-pos{color:#0E2B2D;font-weight:700;letter-spacing:1px}.sns-doc-brand em{margin-inline-start:auto;font-style:normal;color:#6b6a5f;font-size:11px}.sns-doc-foot{margin-top:14px;border-top:1px solid #d9d4c3;padding-top:6px;color:#8b8776;font-size:10px;text-align:center}</style></head><body>
-    <div class="sns-doc-brand"><span class="sns-doc-logo">SnS</span><span class="sns-doc-pos">POS</span><em>${esc(reportLabel(state.reportKind))}</em></div>
-    <h1>${esc(seller.name || seller.name_ar || '')}: ${reportLabel(state.reportKind)}</h1>
+    <div class="sns-doc-brand"><span class="sns-doc-logo">SnS</span><span class="sns-doc-pos">POS</span><em>${esc(title)}</em></div>
+    <h1>${esc(seller.name || seller.name_ar || '')}: ${esc(title)}</h1>
     <div class="muted">${state.reportRange.from} → ${state.reportRange.to}</div>
-    <table><thead><tr>${cols.map((c) => `<th>${esc(colLabel(c))}</th>`).join('')}</tr></thead><tbody>
-    ${rows.map((r) => `<tr>${cols.map((c) => `<td data-l="${esc(colLabel(c))}">${reportCell(c, r[c])}</td>`).join('')}</tr>`).join('')}</tbody>
-    ${reportFootRow(state.reportKind, rows, cols)}</table>
-    <div class="muted" style="margin-top:8px">${esc(t('transactions'))}: ${rows.length}</div>
+    <table><thead><tr>${cols.map((c) => `<th>${esc(colLabel(c, pl))}</th>`).join('')}</tr></thead><tbody>
+    ${rows.map((r) => `<tr>${cols.map((c) => `<td data-l="${esc(colLabel(c, pl))}">${reportCell(c, r[c], pl)}</td>`).join('')}</tr>`).join('')}</tbody>
+    ${reportFootRow(state.reportKind, rows, cols, pl)}</table>
+    <div class="muted" style="margin-top:8px">${esc((T[pl] || T.en).transactions ?? '')}: ${rows.length}</div>
     <div class="sns-doc-foot">SnS POS · Every sale, clearly managed.</div>
     <script>window.onload=()=>window.print();</script></body></html>`;
   openPaperPrint(html, true);
@@ -6137,6 +6258,14 @@ function designerCard() {
             <label class="field"><span>${t('align')}</span>${sel('align', [['center', 'Center'], ['start', 'Start'], ['end', 'End']])}</label>
             <label class="field"><span>${t('spacing')}</span>${sel('spacing', [['tight', 'Compact'], ['normal', 'Normal'], ['wide', 'Wide']])}</label>
             <label class="field"><span>${t('receipt_language')}</span>${sel('lang', [['auto', t('lang_auto')], ['ar', 'العربية'], ['en', 'English']])}</label>
+          </div>
+          <h3 style="margin-top:12px">${setupText('الهوامش (بالمليمتر) — الحل الأخير', 'Margins (millimeters) — last resort')}</h3>
+          <p class="muted" style="font-size:12px;margin:0 0 8px">${setupText('اتركها 0. زد الهامش فقط إذا كان الإيصال يُقص من الجانب.', 'Keep 0. Add a margin only if the receipt is cut at the side.')}</p>
+          <div class="settings-form-grid">
+            <label class="field"><span>${setupText('أعلى', 'Top')}</span><input type="number" min="0" max="20" step="0.5" data-rd="margin_top" value="${Number(d.margin_top) || 0}"></label>
+            <label class="field"><span>${setupText('يسار', 'Left')}</span><input type="number" min="0" max="20" step="0.5" data-rd="margin_left" value="${Number(d.margin_left) || 0}"></label>
+            <label class="field"><span>${setupText('يمين', 'Right')}</span><input type="number" min="0" max="20" step="0.5" data-rd="margin_right" value="${Number(d.margin_right) || 0}"></label>
+            <label class="field"><span>${setupText('أسفل', 'Bottom')}</span><input type="number" min="0" max="20" step="0.5" data-rd="margin_bottom" value="${Number(d.margin_bottom) || 0}"></label>
           </div>
         </section>
         <section class="designer-block">
@@ -6275,7 +6404,7 @@ function taxReportHtml(report) {
   const seller = state.settings.seller || {};
   const rows = report.rows || [];
   const tot = taxTotals(rows);
-  const arT = state.lang === 'ar';
+  const arT = printAr();
   return `<!doctype html><html dir="${arT ? 'rtl' : 'ltr'}"><head><meta charset="utf-8"><title>${arT ? 'الإقرار الضريبي' : 'Tax return'}</title>
     <style>@page{size:A4;margin:12mm}body{font-family:'IBM Plex Sans Arabic',system-ui,sans-serif;color:#111;font-size:12px}
     h1{font-size:18px;margin:0 0 2px}.muted{color:#555;font-size:11px}table{width:100%;border-collapse:collapse;margin-top:12px}
@@ -6482,7 +6611,7 @@ document.addEventListener('keydown', (event) => {
     return;
   }
   if (event.key === 'Escape') {
-    if ($modal.innerHTML) { $modal.innerHTML = ''; return; }
+    if ($modal.innerHTML) { closeModal(); return; }
     if (state.view === 'pos' && state.authed) {
       const openMenu = document.querySelector('.pos-more-menu[open]');
       if (openMenu) { openMenu.removeAttribute('open'); return; }

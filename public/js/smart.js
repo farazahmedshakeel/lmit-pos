@@ -42,6 +42,9 @@ export function initSmart(ctx) {
   const { state, esc, api, sar, toast } = ctx;
   const ar = () => state.lang === 'ar';
   const L = (a, e) => (ar() ? a : e);
+  const printAr = () => { const l = state.settings?.receipt?.lang; return (l === 'ar' || l === 'en' ? l : state.lang) === 'ar'; };
+  const LP = (a, e) => (printAr() ? a : e);
+  const nmPrint = (x) => (printAr() ? x.name_ar : x.name_en || x.name_ar);
   const nm = (x) => (ar() ? x.name_ar : x.name_en || x.name_ar);
   const sm = () => (state.smart ||= { tab: 'overview', data: null, loading: false, chat: [] });
   const pct = (v) => (v === null || v === undefined ? '' : `<span class="sm-delta ${v >= 0 ? 'up' : 'down'}">${v >= 0 ? '+' : ''}${v}%</span>`);
@@ -189,9 +192,10 @@ export function initSmart(ctx) {
   }
 
   async function printHtml(title, body) {
-    const paper = await pickPaper(state.lang);
+    const paper = await pickPaper(printAr() ? 'ar' : 'en');
     if (!paper) return;
-    const html = `<!doctype html><html dir="${ar() ? 'rtl' : 'ltr'}" lang="${state.lang}"><head><meta charset="utf-8"><title>${esc(title)}</title>
+    const pl = printAr() ? 'ar' : 'en';
+    const html = `<!doctype html><html dir="${pl === 'ar' ? 'rtl' : 'ltr'}" lang="${pl}"><head><meta charset="utf-8"><title>${esc(title)}</title>
       <style>body{font-family:system-ui,sans-serif;padding:24px;color:#111}table{width:100%;border-collapse:collapse;margin:8px 0 16px}th,td{border-bottom:1px solid #ccc;padding:6px;text-align:start}
       .tot td{font-weight:700;border-top:2px solid #111}</style></head><body><h1>${esc(title)}</h1>${body}</body></html>`;
     const styled = withPaper(html, paper, false);
@@ -218,18 +222,18 @@ export function initSmart(ctx) {
   }
   function dailyReport(d) {
     const t = d.daily.today;
-    const rows = [[L('عدد الفواتير', 'Invoices'), t.count], [L('المبيعات', 'Sales'), sar(t.total)], [L('صافي قبل الضريبة', 'Net before VAT'), sar(t.net)],
-      [L('ضريبة القيمة المضافة', 'VAT'), sar(t.vat)], [L('الخصومات', 'Discounts'), sar(t.discount)], [L('المرتجعات', 'Refunds'), sar(t.refunds)],
-      [L('تكلفة البضاعة', 'Cost of goods'), sar(t.cost)], [L('المصروفات', 'Expenses'), sar(t.expenses)], [L('الربح التقريبي', 'Estimated profit'), sar(t.profit)]];
+    const rows = [[LP('عدد الفواتير', 'Invoices'), t.count], [LP('المبيعات', 'Sales'), sar(t.total)], [LP('صافي قبل الضريبة', 'Net before VAT'), sar(t.net)],
+      [LP('ضريبة القيمة المضافة', 'VAT'), sar(t.vat)], [LP('الخصومات', 'Discounts'), sar(t.discount)], [LP('المرتجعات', 'Refunds'), sar(t.refunds)],
+      [LP('تكلفة البضاعة', 'Cost of goods'), sar(t.cost)], [LP('المصروفات', 'Expenses'), sar(t.expenses)], [LP('الربح التقريبي', 'Estimated profit'), sar(t.profit)]];
     const rec = d.reconcile[0];
-    printHtml(`${L('تقرير الإغلاق اليومي', 'Daily closing report')} ${d.daily.day}`, `
+    printHtml(`${LP('تقرير الإغلاق اليومي', 'Daily closing report')} ${d.daily.day}`, `
       <table><tbody>${rows.map(([a, b]) => `<tr><td>${esc(a)}</td><td>${b}</td></tr>`).join('')}</tbody></table>
-      <h3>${L('طرق الدفع', 'Payment methods')}</h3>
-      <table><tbody><tr><td>${L('نقد', 'Cash')}</td><td>${sar(rec.cash)}</td></tr><tr><td>${L('شبكة وتحويل', 'Card and transfer')}</td><td>${sar(rec.card + rec.transfer)}</td></tr>
-      <tr><td>${L('آجل', 'Credit')}</td><td>${sar(rec.credit)}</td></tr></tbody></table>
-      <h3>${L('أبرز الأصناف', 'Top items')}</h3>
-      <table><tbody>${d.daily.top.map((p) => `<tr><td>${esc(nm(p))}</td><td>${p.qty}</td><td>${sar(p.total)}</td></tr>`).join('') || '<tr><td>-</td></tr>'}</tbody></table>
-      <p>${L('أصناف قاربت على النفاد', 'Low-stock items')}: ${d.daily.low_stock_count} | ${L('قريبة الانتهاء', 'Expiring')}: ${d.daily.expiring_count} | ${L('تنبيهات', 'Alerts')}: ${d.daily.open_alerts}</p>`);
+      <h3>${LP('طرق الدفع', 'Payment methods')}</h3>
+      <table><tbody><tr><td>${LP('نقد', 'Cash')}</td><td>${sar(rec.cash)}</td></tr><tr><td>${LP('شبكة وتحويل', 'Card and transfer')}</td><td>${sar(rec.card + rec.transfer)}</td></tr>
+      <tr><td>${LP('آجل', 'Credit')}</td><td>${sar(rec.credit)}</td></tr></tbody></table>
+      <h3>${LP('أبرز الأصناف', 'Top items')}</h3>
+      <table><tbody>${d.daily.top.map((p) => `<tr><td>${esc(nmPrint(p))}</td><td>${p.qty}</td><td>${sar(p.total)}</td></tr>`).join('') || '<tr><td>-</td></tr>'}</tbody></table>
+      <p>${LP('أصناف قاربت على النفاد', 'Low-stock items')}: ${d.daily.low_stock_count} | ${LP('قريبة الانتهاء', 'Expiring')}: ${d.daily.expiring_count} | ${LP('تنبيهات', 'Alerts')}: ${d.daily.open_alerts}</p>`);
   }
   function orderText(d) {
     return d.suggestions.map((f) => `${nm(f)}: ${f.suggest}${f.supplier ? ` (${f.supplier})` : ''}`).join('\n');
@@ -260,8 +264,8 @@ export function initSmart(ctx) {
     document.getElementById('sm-copy-order')?.addEventListener('click', async () => {
       try { await navigator.clipboard.writeText(orderText(s.data)); toast(L('تم نسخ القائمة', 'List copied')); } catch { toast(orderText(s.data)); }
     });
-    document.getElementById('sm-print-order')?.addEventListener('click', () => printHtml(L('طلب شراء مقترح', 'Suggested purchase order'),
-      `<table><tbody>${s.data.suggestions.map((f) => `<tr><td>${esc(nm(f))}</td><td>${f.suggest}</td><td>${esc(f.supplier)}</td></tr>`).join('')}</tbody></table>`));
+    document.getElementById('sm-print-order')?.addEventListener('click', () => printHtml(LP('طلب شراء مقترح', 'Suggested purchase order'),
+      `<table><tbody>${s.data.suggestions.map((f) => `<tr><td>${esc(nmPrint(f))}</td><td>${f.suggest}</td><td>${esc(f.supplier)}</td></tr>`).join('')}</tbody></table>`));
     document.querySelectorAll('.sm-settle').forEach((i) => i.addEventListener('change', async () => {
       try {
         await api('PUT', '/api/settlements', { day: i.dataset.day, amount: Math.round(Number(i.value || 0) * 100) });
