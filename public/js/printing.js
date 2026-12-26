@@ -160,15 +160,15 @@ export function initPrinting(ctx) {
       ? label('إشعار مرتجع', 'REFUND RECEIPT')
       : duplicate ? label('نسخة من الفاتورة', 'RECEIPT COPY') : label('فاتورة ضريبية مبسطة', 'SIMPLIFIED TAX INVOICE');
     const totals = [
-      { label: label('الإجمالي قبل الخصم', 'Subtotal'), value: money(sale.gross) },
+      { label: label('الإجمالي قبل الخصم', 'Subtotal'), value: money(sale.gross), bold: true },
     ];
-    if (Number(sale.discount) > 0) totals.push({ label: label('الخصم', 'Discount'), value: `-${money(sale.discount)}` });
-    totals.push({ label: label('الصافي قبل الضريبة', 'Net (excl. VAT)'), value: money(sale.net) });
-    totals.push({ label: label('ضريبة القيمة المضافة', 'VAT'), value: money(sale.vat) });
+    if (Number(sale.discount) > 0) totals.push({ label: label('الخصم', 'Discount'), value: `-${money(sale.discount)}`, bold: true });
+    totals.push({ label: label('الصافي قبل الضريبة', 'Net (excl. VAT)'), value: money(sale.net), bold: true });
+    totals.push({ label: label('ضريبة القيمة المضافة', 'VAT'), value: money(sale.vat), bold: true });
     totals.push({ label: label('الإجمالي', 'TOTAL'), value: money(sale.total), bold: true });
     if (Number(sale.paid) > 0 && sale.payment === 'cash') {
-      totals.push({ label: label('المدفوع', 'Paid'), value: money(sale.paid) });
-      totals.push({ label: label('الباقي', 'Change'), value: money(sale.change_due || 0) });
+      totals.push({ label: label('المدفوع', 'Paid'), value: money(sale.paid), bold: true });
+      totals.push({ label: label('الباقي', 'Change'), value: money(sale.change_due || 0), bold: true });
     }
     const meta = [];
     if (receipt.show_cashier !== false) meta.push({ label: label('الكاشير', 'Cashier'), value: sale.cashier || sale.employee || '' });
@@ -290,7 +290,7 @@ export function initPrinting(ctx) {
     }
     text('------------------------------------------------');
     for (const row of doc.totals || []) if (row?.label !== undefined) text(`${row.label}: ${row.value ?? ''}`, { bold: !!row.bold });
-    if (doc.payment) text(`Payment: ${doc.payment}`);
+    if (doc.payment) text(`Payment: ${doc.payment}`, { bold: true });
     if (doc.note) text(doc.note);
     if (doc.footer) text(doc.footer, { align: 'center' });
     if (doc.footer2) text(doc.footer2, { align: 'center' });
@@ -337,7 +337,7 @@ export function initPrinting(ctx) {
     }
     text('------------------------------------------------');
     for (const row of doc.totals || []) if (row?.label !== undefined) text(`${row.label}: ${row.value ?? ''}`, { bold: !!row.bold });
-    if (doc.payment) text(`Payment: ${doc.payment}`);
+    if (doc.payment) text(`Payment: ${doc.payment}`, { bold: true });
     if (doc.footer) text(doc.footer, { align: 'center' });
     const copies = Math.max(1, Math.min(5, Number(printer.copies) || 1));
     let body = `<initialize/>${out.join('')}`;

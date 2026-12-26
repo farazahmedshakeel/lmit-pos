@@ -116,6 +116,41 @@ test('cashier identity comes from the signed-in session and overrides need permi
   }
 });
 
+test('sign-in details and the store name can only be changed by the platform administrator', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-fix-admin-'));
+  let sqlite;
+  try {
+    const made = await makePos(dir);
+    const { pos } = made; sqlite = made.sqlite;
+    const ownerLogin = await callPos(pos, 'POST', '/api/login', { identifier: 'owner@store.local', secret: 'secret123' });
+    const owner = { cookie: ownerLogin.cookie, csrf: ownerLogin.data.csrf };
+    assert.ok(owner.cookie, 'owner signed in');
+
+    // The store page cannot rename the store or change the sign-in details.
+    let r = await callPos(pos, 'PUT', '/api/settings', { seller: { name: 'Hacked Market', vat: '300000000000003' }, store: { currency: 'USD' } }, owner);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.settings.seller.name, 'Test Market');
+    assert.equal(r.data.settings.store.currency, 'USD');
+    r = await callPos(pos, 'POST', '/api/password', { current: 'secret123', next: 'newsecret1', email: 'other@store.local' }, owner);
+    assert.equal(r.status, 403);
+    assert.equal(r.data.error.code, 'contact_admin');
+    r = await callPos(pos, 'POST', '/api/login', { identifier: 'owner@store.local', secret: 'secret123' });
+    assert.equal(r.status, 200, 'the old sign-in still works');
+    r = await callPos(pos, 'POST', '/api/login', { identifier: 'other@store.local', secret: 'newsecret1' });
+    assert.equal(r.status, 401, 'the app did not change the sign-in');
+
+    // The platform admin can still change the store name and owner email.
+    await pos.adminSetAccount({ name: 'Admin Renamed Market', email: 'new@store.local' });
+    r = await callPos(pos, 'GET', '/api/settings', undefined, owner);
+    assert.equal(r.data.settings.seller.name, 'Admin Renamed Market');
+    r = await callPos(pos, 'POST', '/api/login', { identifier: 'new@store.local', secret: 'secret123' });
+    assert.equal(r.status, 200);
+  } finally {
+    if (sqlite) sqlite.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('catalogue import keeps existing stock by default and replaces it only with confirmation', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-fix-import-'));
   let sqlite;
@@ -193,7 +228,7 @@ test('pages and API responses send a strict Content-Security-Policy and keep sec
     // The service worker script itself is still reachable and self-hosted.
     res = await fetch(base + '/sw.js');
     assert.equal(res.status, 200);
-    assert.match(await res.text(), /sns-shell-v8/);
+    assert.match(await res.text(), /sns-shell-v9/);
   } finally {
     if (srv) await srv.close();
     fs.rmSync(dataDir, { recursive: true, force: true });
