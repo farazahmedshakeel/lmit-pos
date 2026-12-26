@@ -49,6 +49,11 @@ const $modal = document.getElementById('modal-root');
 let _smart = null;
 const smart = () => (_smart ||= initSmart({ state, esc, api, sar, toast, can, render: () => render() }));
 
+const UI_FONT_KEY = 'pos_ui_font';
+function uiFontSize() { try { const v = localStorage.getItem(UI_FONT_KEY); return ['normal', 'large', 'xlarge'].includes(v) ? v : 'normal'; } catch { return 'normal'; } }
+function setUiFontSize(v) { const size = ['normal', 'large', 'xlarge'].includes(v) ? v : 'normal'; try { localStorage.setItem(UI_FONT_KEY, size); } catch { /* ignore */ } return size; }
+function applyUiFont() { const v = uiFontSize(); const root = document.documentElement; root.classList.toggle('ui-font-large', v === 'large'); root.classList.toggle('ui-font-xlarge', v === 'xlarge'); }
+
 const T = {
   ar: {
     app: 'نقطة بيع SnS', dashboard: 'لوحة التحكم', pos: 'البيع', inventory: 'المنتجات والمخزون', sales: 'المبيعات',
@@ -345,7 +350,7 @@ Object.assign(T.ar, {
   pos_previous: 'فواتير سابقة', pos_cash_fund: 'إدارة الصندوق', pos_shortcuts: 'الاختصارات',
   pos_close_screen: 'إغلاق شاشة البيع', pos_select_all: 'تحديد الكل', pos_selected: 'محدد',
   pos_multi_edit: 'تعديل جماعي', pos_remove_selected: 'حذف المحدد',
-  pos_clear_confirm: 'هل تريد تفريغ الفاتورة الحالية؟', pos_remove_confirm: 'هل تريد حذف هذا الصنف من الفاتورة؟',
+  pos_clear_confirm: 'هل تريد تفريغ الفاتورة الحالية؟',
   pos_resume_replaces: 'سيتم حفظ الفاتورة الحالية كمعلقة ثم استئناف الفاتورة المختارة.',
   pos_held_search: 'ابحث في الفواتير المعلقة...', pos_held_created: 'وقت الإنشاء', pos_held_by: 'أنشأها',
   pos_held_contents: 'المحتويات', pos_nav_hint: 'التنقل بين النتائج والأسطر', pos_held_delete_confirm: 'هل تريد حذف الفاتورة المعلقة؟',
@@ -427,7 +432,7 @@ Object.assign(T.en, {
   pos_previous: 'Previous invoices', pos_cash_fund: 'Cash management', pos_shortcuts: 'Shortcuts',
   pos_close_screen: 'Close sales screen', pos_select_all: 'Select all', pos_selected: 'selected',
   pos_multi_edit: 'Multi-edit', pos_remove_selected: 'Remove selected',
-  pos_clear_confirm: 'Clear the current invoice?', pos_remove_confirm: 'Remove this item from the invoice?',
+  pos_clear_confirm: 'Clear the current invoice?',
   pos_resume_replaces: 'The current invoice will be held, then the selected invoice will resume.',
   pos_held_search: 'Search pending invoices...', pos_held_created: 'Created', pos_held_by: 'Created by',
   pos_held_contents: 'Contents', pos_nav_hint: 'Navigate results and rows', pos_held_delete_confirm: 'Delete this pending invoice?',
@@ -649,6 +654,7 @@ async function api(method, path, body, _retried = false) {
 
 // ---------- boot ----------
 async function boot() {
+  applyUiFont();
   document.documentElement.lang = state.lang;
   document.documentElement.dir = state.lang === 'ar' ? 'rtl' : 'ltr';
   const savedCsrf = localStorage.getItem(csrfKey);
@@ -738,6 +744,7 @@ async function loadData() {
   if (sup.suppliers) state.suppliers = sup.suppliers;
   if (p.branch?.id) state.branchId = p.branch.id;
   state.settings = applyLocalLogo(s.settings);
+  applyUiFont();
   if (s.account) state.account = s.account;
   if (Array.isArray(s.branches) && s.branches.length) state.branches = s.branches;
   const session = localStorage.getItem(csrfKey);
@@ -2084,8 +2091,8 @@ function viewPos() {
           ${payment === 'split' ? splitBlock(summary.total) : ''}
           ${payment === 'cash' ? `<div class="ord-cash">
             <label class="ord-paid-field"><span>${t('paid')}</span><input type="number" min="0" step="0.5" inputmode="decimal" id="cart-paid" value="${esc(state.cartPaid || '')}" placeholder="${money(summary.total)}"></label>
-            <div class="ord-cash-stat"><span>${t('pos_remaining')}</span><b class="${remaining ? 'due' : ''}">${money(remaining)}</b></div>
-            <div class="ord-cash-stat"><span>${t('change')}</span><b class="ok">${money(change)}</b></div>
+            <div class="ord-cash-stat"><span>${t('pos_remaining')}</span><b id="cart-remaining" class="${remaining ? 'due' : ''}">${money(remaining)}</b></div>
+            <div class="ord-cash-stat"><span>${t('change')}</span><b id="cart-change" class="ok">${money(change)}</b></div>
           </div>` : ''}
         </div>
 
@@ -2449,7 +2456,6 @@ function wirePos() {
   document.querySelectorAll('[data-note]').forEach((b) => b.addEventListener('click', () => lineNoteForm(Number(b.dataset.note))));
   document.querySelectorAll('[data-rm]').forEach((b) => b.addEventListener('click', () => {
     const i = Number(b.dataset.rm);
-    if (!confirm(t('pos_remove_confirm'))) return;
     const removed = state.cart.splice(i, 1)[0];
     if (removed) state.posSel = state.posSel.filter((id) => id !== removed.id);
     state.posActive = -1; state.focusScan = true; refreshPos();
@@ -2457,7 +2463,17 @@ function wirePos() {
   const note = document.getElementById('cart-note');
   if (note) note.addEventListener('input', () => { state.cartNote = note.value; });
   const paidBox = document.getElementById('cart-paid');
-  if (paidBox) paidBox.addEventListener('change', () => { state.cartPaid = paidBox.value; refreshPos(); });
+  if (paidBox) paidBox.addEventListener('input', () => {
+    state.cartPaid = paidBox.value;
+    const summary = cartSummary(state.cart, state.cartDiscount || 0, state.settings.store?.vat_enabled !== false);
+    const tendered = toHalalas(paidBox.value);
+    const remaining = tendered > 0 && tendered < summary.total ? summary.total - tendered : 0;
+    const change = tendered > summary.total ? tendered - summary.total : 0;
+    const remEl = document.getElementById('cart-remaining');
+    const chgEl = document.getElementById('cart-change');
+    if (remEl) { remEl.textContent = money(remaining); remEl.classList.toggle('due', remaining > 0); }
+    if (chgEl) chgEl.textContent = money(change);
+  });
   bindSplit();
   const paySelect = document.getElementById('cart-payment');
   if (paySelect) {
@@ -3180,6 +3196,11 @@ function barcodeSvg(text) {
   const width = cursor + 10;
   return `<svg class="r-barcode" viewBox="0 0 ${width} 100" preserveAspectRatio="none" role="img" aria-label="${esc(raw)}"><rect width="${width}" height="100" fill="#fff"/><g fill="#000">${bars.join('')}</g></svg>`;
 }
+function receiptMargins(settings) {
+  const r = settings?.receipt || {};
+  const m = (v) => { const n = Number(v); return Number.isFinite(n) ? Math.max(0, Math.min(20, Math.round(n * 10) / 10)) : 0; };
+  return { t: m(r.margin_top), r: m(r.margin_right), b: m(r.margin_bottom), l: m(r.margin_left) };
+}
 function receiptHtml(sale, items, settings) {
   const r = settings.receipt || {};
   const seller = settings.seller || {};
@@ -3187,6 +3208,8 @@ function receiptHtml(sale, items, settings) {
   const w = isA4 ? 'wa4 a4-sheet' : 'w80';
   const f = r.font === 's' ? 'f-s' : r.font === 'l' ? 'f-l' : '';
   const lang = ['ar', 'en'].includes(r.lang) ? r.lang : state.lang;
+  const margins = receiptMargins(settings);
+  const marginStyle = `--rm-t:${margins.t}mm;--rm-r:${margins.r}mm;--rm-b:${margins.b}mm;--rm-l:${margins.l}mm`;
   const rt = (k) => T[lang][k] ?? k;
   const customer = sale.customer_id ? (state.customers || []).find((c) => c.id === sale.customer_id) : null;
   const branch = (state.branches || []).find((b) => b.id === sale.branch_id);
@@ -3243,7 +3266,7 @@ function receiptHtml(sale, items, settings) {
     }
     if (sale.payment === 'credit') payments.push([rt('credit'), money(sale.total)]);
     return `
-  <div class="${classes} sns-invoice-a4" dir="${lang === 'ar' ? 'rtl' : 'ltr'}">
+  <div class="${classes} sns-invoice-a4" dir="${lang === 'ar' ? 'rtl' : 'ltr'}" style="${marginStyle}">
     <header class="a4-head">
       <div class="a4-brand">
         ${r.show_logo && logo ? `<div class="a4-logo"><img src="${esc(logo)}" alt="${esc(seller.name || '')}"></div>` : ''}
@@ -3292,7 +3315,7 @@ function receiptHtml(sale, items, settings) {
   }
 
   return `
-  <div class="${classes} sns-receipt-80" dir="${lang === 'ar' ? 'rtl' : 'ltr'}">
+  <div class="${classes} sns-receipt-80" dir="${lang === 'ar' ? 'rtl' : 'ltr'}" style="${marginStyle}">
     <div class="r-head r-logo-${logoPos}">
       ${r.show_logo && logo ? `<div class="r-logo"><img src="${esc(logo)}" alt="${esc(seller.name || '')}"></div>` : ''}
       <div class="r-name">${esc(seller.name || '')}</div>
@@ -3343,19 +3366,26 @@ function receiptHtml(sale, items, settings) {
     ${sale.status === 'voided' ? `<div class="r-center r-title" style="color:#b3362b">✕ ${esc(rt('voided'))} ✕</div>` : ''}
   </div>`;
 }
-function applyPrintPage(width, heightMm) {
+function applyPrintPage(width, heightMm, settings = state.settings) {
   document.getElementById('print-page')?.remove();
   const style = document.createElement('style');
   style.id = 'print-page';
   const printable = receiptPageWidth(width);
+  const m = receiptMargins(settings);
   style.textContent = width === 'a4'
-    ? '@page { size: A4; margin: 12mm; }'
+    ? `@page { size: A4; margin: ${12 + m.t}mm ${12 + m.r}mm ${12 + m.b}mm ${12 + m.l}mm; }`
     : `@page { size: ${printable}mm ${Math.max(60, Math.ceil(Number(heightMm) || 160))}mm; margin: 0; } @media print { #modal-root .receipt { width: ${printable}mm !important; max-width: ${printable}mm !important; margin: 0 auto !important; } }`;
   document.head.appendChild(style);
 }
-function receiptPageHeightMm(el) {
+function receiptPageHeightMm(el, settings = state.settings) {
   if (!el) return 160;
-  return Math.max(60, Math.ceil((el.getBoundingClientRect().height * 25.4) / 96) + 4);
+  // offsetHeight is not changed by the UI font zoom (html.ui-font-*), while
+  // getBoundingClientRect is. Measure the content only, then add margins.
+  const cs = getComputedStyle(el);
+  const pad = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+  const m = receiptMargins(settings);
+  const contentMm = Math.max(0, el.offsetHeight - pad) * 25.4 / 96;
+  return Math.max(60, Math.ceil(contentMm + m.t + m.b + 4));
 }
 async function waitForReceiptAssets(root) {
   if (!root) return;
@@ -3374,8 +3404,8 @@ async function waitForReceiptAssets(root) {
 }
 async function printReceiptDocument(settings, root) {
   await waitForReceiptAssets(root);
-  if (settings.receipt?.width === 'a4') applyPrintPage('a4');
-  else applyPrintPage('80', receiptPageHeightMm(root));
+  if (settings.receipt?.width === 'a4') applyPrintPage('a4', 0, settings);
+  else applyPrintPage('80', receiptPageHeightMm(root, settings), settings);
   await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   window.print();
 }
@@ -3400,13 +3430,13 @@ async function standaloneReceiptHtml(settings, root) {
   // #modal-root raises the specificity above the app's .receipt.w80 print rule.
   const receiptSel = '#modal-root .receipt';
   const bodyCss = width === 210
-    ? `html,body{margin:0;padding:0;background:#fff}body{padding:10mm;box-sizing:border-box}${receiptSel}{width:100%!important;max-width:100%!important;min-height:0!important;margin:0!important;padding:0!important;border:0!important;box-shadow:none!important}`
-    : `html,body{width:${width}mm;margin:0;padding:0;background:#fff}body{box-sizing:border-box}${receiptSel}{width:${width}mm!important;max-width:${width}mm!important;margin:0 auto!important;padding:14px 17px 6mm!important;border:0!important;box-shadow:none!important;box-sizing:border-box!important;overflow-wrap:anywhere}`;
+    ? `html,body{margin:0;padding:0;background:#fff}body{box-sizing:border-box}${receiptSel}{width:100%!important;max-width:100%!important;min-height:0!important;margin:0!important;padding:calc(10mm + var(--rm-t, 0mm)) calc(10mm + var(--rm-r, 0mm)) calc(10mm + var(--rm-b, 0mm)) calc(10mm + var(--rm-l, 0mm))!important;border:0!important;box-shadow:none!important;box-sizing:border-box!important}`
+    : `html,body{width:${width}mm;margin:0;padding:0;background:#fff}body{box-sizing:border-box}${receiptSel}{width:${width}mm!important;max-width:${width}mm!important;margin:0 auto!important;padding:calc(14px + var(--rm-t, 0mm)) calc(17px + var(--rm-r, 0mm)) calc(6mm + var(--rm-b, 0mm)) calc(17px + var(--rm-l, 0mm))!important;border:0!important;box-shadow:none!important;box-sizing:border-box!important;overflow-wrap:anywhere}`;
   // The app print CSS hides every body child except #modal-root, so keep the
   // standalone receipt inside that wrapper and force it visible for printing.
   const fixCss = `@media print{html,body{margin:0!important;padding:0!important;height:auto!important;overflow:visible!important}body>*{display:block!important}${receiptSel}{${width === 210
-    ? 'width:100%!important;max-width:100%!important;min-height:0!important;margin:0!important;padding:0!important;border:0!important;box-shadow:none!important'
-    : `width:${width}mm!important;max-width:${width}mm!important;margin:0 auto!important;padding:14px 17px 6mm!important;border:0!important;box-shadow:none!important`}}}`;
+    ? 'width:100%!important;max-width:100%!important;min-height:0!important;margin:0!important;padding:calc(10mm + var(--rm-t, 0mm)) calc(10mm + var(--rm-r, 0mm)) calc(10mm + var(--rm-b, 0mm)) calc(10mm + var(--rm-l, 0mm))!important;border:0!important;box-shadow:none!important'
+    : `width:${width}mm!important;max-width:${width}mm!important;margin:0 auto!important;padding:calc(14px + var(--rm-t, 0mm)) calc(17px + var(--rm-r, 0mm)) calc(6mm + var(--rm-b, 0mm)) calc(17px + var(--rm-l, 0mm))!important;border:0!important;box-shadow:none!important`}}}`;
   return `<!doctype html><html><head><meta charset="utf-8"><style>${receiptCssCache}\n${pageCss}\n${bodyCss}\n${fixCss}</style></head><body><div id="modal-root">${root.outerHTML}</div></body></html>`;
 }
 
@@ -3444,7 +3474,7 @@ async function printReceiptOffscreen(sale, items, { duplicate = false } = {}) {
     if (!html) throw new Error(state.lang === 'ar' ? 'لا يوجد إيصال للطباعة.' : 'There is no receipt to print.');
     if (desktop) {
       const widthMm = receiptPageWidth(settings.receipt?.width);
-      const heightMm = settings.receipt?.width === 'a4' ? 0 : receiptPageHeightMm(root);
+      const heightMm = settings.receipt?.width === 'a4' ? 0 : receiptPageHeightMm(root, settings);
       const res = await printing.printWithWindowsPrinter(html, { deviceName: printing.getWindowsPrinter(), widthMm, heightMm });
       if (res && res.ok) toast(state.lang === 'ar' ? 'تمت الطباعة' : 'Printed');
       else toast((res && res.error) || printFailureText(), true);
@@ -3483,7 +3513,7 @@ function showReceipt(sale, items, autoPrint = false, settings = state.settings) 
     ${receiptHtml(sale, items, settings)}
   </div></div>`;
   const receiptRoot = $modal.querySelector('.receipt');
-  const syncPrintPage = () => applyPrintPage(settings.receipt?.width, receiptPageHeightMm(receiptRoot));
+  const syncPrintPage = () => applyPrintPage(settings.receipt?.width, receiptPageHeightMm(receiptRoot, settings), settings);
   syncPrintPage();
   if (settings.receipt?.width !== 'a4' && receiptRoot) {
     requestAnimationFrame(syncPrintPage);
@@ -3497,7 +3527,7 @@ function showReceipt(sale, items, autoPrint = false, settings = state.settings) 
         const html = await standaloneReceiptHtml(settings, root);
         if (!html) throw new Error(state.lang === 'ar' ? 'لا يوجد إيصال للطباعة.' : 'There is no receipt to print.');
         const widthMm = receiptPageWidth(settings.receipt?.width);
-        const heightMm = settings.receipt?.width === 'a4' ? 0 : receiptPageHeightMm(root);
+        const heightMm = settings.receipt?.width === 'a4' ? 0 : receiptPageHeightMm(root, settings);
         const res = await printing.printWithWindowsPrinter(html, { deviceName: printing.getWindowsPrinter(), widthMm, heightMm });
         if (res && res.ok) {
           toast(state.lang === 'ar' ? 'تمت الطباعة' : 'Printed');
@@ -4383,6 +4413,15 @@ function viewSettings() {
         <p class="muted" style="font-size:12px;margin:0 0 6px">${state.lang === 'ar' ? 'تُرسل الفواتير المحفوظة تلقائياً عند عودة الاتصال، ولا تتكرر الفاتورة أو تُخصم مرة ثانية.' : 'Queued sales sync automatically when the connection returns. The same sale is never recorded or deducted twice.'}</p>
         <button class="btn" id="store-save" style="margin-top:10px">${t('save')}</button>
       </div>
+      <div class="card" id="settings-display" style="margin-top:10px">
+        <h2>${setupText('حجم الخط', 'Text size')}</h2>
+        <p class="muted" style="font-size:12.5px">${setupText('اختر حجماً أكبر للنصوص داخل التطبيق. يُحفظ هذا الإعداد على هذا الجهاز ومع نسختك الاحتياطية.', 'Choose a larger text size in the app. This setting is saved on this device and with your backup.')}</p>
+        <label class="field" style="max-width:280px"><span>${setupText('حجم الخط', 'Font size')}</span><select id="ui-font">
+          <option value="normal"${uiFontSize() === 'normal' ? ' selected' : ''}>${setupText('افتراضي', 'Default')}</option>
+          <option value="large"${uiFontSize() === 'large' ? ' selected' : ''}>${setupText('أكبر', 'Large')}</option>
+          <option value="xlarge"${uiFontSize() === 'xlarge' ? ' selected' : ''}>${setupText('أكبر كثيراً', 'Extra large')}</option>
+        </select></label>
+      </div>
     </section>
 
     ${can('settings.manage') ? `<section class="${panel('receipt')} settings-block" data-spanel="receipt" id="settings-receipt">
@@ -4495,6 +4534,11 @@ function previewReceipt() {
 }
 function wireSettings() {
   smart().wireAutomation();
+  document.getElementById('ui-font')?.addEventListener('change', (event) => {
+    setUiFontSize(event.target.value);
+    applyUiFont();
+    toast(t('saved'));
+  });
   document.getElementById('se-save')?.addEventListener('click', async () => {
     try {
       const logo = document.getElementById('se-logo-value').value;
@@ -4596,6 +4640,7 @@ function wireSettings() {
     const verified = readBackupData(data);
     if (!verified) return toast(setupText('هذا الملف ليس نسخة احتياطية من SnS. اختر الملف الذي حفظته سابقاً.', 'That file is not a SnS backup. Choose the backup file you saved earlier.'), true);
     confirmRestore(data, verified, async () => {
+      if (data?.preferences?.font_size) { setUiFontSize(data.preferences.font_size); applyUiFont(); }
       state.report = null; state.dashboard = null; state.loaded = {}; state.sales = [];
       await loadData();
       render();
@@ -4607,6 +4652,7 @@ function wireSettings() {
     button.disabled = true;
     try {
       const data = await api('GET', '/api/backup');
+      data.preferences = { ...(data.preferences || {}), font_size: uiFontSize() };
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
       downloadBlob(blob, `sns-backup-${todayStr()}.json`);
       backupDone();
@@ -6029,6 +6075,14 @@ function designerCard() {
             <label class="field"><span>${t('spacing')}</span>${sel('spacing', [['tight', 'Compact'], ['normal', 'Normal'], ['wide', 'Wide']])}</label>
             <label class="field"><span>${t('receipt_language')}</span>${sel('lang', [['auto', t('lang_auto')], ['ar', 'العربية'], ['en', 'English']])}</label>
           </div>
+          <h3 style="margin-top:12px">${setupText('الهوامش (بالمليمتر)', 'Margins (millimeters)')}</h3>
+          <p class="muted" style="font-size:12px;margin:0 0 8px">${setupText('اتركها 0 للطباعة التلقائية المناسبة. زد الهامش فقط لإضافة مسافة بيضاء إضافية على أي جانب.', 'Keep 0 for automatic fit. Raise a value only to add extra white space at that side.')}</p>
+          <div class="settings-form-grid">
+            <label class="field"><span>${setupText('أعلى', 'Top')}</span><input type="number" min="0" max="20" step="0.5" data-rd="margin_top" value="${Number(d.margin_top) || 0}"></label>
+            <label class="field"><span>${setupText('يسار', 'Left')}</span><input type="number" min="0" max="20" step="0.5" data-rd="margin_left" value="${Number(d.margin_left) || 0}"></label>
+            <label class="field"><span>${setupText('يمين', 'Right')}</span><input type="number" min="0" max="20" step="0.5" data-rd="margin_right" value="${Number(d.margin_right) || 0}"></label>
+            <label class="field"><span>${setupText('أسفل', 'Bottom')}</span><input type="number" min="0" max="20" step="0.5" data-rd="margin_bottom" value="${Number(d.margin_bottom) || 0}"></label>
+          </div>
         </section>
         <section class="designer-block">
           <h3>${t('receipt_content')}</h3>
@@ -6103,6 +6157,10 @@ function wireDesigner() {
     if (el.type === 'checkbox') draft[key] = el.checked;
     else if (key === 'width' || key === 'font') draft[key] = el.value;
     else draft[key] = el.value;
+    repaint();
+  }));
+  document.querySelectorAll('input[type="number"][data-rd]').forEach((el) => el.addEventListener('input', () => {
+    draft[el.dataset.rd] = el.value;
     repaint();
   }));
   document.querySelectorAll('[data-sd]').forEach((el) => el.addEventListener('input', () => {

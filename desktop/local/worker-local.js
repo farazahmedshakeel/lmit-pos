@@ -208,7 +208,9 @@ const DEFAULT_SETTINGS = {
     show_customer: false, show_branch: true, show_vat_no: true, show_crn: false, show_address: true,
     show_phone: true, show_email: false, show_item_sku: false, show_payment: true, show_barcode: false,
     phone: '', thank_you_ar: '', thank_you_en: '',
+    margin_top: 0, margin_right: 0, margin_bottom: 0, margin_left: 0,
   },
+  ui: { font_size: 'normal' },
   prefix: 'SNS',
 };
 
@@ -532,6 +534,10 @@ export class Pos extends DurableObject {
     if (!['80', 'a4'].includes(receipt.width)) receipt.width = '80';
     if (!['auto', 'ar', 'en'].includes(receipt.lang)) receipt.lang = 'auto';
     if (!['center', 'left', 'right'].includes(receipt.cashier_pos)) receipt.cashier_pos = 'center';
+    for (const key of ['margin_top', 'margin_right', 'margin_bottom', 'margin_left']) {
+      const n = Number(receipt[key]);
+      receipt[key] = Number.isFinite(n) ? Math.max(0, Math.min(20, Math.round(n * 10) / 10)) : 0;
+    }
     return receipt;
   }
   parseJson(text, fallback = null) {
@@ -1969,6 +1975,10 @@ export class Pos extends DurableObject {
             show_item_sku: r.show_item_sku ?? current.show_item_sku,
             show_payment: r.show_payment ?? current.show_payment,
             show_barcode: r.show_barcode ?? current.show_barcode,
+            ...Object.fromEntries(['margin_top', 'margin_right', 'margin_bottom', 'margin_left'].map((key) => {
+              const n = Number(r[key] ?? current[key] ?? 0);
+              return [key, Number.isFinite(n) ? Math.max(0, Math.min(20, Math.round(n * 10) / 10)) : 0];
+            })),
           });
         }
         if (body.seller?.name) {
