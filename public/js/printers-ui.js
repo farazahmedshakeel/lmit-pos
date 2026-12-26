@@ -376,7 +376,10 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
       const PT = (a, e) => (pAr ? a : e);
       const html = `<!doctype html><html dir="${pAr ? 'rtl' : 'ltr'}" lang="${pAr ? 'ar' : 'en'}"><head><meta charset="utf-8"><style>*{box-sizing:border-box}html,body{margin:0;padding:0;background:#fff}@page{size:${pw}mm ${h}mm;margin:0}body{font-family:system-ui,'Segoe UI',Tahoma,sans-serif;width:${pw}mm;padding:4mm 3mm;box-sizing:border-box;font-size:13px;line-height:1.5;color:#000;text-align:center}h1{font-size:19px;margin:0 0 2px}.muted{font-size:11.5px}.line{border-top:1px dashed #000;margin:4mm 0}.row{display:flex;justify-content:space-between;font-size:12.5px}</style></head><body><h1>SnS POS</h1><div class="muted">${PT('اختبار طابعة الإيصالات', 'Receipt printer test')}</div><div class="line"></div><div>${PT('إذا قرأت هذا النص بوضوح كامل، الطابعة جاهزة.', 'If you can read this text clearly, the printer is ready.')}</div><div class="line"></div><div class="row"><span>${PT('عرض الورق', 'Paper width')}</span><b>${w} mm</b></div><div class="row"><span>${PT('حجم الخط', 'Text size')}</span><b>13 px</b></div><div class="line"></div><div class="muted">${PT('صفحة اختبار فقط. إيصال البيع يظهر من زر الطباعة في الفاتورة.', 'Test page only. A sale receipt prints from the Print button on the invoice.')}</div></body></html>`;
       const res = await printing.printWithWindowsPrinter(html, { deviceName: name, widthMm: pw, heightMm: h, jobKind: 'receipt' });
-      toast(res.ok ? L('تم إرسال صفحة الاختبار', 'Test page sent') : (res.error || L('تعذرت الطباعة', 'The print did not start')), !res.ok);
+      const errText = res?.code === 'receipt_needs_receipt_printer'
+        ? L('الطابعة المختارة طابعة ملصقات ولا تُستخدم للإيصالات. اختر طابعة إيصالات.', 'The selected printer is a label printer and is not used for receipts. Choose a receipt printer.')
+        : (res?.error || L('تعذرت الطباعة', 'The print did not start'));
+      toast(res?.ok ? L('تم إرسال صفحة الاختبار', 'Test page sent') : errText, !res?.ok);
     }));
     document.querySelectorAll('[data-print-preview]').forEach((el) => {
       if (el.dataset.ppBound) return;

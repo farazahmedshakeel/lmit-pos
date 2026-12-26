@@ -6,13 +6,15 @@ export const lastPaper = () => { const v = localStorage.getItem(KEY); return ['a
 // stack=true turns wide tables into one block per row so nothing is cut off.
 export function thermalCss(paper, stack, scope = '') {
   if (paper === 'a4') return '';
-  const w = paper === '58' ? 58 : 80;
-  // Thermal rolls lose about 4mm on each edge. Keep the text inside the printable width.
-  const inner = w - 12;
+  // Print on the printable width of the roll (72mm on an 80mm roll, 48mm on a
+  // 58mm roll), the same width the desktop app sends as the page size.
+  const pageW = paper === '58' ? 48 : 72;
+  // The body keeps a small side margin inside the printable width so nothing is cut off.
+  const inner = pageW - 4;
   const fs = paper === '58' ? 10 : 11.5;
   const s = (sel) => sel.split(',').map((x) => `${scope} ${x.trim()}`.trim()).join(',');
   return `
-  ${scope ? '' : `@page{size:${w}mm auto;margin:0}`}
+  ${scope ? '' : `@page{size:${pageW}mm auto;margin:0}`}
   ${scope ? '' : `html,body{background:#fff}body{width:${inner}mm;margin:0 auto;padding:3mm 1mm;font-size:${fs}px;line-height:1.35;color:#000;box-sizing:border-box}`}
   ${s('h1')}{font-size:${fs + 3}px;margin:0 0 3px}${s('h2,h3')}{font-size:${fs + 1}px;margin:6px 0 2px}
   ${s('table')}{width:100%;border-collapse:collapse;margin:4px 0}

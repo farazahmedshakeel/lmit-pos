@@ -241,7 +241,7 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
     const alignEl = document.getElementById('lb-align');
     cfg.align = alignEl && ['left', 'center', 'right'].includes(alignEl.value) ? alignEl.value : 'center';
     cfg.layout = document.getElementById('lb-layout').value === 'sheet' ? 'sheet' : 'roll';
-    cfg.copies = Math.max(1, Math.min(MAX_COPIES, Number(document.getElementById('lb-copies').value) || 1));
+    cfg.copies = Math.max(1, Math.min(MAX_COPIES, Math.round(Number(document.getElementById('lb-copies').value)) || 1));
     for (const k of ['name', 'both', 'price', 'barcode', 'store']) cfg[k] = document.getElementById(`lb-${k}`).checked;
     const printerEl = document.getElementById('lb-printer');
     if (printerEl) cfg.printer = printerEl.value;
