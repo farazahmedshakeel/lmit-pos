@@ -3457,6 +3457,16 @@ function receiptPageWidth(raw) {
 function printFailureText() {
   return state.lang === 'ar' ? 'تعذرت الطباعة. راجع الطابعة في الإعدادات.' : 'The print did not start. Check the printer in Settings.';
 }
+// Turn printer routing errors from the desktop app into the app language.
+function printerJobError(res) {
+  const byCode = {
+    receipt_needs_receipt_printer: setupText('الطابعة المختارة طابعة ملصقات ولا تُستخدم للإيصالات. اختر طابعة إيصالات من الإعدادات ← الأجهزة والطابعات.', 'The selected printer is a label printer and is not used for receipts. Choose a receipt printer in Settings > Devices & printers.'),
+    choose_label_printer: setupText('اختر طابعة الملصقات من خانة طابعة الملصقات في مصمم الملصقات.', 'Choose a label printer in the Label printer box in the Label designer.'),
+    no_label_printer: setupText('لم يتم العثور على طابعة ملصقات. ثبّت تعريف طابعة الملصقات في Windows.', 'No label printer found. Install the label printer driver in Windows.'),
+    label_needs_label_printer: setupText('الطابعة المختارة طابعة إيصالات ولا تُستخدم للملصقات. اختر طابعة ملصقات.', 'The selected printer is a receipt printer and is not used for labels. Choose a label printer.'),
+  };
+  return byCode[res?.code] || res?.error || printFailureText();
+}
 // Print a receipt without opening the preview window. Used after a sale and for
 // the reprint shortcut when the preview setting is off (background printing).
 async function printReceiptOffscreen(sale, items, { duplicate = false } = {}) {
@@ -3486,7 +3496,7 @@ async function printReceiptOffscreen(sale, items, { duplicate = false } = {}) {
       const heightMm = settings.receipt?.width === 'a4' ? 0 : receiptPageHeightMm(root, settings);
       const res = await printing.printWithWindowsPrinter(html, { deviceName: printing.getWindowsPrinter(), widthMm, heightMm, jobKind: 'receipt' });
       if (res && res.ok) toast(state.lang === 'ar' ? 'تمت الطباعة' : 'Printed');
-      else toast((res && res.error) || printFailureText(), true);
+      else toast(printerJobError(res), true);
       return !!(res && res.ok);
     }
     // Browser build: print from a hidden frame so no preview covers the sell screen.
@@ -3542,7 +3552,7 @@ function showReceipt(sale, items, autoPrint = false, settings = state.settings) 
           toast(state.lang === 'ar' ? 'تمت الطباعة' : 'Printed');
           $modal.innerHTML = ''; state.focusScan = state.view === 'pos';
         } else {
-          toast((res && res.error) || (state.lang === 'ar' ? 'تعذرت الطباعة. راجع الطابعة في الإعدادات.' : 'The print did not start. Check the printer in Settings.'), true);
+          toast(printerJobError(res), true);
         }
       } catch (e) {
         toast(e?.message || (state.lang === 'ar' ? 'تعذرت الطباعة. راجع الطابعة في الإعدادات.' : 'The print did not start. Check the printer in Settings.'), true);
@@ -5999,12 +6009,13 @@ async function openPaperPrint(html, stack) {
   const send = async () => {
     // Windows app: print straight to the chosen printer, without a pop-up window.
     if (window.snsDesktop?.printHtml && printing && printing.isDesktop && printing.isDesktop()) {
-      const widthMm = paper === 'a4' ? 210 : paper === '58' ? 58 : 80;
+      // Thermal reports print on the printable width (72mm/48mm), not the full roll width.
+      const widthMm = paper === 'a4' ? 210 : paper === '58' ? 48 : 72;
       const clean = styled.replace(/<script>[\s\S]*?<\/script>/gi, '');
       const res = await printing.printWithWindowsPrinter(clean, {
         deviceName: printing.getWindowsPrinter(), widthMm, pageSize: paper === 'a4' ? 'A4' : null, jobKind: 'report',
       });
-      toast(res?.ok ? (state.lang === 'ar' ? 'تم إرسال المستند للطباعة' : 'Document sent to the printer') : (res?.error || (state.lang === 'ar' ? 'تعذرت الطباعة' : 'The print did not start')), !res?.ok);
+      toast(res?.ok ? (state.lang === 'ar' ? 'تم إرسال المستند للطباعة' : 'Document sent to the printer') : printerJobError(res), !res?.ok);
       return;
     }
     // Plain web page: print in a hidden frame, so pop-up blockers never stop it.
@@ -6317,7 +6328,7 @@ function wireTaxReturn() {
     if (!(printing && printing.isDesktop && printing.isDesktop())) { openPaperPrint(html, true); return; }
     const sendTax = async () => {
       const res = await printing.printWithWindowsPrinter(html, { deviceName: printing.getWindowsPrinter(), widthMm: 210, pageSize: 'A4', jobKind: 'report' });
-      toast(res.ok ? setupText('تم إرسال الإقرار للطباعة', 'Tax return sent to the printer') : (res.error || setupText('تعذرت الطباعة', 'The print did not start')), !res.ok);
+      toast(res.ok ? setupText('تم إرسال الإقرار للطباعة', 'Tax return sent to the printer') : printerJobError(res), !res.ok);
     };
     if (printing.getPreview && printing.getPreview('report')) {
       showPrintPreview({ title: setupText('الإقرار الضريبي', 'Tax return'), html, lang: state.lang, onPrint: () => { sendTax(); } });

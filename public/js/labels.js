@@ -178,7 +178,8 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
             <label class="field"><span>${L('المسافة بين الملصقات (مم) - A4', 'Space between labels (mm) - A4')}</span><input id="lb-gap" type="number" min="0" max="30" step="0.5" value="${cfg.gap}"></label>
             <label class="field"><span>${L('الطباعة', 'Output')}</span><select id="lb-layout"><option value="roll" ${cfg.layout === 'roll' ? 'selected' : ''}>${L('رول ملصقات', 'Label roll')}</option><option value="sheet" ${cfg.layout === 'sheet' ? 'selected' : ''}>${L('ورقة A4', 'A4 sheet')}</option></select></label>
             <label class="field"><span>${L('عدد النسخ لكل صنف', 'Copies per item')}</span><input id="lb-copies" type="number" min="1" max="${MAX_COPIES}" value="${cfg.copies}"></label>
-            ${isDesktopPOS() ? `<label class="field"><span>${L('طابعة الملصقات', 'Label printer')}</span><select id="lb-printer"><option value="">${L('اختر طابعة الملصقات', 'Choose label printer')}</option></select></label>` : ''}
+            ${isDesktopPOS() ? `<label class="field"><span>${L('طابعة الملصقات', 'Label printer')}</span><select id="lb-printer"><option value="">${L('اختر طابعة الملصقات', 'Choose label printer')}</option></select></label>
+            <p class="muted" id="lb-printer-hint" style="font-size:11.5px;margin:-6px 0 8px">${L('طابعات الملصقات فقط تظهر هنا. لا تُستخدم طابعة الإيصالات للملصقات.', 'Only label printers are listed here. A receipt printer is not used for labels.')}</p>` : ''}
           </div>
           <label class="row"><input type="checkbox" id="lb-name" ${cfg.name ? 'checked' : ''}> <span>${L('اسم الصنف', 'Item name')}</span></label>
           <label class="row"><input type="checkbox" id="lb-both" ${cfg.both ? 'checked' : ''}> <span>${L('عربي وإنجليزي معاً', 'Arabic and English together')}</span></label>
@@ -219,6 +220,8 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
         if (cfg.printer && !labelsOnly.some((p) => p.name === cfg.printer)) cfg.printer = '';
         if (!cfg.printer && labelsOnly.length === 1) cfg.printer = labelsOnly[0].name;
         sel.value = cfg.printer || '';
+        const hint = document.getElementById('lb-printer-hint');
+        if (hint && !labelsOnly.length) hint.textContent = L('لم يتم العثور على طابعة ملصقات. ثبّت تعريف طابعة الملصقات في Windows ثم أعد فتح هذه النافذة.', 'No label printer was found. Install the label printer driver in Windows, then open this window again.');
       }).catch(() => {});
     }
   };
@@ -244,6 +247,15 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
     if (printerEl) cfg.printer = printerEl.value;
     try { localStorage.setItem('label_cfg', JSON.stringify(cfg)); } catch { /* keep in memory */ }
   };
+  const labelError = (res) => {
+    const byCode = {
+      choose_label_printer: L('اختر طابعة الملصقات من خانة طابعة الملصقات.', 'Choose a label printer in the Label printer box.'),
+      no_label_printer: L('لم يتم العثور على طابعة ملصقات. ثبّت تعريف طابعة الملصقات في Windows.', 'No label printer found. Install the label printer driver in Windows.'),
+      label_needs_label_printer: L('الطابعة المختارة طابعة إيصالات ولا تُستخدم للملصقات. اختر طابعة ملصقات.', 'The selected printer is a receipt printer and is not used for labels. Choose a label printer.'),
+      receipt_needs_receipt_printer: L('الطابعة المختارة طابعة ملصقات ولا تُستخدم للإيصالات. اختر طابعة إيصالات.', 'The selected printer is a label printer and is not used for receipts. Choose a receipt printer.'),
+    };
+    return byCode[res?.code] || res?.error || L('تعذرت الطباعة. راجع الطابعة في إعدادات Windows.', 'The print did not start. Check the printer in Windows settings.');
+  };
   const sendToPrinter = async (labelsHtml, single = false) => {
     const sheet = cfg.layout === 'sheet' && !single;
     const html = labelDocumentHtml({ labels: labelsHtml, cfg, ar, single });
@@ -257,7 +269,7 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
           jobKind: 'label',
         });
         if (res?.ok) toast(single ? L('تم إرسال الملصق التجريبي للطباعة', 'Test label sent to the printer') : L('تم إرسال الملصقات للطباعة', 'Labels sent to the printer'));
-        else toast(res?.error || L('تعذرت الطباعة. راجع الطابعة في إعدادات Windows.', 'The print did not start. Check the printer in Windows settings.'), true);
+        else toast(labelError(res), true);
         return;
       }
       // Plain web page: print in a hidden frame, so pop-up blockers never stop it.
