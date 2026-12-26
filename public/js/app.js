@@ -3281,7 +3281,7 @@ function receiptHtml(sale, items, settings) {
         ${sale.discount ? `<tr><td>${esc(rt('discount_l'))}</td><td>-${money(sale.discount)}</td></tr>` : ''}
         ${showVat ? `<tr><td>${esc(rt('receipt_subtotal'))}</td><td>${money(net)}</td></tr>` : ''}
         ${showVat ? `<tr><td>${esc(rt('receipt_vat'))}</td><td>${money(sale.vat)}</td></tr>` : ''}
-        <tr class="grand"><td>${esc(rt(showVat ? 'receipt_total' : 'total'))}</td><td>${sar(sale.total)}</td></tr>
+        <tr class="grand"><td>${esc(rt(showVat ? 'receipt_total' : 'total'))}</td><td>${money(sale.total)}</td></tr>
       </tbody></table>
     </div>
     ${thankYou || sale.status === 'voided' ? `<footer class="a4-footer">
@@ -3330,7 +3330,7 @@ function receiptHtml(sale, items, settings) {
       ${sale.discount ? `<tr><td>${esc(rt('discount_l'))}</td><td class="r-amount">-${money(sale.discount)}</td></tr>` : ''}
       ${showVat ? `<tr><td>${esc(rt('receipt_subtotal'))}</td><td class="r-amount">${money(net)}</td></tr>` : ''}
       ${showVat ? `<tr><td>${esc(rt('receipt_vat'))}</td><td class="r-amount">${money(sale.vat)}</td></tr>` : ''}
-      <tr class="grand"><td>${esc(rt(showVat ? 'receipt_total' : 'total'))}</td><td class="r-amount">${sar(sale.total)}</td></tr>
+      <tr class="grand"><td>${esc(rt(showVat ? 'receipt_total' : 'total'))}</td><td class="r-amount">${money(sale.total)}</td></tr>
     </tbody></table>
     ${r.show_payment ? `<div class="r-payment">
       <div><span>${esc(rt('payment'))}</span><b>${esc(payLabel)}</b></div>
