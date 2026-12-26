@@ -4,7 +4,7 @@ import { openLabelDesigner } from './labels.js';
 import { pickPaper, withPaper, thermalCss } from './paper.js';
 import { initOffline, newRef, enqueue, pendingCount } from './offline.js';
 import { parseProductRows } from './import.js';
-import { initPrinting } from './printing.js';
+import { initPrinting, printHtmlInFrame } from './printing.js';
 import { showPrintPreview } from './print-preview.js';
 import { initPrintersUI } from './printers-ui.js';
 import { initAlerts } from './alerts.js';
@@ -3329,8 +3329,9 @@ function receiptHtml(sale, items, settings) {
   </div>`;
   }
 
+  const sizeClass = isA4 ? 'sns-receipt-a4' : r.width === '58' ? 'sns-receipt-58' : 'sns-receipt-80';
   return `
-  <div class="${classes} sns-receipt-80" dir="${lang === 'ar' ? 'rtl' : 'ltr'}" style="${marginStyle}">
+  <div class="${classes} ${sizeClass}" dir="${lang === 'ar' ? 'rtl' : 'ltr'}" style="${marginStyle}">
     <div class="r-head r-logo-${logoPos}">
       ${r.show_logo && logo ? `<div class="r-logo"><img src="${esc(logo)}" alt="${esc(seller.name || '')}"></div>` : ''}
       <div class="r-name">${esc(seller.name || '')}</div>
@@ -3393,7 +3394,13 @@ function applyPrintPage(width, heightMm, settings = state.settings) {
 }
 function receiptPageHeightMm(el) {
   if (!el) return 160;
-  return Math.max(60, Math.ceil((el.getBoundingClientRect().height * 25.4) / 96) + 4);
+  // offsetHeight is not changed by the UI font zoom (html.ui-font-*), while
+  // getBoundingClientRect is. Remove the screen padding, add the 4mm print
+  // padding, then add 4mm safety. The thermal page then fits the whole receipt.
+  const cs = getComputedStyle(el);
+  const pad = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+  const contentMm = Math.max(0, el.offsetHeight - pad) * 25.4 / 96;
+  return Math.max(60, Math.ceil(contentMm + 4 + 4));
 }
 async function waitForReceiptAssets(root) {
   if (!root) return;
@@ -3431,7 +3438,7 @@ async function standalonePageHtml(innerHtml) {
   const css = await loadAppCss();
   const m = receiptMargins(state.settings);
   const lang = printLang();
-  return `<!doctype html><html dir="${lang === 'ar' ? 'rtl' : 'ltr'}" lang="${lang}"><head><meta charset="utf-8"><style>${css}\n@page{size:A4;margin:${12 + m.t}mm ${12 + m.r}mm ${12 + m.b}mm ${12 + m.l}mm}html,body{margin:0;padding:0;background:#fff}.no-print{display:none!important}</style></head><body><div id="modal-root">${innerHtml}</div></body></html>`;
+  return `<!doctype html><html dir="${lang === 'ar' ? 'rtl' : 'ltr'}" lang="${lang}"><head><meta charset="utf-8"><style>${css}\n@page{size:A4;margin:0}html,body{margin:0;padding:0;background:#fff}body{padding:${12 + m.t}mm ${12 + m.r}mm ${12 + m.b}mm ${12 + m.l}mm;box-sizing:border-box}.no-print{display:none!important}</style></head><body><div id="modal-root">${innerHtml}</div></body></html>`;
 }
 async function standaloneReceiptHtml(settings, root) {
   if (!root) return '';
@@ -3444,13 +3451,21 @@ async function standaloneReceiptHtml(settings, root) {
   }
   const raw = settings.receipt?.width;
   const width = raw === 'a4' ? 210 : raw === '58' ? 58 : 80;
-  const m = receiptMargins(settings);
-  const pageCss = width === 210 ? `@page{size:A4;margin:${10 + m.t}mm ${10 + m.r}mm ${10 + m.b}mm ${10 + m.l}mm}` : `@page{size:${width}mm auto;margin:0}`;
-  const bodyCss = width === 210 ? 'html,body{margin:0;padding:0;background:#fff}' : `html,body{width:${width}mm;margin:0;padding:0;background:#fff} .receipt{margin:0;border:0!important;box-shadow:none!important}`;
-  // The app print CSS hides every body child except #modal-root, so keep the
-  // standalone receipt inside that wrapper and force it visible for printing.
-  const fixCss = `@media print{body>*{display:block!important}.receipt{width:${width}mm!important;max-width:none!important;margin:0!important;border:0!important;box-shadow:none!important}}`;
-  return `<!doctype html><html><head><meta charset="utf-8"><style>${receiptCssCache}\n${pageCss}\n${bodyCss}\n${fixCss}</style></head><body><div id="modal-root">${root.outerHTML}</div></body></html>`;
+  const lang = receiptLanguage(settings);
+  const pageCss = width === 210 ? '@page{size:A4;margin:0}' : `@page{size:${width}mm auto;margin:0}`;
+  const bodyCss = 'html,body{margin:0;padding:0;background:#fff}';
+  // The standalone receipt is used only for printing. Apply the same safe fit on
+  // screen and paper, so Electron measures the real printed height before it sets
+  // the thermal page length. The app print CSS hides every body child except
+  // #modal-root, so keep the receipt inside that wrapper and show it for print.
+  // The driver may report 80mm as 72mm (or 58mm as 48mm), so the box is fixed to
+  // the printable width and never grows past 100% of the real page.
+  const base = width === 58 ? 48 : 72;
+  const fitCss = width === 210
+    ? `.receipt.wa4{width:100%!important;max-width:210mm!important;min-height:0!important;margin:0 auto!important;padding:calc(12mm + var(--rm-t, 0mm)) calc(12mm + var(--rm-r, 0mm)) calc(12mm + var(--rm-b, 0mm)) calc(12mm + var(--rm-l, 0mm))!important;border:0!important;box-shadow:none!important;box-sizing:border-box!important}`
+    : `.receipt.w${width}{width:${base}mm!important;max-width:100%!important;margin:0 auto!important;padding:calc(2mm + var(--rm-t, 0mm)) calc(var(--rm-r, 0mm)) calc(2mm + var(--rm-b, 0mm)) calc(var(--rm-l, 0mm))!important;overflow:hidden;border:0!important;box-shadow:none!important;box-sizing:border-box!important}`;
+  const fixCss = `@media print{body>*{display:block!important}}${fitCss}`;
+  return `<!doctype html><html dir="${lang === 'ar' ? 'rtl' : 'ltr'}" lang="${lang}"><head><meta charset="utf-8"><style>${receiptCssCache}\n${pageCss}\n${bodyCss}\n${fixCss}</style></head><body><div id="modal-root">${root.outerHTML}</div></body></html>`;
 }
 
 async function printSaleReceiptDirect(sale, items, settings = state.settings, opts = {}) {
@@ -3475,7 +3490,7 @@ async function printSaleReceiptDirect(sale, items, settings = state.settings, op
       if (!html) throw new Error(t2('لا يوجد إيصال للطباعة.', 'There is no receipt to print.'));
       const widthMm = settings.receipt?.width === 'a4' ? 210 : settings.receipt?.width === '58' ? 58 : 80;
       const heightMm = settings.receipt?.width === 'a4' ? 0 : receiptPageHeightMm(root);
-      const res = await printing.printWithWindowsPrinter(html, { deviceName: printing.getWindowsPrinter(), widthMm, heightMm });
+      const res = await printing.printWithWindowsPrinter(html, { deviceName: printing.getWindowsPrinter(), widthMm, heightMm, jobKind: 'receipt' });
       if (res && res.ok) { toast(t2('تمت الطباعة', 'Printed')); return true; }
       toast((res && res.error) || t2('تعذرت الطباعة. راجع الطابعة في الإعدادات.', 'The print did not start. Check the printer in Settings.'), true);
       return false;
@@ -3526,7 +3541,7 @@ function showReceipt(sale, items, autoPrint = false, settings = state.settings) 
         if (!html) throw new Error(state.lang === 'ar' ? 'لا يوجد إيصال للطباعة.' : 'There is no receipt to print.');
         const widthMm = settings.receipt?.width === 'a4' ? 210 : settings.receipt?.width === '58' ? 58 : 80;
         const heightMm = settings.receipt?.width === 'a4' ? 0 : receiptPageHeightMm(root);
-        const res = await printing.printWithWindowsPrinter(html, { deviceName: printing.getWindowsPrinter(), widthMm, heightMm });
+        const res = await printing.printWithWindowsPrinter(html, { deviceName: printing.getWindowsPrinter(), widthMm, heightMm, jobKind: 'receipt' });
         if (res && res.ok) {
           toast(state.lang === 'ar' ? 'تمت الطباعة' : 'Printed');
           $modal.innerHTML = ''; state.focusScan = state.view === 'pos';
@@ -3833,7 +3848,7 @@ function showPrintTable(title, headers, rows) {
       try {
         const card = $modal.querySelector('.card');
         const html = await standalonePageHtml(card ? card.outerHTML : '');
-        const res = await printing.printWithWindowsPrinter(html, { deviceName: '', widthMm: 210, pageSize: 'A4' });
+        const res = await printing.printWithWindowsPrinter(html, { deviceName: '', widthMm: 210, pageSize: 'A4', jobKind: 'report' });
         if (res?.ok) toast(state.lang === 'ar' ? 'تمت الطباعة' : 'Printed');
         else toast(res?.error || (state.lang === 'ar' ? 'تعذرت الطباعة.' : 'The print did not start.'), true);
       } catch (e) { toast(e?.message || (state.lang === 'ar' ? 'تعذرت الطباعة.' : 'The print did not start.'), true); }
@@ -3843,10 +3858,12 @@ function showPrintTable(title, headers, rows) {
     if (!paper) return;
     const css = paper === 'a4' ? '' : thermalCss(paper, true, '#modal-root');
     const dirCss = `#modal-root{direction:${printAr() ? 'rtl' : 'ltr'}}`;
+    const pm = receiptMargins(state.settings);
+    const inner = paper === '58' ? 48 : 72;
     const st = document.createElement('style');
     st.textContent = paper === 'a4'
-      ? `@media print{${dirCss}}`
-      : `@media print{@page{size:${paper}mm auto;margin:0}#modal-root .card{padding:3mm!important;border:0!important;box-shadow:none!important}${dirCss}${css}}`;
+      ? `@media print{@page{size:A4;margin:${12 + pm.t}mm ${12 + pm.r}mm ${12 + pm.b}mm ${12 + pm.l}mm}${dirCss}}`
+      : `@media print{@page{size:${paper}mm auto;margin:0}body{width:${inner}mm!important;margin:0 auto!important}#modal-root .card{width:100%!important;padding:2mm 0!important;border:0!important;box-shadow:none!important;margin:0!important;background:#fff!important;box-sizing:border-box!important}${dirCss}${css}}`;
     document.head.appendChild(st);
     const cleanup = () => { st.remove(); window.removeEventListener('afterprint', cleanup); };
     window.addEventListener('afterprint', cleanup);
@@ -4239,7 +4256,7 @@ async function returnForm(saleId) {
           gross: Number(ret.total) || 0, discount: 0, net: ret.net ?? Math.max(0, (Number(ret.total) || 0) - (Number(ret.vat) || 0)),
           vat: Number(ret.vat) || 0, total: Number(ret.total) || 0, paid: 0, change_due: 0, qr: '', status: 'return', branch_id: state.branchId,
         };
-        const preview = printing && printing.getPrintMode && printing.getPrintMode() === 'preview';
+        const preview = !!(printing && ((printing.getPreview && printing.getPreview('receipt')) || (printing.getPrintMode && printing.getPrintMode() === 'preview')));
         showReceipt(refundSale, retItems, !preview);
       }
       toast(`${t('refunded')} · ${ret.number || money(ret.total || 0)}`);
@@ -5660,15 +5677,7 @@ async function printClosing(session) {
   const pl = printLang();
   const arP = pl === 'ar';
   const pt = (k) => (T[pl] || T.en)[k] ?? k;
-  // A network printer configured for this branch receives a structured register report.
-  if (printing) {
-    const printer = printing.defaultPrinter(state.branchId);
-    if (printer && printer.transport !== 'browser') {
-      printing.printDocument(printer, printing.buildReportDoc(session), { type: 'register_report' })
-        .then((res) => { if (res.ok) toast(state.lang === 'ar' ? 'تمت طباعة تقرير الصندوق' : 'Register report printed'); });
-      return;
-    }
-  }
+  const tagline = arP ? 'SnS POS · إدارة واضحة لكل عملية بيع' : 'SnS POS · Every sale, clearly managed.';
   const settings = state.settings.seller || {};
   const html = `<!doctype html><html dir="${arP ? 'rtl' : 'ltr'}" lang="${pl}"><head><meta charset="utf-8">
     <title>${esc(pt('closing_report'))}</title><style>
@@ -5695,7 +5704,7 @@ async function printClosing(session) {
       <tr><td>${esc(pt('counted_cash'))}</td><td>${money(session.counted || 0)}</td></tr>
       <tr class="tot"><td>${esc(pt('cash_diff'))}</td><td>${money(session.difference || 0)}</td></tr>
     </table>
-    <div class="sns-doc-foot">SnS POS · Every sale, clearly managed.</div>
+    <div class="sns-doc-foot"><bdi>${esc(tagline)}</bdi></div>
     <script>window.onload=()=>window.print();</script></body></html>`;
   const fail = (e) => toast(e?.message || (state.lang === 'ar' ? 'تعذرت الطباعة' : 'The print did not start'), true);
   const previewOn = !!(printing && printing.getPreview && printing.getPreview('report'));
@@ -6149,14 +6158,20 @@ function printReport() {
     .sns-doc-brand{display:flex;align-items:center;gap:8px;border-bottom:3px solid #c9a34e;padding-bottom:7px;margin-bottom:12px}.sns-doc-logo{background:#0E2B2D;color:#f7f6f1;font-weight:800;font-size:16px;padding:4px 9px;border-radius:7px}.sns-doc-pos{color:#0E2B2D;font-weight:700;letter-spacing:1px}.sns-doc-brand em{margin-inline-start:auto;font-style:normal;color:#6b6a5f;font-size:11px}.sns-doc-foot{margin-top:14px;border-top:1px solid #d9d4c3;padding-top:6px;color:#8b8776;font-size:10px;text-align:center}</style></head><body>
     <div class="sns-doc-brand"><span class="sns-doc-logo">SnS</span><span class="sns-doc-pos">POS</span><em>${esc(title)}</em></div>
     <h1>${esc(seller.name || seller.name_ar || '')}: ${esc(title)}</h1>
-    <div class="muted">${state.reportRange.from} → ${state.reportRange.to}</div>
+    <div class="muted"><bdi dir="ltr">${esc(state.reportRange.from)} → ${esc(state.reportRange.to)}</bdi></div>
     <table><thead><tr>${cols.map((c) => `<th>${esc(colLabel(c, pl))}</th>`).join('')}</tr></thead><tbody>
     ${rows.map((r) => `<tr>${cols.map((c) => `<td data-l="${esc(colLabel(c, pl))}">${reportCell(c, r[c], pl)}</td>`).join('')}</tr>`).join('')}</tbody>
     ${reportFootRow(state.reportKind, rows, cols, pl)}</table>
     <div class="muted" style="margin-top:8px">${esc((T[pl] || T.en).transactions ?? '')}: ${rows.length}</div>
-    <div class="sns-doc-foot">SnS POS · Every sale, clearly managed.</div>
+    <div class="sns-doc-foot"><bdi>${pl === 'ar' ? 'SnS POS · إدارة واضحة لكل عملية بيع' : 'SnS POS · Every sale, clearly managed.'}</bdi></div>
     <script>window.onload=()=>window.print();</script></body></html>`;
   openPaperPrint(html, true);
+}
+// Electron prints with zero page margins. Put A4 margins inside the page so
+// reports keep a safe edge on real printers.
+function withDesktopA4Padding(html) {
+  const css = '<style>@media print{html,body{margin:0!important;padding:0!important;background:#fff}body{padding:12mm!important;box-sizing:border-box!important}}</style>';
+  return /<\/head>/i.test(html) ? html.replace(/<\/head>/i, `${css}</head>`) : `${css}${html}`;
 }
 async function openPaperPrint(html, stack, fixedPaper = null, skipPreview = false) {
   const paper = fixedPaper || await pickPaper(state.lang);
@@ -6167,16 +6182,15 @@ async function openPaperPrint(html, stack, fixedPaper = null, skipPreview = fals
     if (window.snsDesktop?.printHtml && printing && printing.isDesktop && printing.isDesktop()) {
       const widthMm = paper === 'a4' ? 210 : paper === '58' ? 58 : 80;
       const clean = styled.replace(/<script>[\s\S]*?<\/script>/gi, '');
-      const res = await printing.printWithWindowsPrinter(clean, {
-        deviceName: printing.getWindowsPrinter(), widthMm, pageSize: paper === 'a4' ? 'A4' : null,
+      const printDoc = paper === 'a4' ? withDesktopA4Padding(clean) : clean;
+      const res = await printing.printWithWindowsPrinter(printDoc, {
+        deviceName: printing.getWindowsPrinter(), widthMm, pageSize: paper === 'a4' ? 'A4' : null, jobKind: 'report',
       });
       toast(res?.ok ? (state.lang === 'ar' ? 'تم إرسال المستند للطباعة' : 'Document sent to the printer') : (res?.error || (state.lang === 'ar' ? 'تعذرت الطباعة' : 'The print did not start')), !res?.ok);
       return;
     }
-    const w = window.open('', '_blank');
-    if (!w) { toast(state.lang === 'ar' ? 'اسمح بالنوافذ المنبثقة للطباعة' : 'Allow pop-ups to print', true); return; }
-    w.document.write(styled);
-    w.document.close();
+    // Plain web page: print in a hidden frame, so pop-up blockers never stop it.
+    await printHtmlInFrame(styled);
   };
   if (!skipPreview && printing && printing.getPreview && printing.getPreview('report')) {
     showPrintPreview({
@@ -6260,7 +6274,7 @@ function designerCard() {
             <label class="field"><span>${t('receipt_language')}</span>${sel('lang', [['auto', t('lang_auto')], ['ar', 'العربية'], ['en', 'English']])}</label>
           </div>
           <h3 style="margin-top:12px">${setupText('الهوامش (بالمليمتر) — الحل الأخير', 'Margins (millimeters) — last resort')}</h3>
-          <p class="muted" style="font-size:12px;margin:0 0 8px">${setupText('اتركها 0. زد الهامش فقط إذا كان الإيصال يُقص من الجانب.', 'Keep 0. Add a margin only if the receipt is cut at the side.')}</p>
+          <p class="muted" style="font-size:12px;margin:0 0 8px">${setupText('اتركها 0 للطباعة التلقائية المناسبة. زد الهامش فقط لإضافة مسافة بيضاء إضافية على أي جانب.', 'Keep 0 for automatic fit. Raise a value only to add extra white space at that side.')}</p>
           <div class="settings-form-grid">
             <label class="field"><span>${setupText('أعلى', 'Top')}</span><input type="number" min="0" max="20" step="0.5" data-rd="margin_top" value="${Number(d.margin_top) || 0}"></label>
             <label class="field"><span>${setupText('يسار', 'Left')}</span><input type="number" min="0" max="20" step="0.5" data-rd="margin_left" value="${Number(d.margin_left) || 0}"></label>
@@ -6405,7 +6419,7 @@ function taxReportHtml(report) {
   const rows = report.rows || [];
   const tot = taxTotals(rows);
   const arT = printAr();
-  return `<!doctype html><html dir="${arT ? 'rtl' : 'ltr'}"><head><meta charset="utf-8"><title>${arT ? 'الإقرار الضريبي' : 'Tax return'}</title>
+  return `<!doctype html><html dir="${arT ? 'rtl' : 'ltr'}" lang="${arT ? 'ar' : 'en'}"><head><meta charset="utf-8"><title>${arT ? 'الإقرار الضريبي' : 'Tax return'}</title>
     <style>@page{size:A4;margin:12mm}body{font-family:'IBM Plex Sans Arabic',system-ui,sans-serif;color:#111;font-size:12px}
     h1{font-size:18px;margin:0 0 2px}.muted{color:#555;font-size:11px}table{width:100%;border-collapse:collapse;margin-top:12px}
     th,td{border-bottom:1px solid #ccc;padding:6px;text-align:start}th{background:#f2efe6}tfoot td{font-weight:700;border-top:2px solid #111}
@@ -6413,7 +6427,7 @@ function taxReportHtml(report) {
     .sns-doc-brand{display:flex;align-items:center;gap:8px;border-bottom:3px solid #c9a34e;padding-bottom:7px;margin-bottom:12px}.sns-doc-logo{background:#0E2B2D;color:#f7f6f1;font-weight:800;font-size:16px;padding:4px 9px;border-radius:7px}.sns-doc-pos{color:#0E2B2D;font-weight:700;letter-spacing:1px}.sns-doc-brand em{margin-inline-start:auto;font-style:normal;color:#6b6a5f;font-size:11px}.sns-doc-foot{margin-top:14px;border-top:1px solid #d9d4c3;padding-top:6px;color:#8b8776;font-size:10px;text-align:center}</style></head><body>
     <div class="sns-doc-brand"><span class="sns-doc-logo">SnS</span><span class="sns-doc-pos">POS</span><em>${arT ? 'الإقرار الضريبي' : 'VAT return'}</em></div>
     <h1>${esc(seller.name || seller.name_ar || 'SnS POS')}</h1>
-    <div class="muted">${arT ? 'رقم الضريبة' : 'VAT no'}: ${esc(seller.vat || '-')} · ${esc(report.from)} → ${esc(report.to)}</div>
+    <div class="muted">${arT ? 'رقم الضريبة' : 'VAT no'}: ${esc(seller.vat || '-')} · <bdi dir="ltr">${esc(report.from)} → ${esc(report.to)}</bdi></div>
     <div class="sum">
       <div>${arT ? 'المبيعات قبل الضريبة' : 'Taxable sales'}: <b>${money(tot.net)}</b></div>
       <div>${arT ? 'الضريبة المستحقة' : 'VAT due'}: <b>${money(tot.vat)}</b></div>
@@ -6423,7 +6437,7 @@ function taxReportHtml(report) {
     <table><thead><tr><th>${arT ? 'اليوم' : 'Day'}</th><th>${arT ? 'قبل الضريبة' : 'Net'}</th><th>${arT ? 'الضريبة' : 'VAT'}</th><th>${arT ? 'الإجمالي' : 'Total'}</th></tr></thead>
     <tbody>${rows.map((r) => `<tr><td>${esc(r.day || '')}</td><td>${money(r.net || 0)}</td><td>${money(r.vat || 0)}</td><td>${money(r.total || 0)}</td></tr>`).join('')}</tbody>
     <tfoot><tr><td>${arT ? 'الإجمالي' : 'Total'}</td><td>${money(tot.net)}</td><td>${money(tot.vat)}</td><td>${money(tot.total)}</td></tr></tfoot></table>
-    <div class="sns-doc-foot">SnS POS · Every sale, clearly managed.</div>
+    <div class="sns-doc-foot"><bdi>${arT ? 'SnS POS · إدارة واضحة لكل عملية بيع' : 'SnS POS · Every sale, clearly managed.'}</bdi></div>
     </body></html>`;
 }
 function renderTaxReport() {
@@ -6481,7 +6495,7 @@ function wireTaxReturn() {
     const fail = (e) => toast(e?.message || setupText('تعذرت الطباعة', 'The print did not start'), true);
     if (desktop) {
       const send = async () => {
-        const res = await printing.printWithWindowsPrinter(html, { deviceName: printing.getWindowsPrinter(), widthMm: 210 });
+        const res = await printing.printWithWindowsPrinter(withDesktopA4Padding(html), { deviceName: printing.getWindowsPrinter(), widthMm: 210, pageSize: 'A4', jobKind: 'report' });
         toast(res.ok ? setupText('تم إرسال الإقرار للطباعة', 'Tax return sent to the printer') : (res.error || setupText('تعذرت الطباعة', 'The print did not start')), !res.ok);
       };
       if (previewOn) {

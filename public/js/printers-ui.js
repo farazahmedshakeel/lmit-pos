@@ -43,10 +43,12 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
           ${p.description ? `<small class="muted">${esc(p.description)}</small>` : ''}
         </div>
         <span class="pill ${p.active ? '' : 'no'}">${p.active ? L('جاهزة', 'Ready') : L('غير متاحة', 'Inactive')}</span>
-        <div class="row" style="gap:6px">
+        ${p.kind === 'label'
+          ? `<small class="muted" style="font-size:11px;max-width:210px;text-align:end">${L('طابعة ملصقات — تُختار من مصمم الملصقات، ولا تُستخدم للإيصالات.', 'Label printer — choose it in Label designer. It is not used for receipts.')}</small>`
+          : `<div class="row" style="gap:6px">
           <button class="btn sm ${selected ? '' : 'line'}" data-wp-pick="${esc(p.name)}">${selected ? L('مختارة', 'Selected') : L('استخدام', 'Use')}</button>
           <button class="btn sm line" data-wp-test="${esc(p.name)}">${L('طباعة اختبار', 'Test print')}</button>
-        </div>
+        </div>`}
       </div>`;
     }).join('');
   }
@@ -61,6 +63,9 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
       airprint: ar()
         ? ['صل الجهاز بنفس شبكة الواي فاي للطابعة.', 'اضغط طباعة على أي إيصال.', 'اختر طابعة AirPrint في النافذة التي تفتح.']
         : ['Connect the device to the same Wi-Fi as the printer.', 'Tap Print on any receipt.', 'Pick the AirPrint printer in the window that opens.'],
+      label: ar()
+        ? ['ثبّت تعريف Zebra ZDesigner أو تعريف Bixolon في Windows.', 'في تفضيلات الطباعة اجعل حجم الورق نفس مقاس الملصق، والاتجاه عمودي، والمقياس 100%.', 'اجعل نوع الوسيط Gap أو Black mark، وطريقة الطباعة Direct Thermal للملصقات الحرارية.', 'شغّل معايرة الوسيط مرة واحدة حتى تقف الطابعة عند الفجوة.', 'في مصمم الملصقات اختر طابعة الملصقات في خانة طابعة الملصقات. اطبع نسخة واحدة كتجربة: صنف واحد يجب أن يعطي ملصقاً واحداً فقط.']
+        : ['Install the Zebra ZDesigner driver or the Bixolon Windows driver.', 'In Printing preferences set the paper (stock) size to your label size, orientation to Portrait, and scale to 100%.', 'Set Media type to Gap or Black mark, and Print method to Direct Thermal for thermal labels.', 'Run media calibration once so the printer stops at the label gap.', 'In the Label designer, choose your label printer in the Label printer box. Print 1 copy as a test: one item must give one label only.'],
     };
     return rows[kind] || [];
   }
@@ -74,10 +79,14 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
       if (!res.ok) sysError = res.error || L('تعذر قراءة قائمة الطابعات.', 'Could not read the printer list.');
       // Pick the receipt printer automatically the first time, so receipts do not
       // go to a label printer or the Windows default (for example a PDF printer).
-      if (res.ok && !printing.getWindowsPrinter?.()) {
+      if (res.ok) {
+        const chosen = printing.getWindowsPrinter?.() || '';
+        const chosenInfo = sysPrinters.find((p) => p.name === chosen);
         const pick = sysPrinters.find((p) => p.active && p.recommended && (p.kind === '80' || p.kind === '58'))
           || sysPrinters.find((p) => p.active && (p.kind === '80' || p.kind === '58'));
-        if (pick) printing.setWindowsPrinter(pick.name);
+        if (!chosen && pick) printing.setWindowsPrinter(pick.name);
+        // An old saved choice may be a label printer. Move receipts to a receipt printer.
+        else if (chosenInfo && chosenInfo.kind === 'label' && pick) printing.setWindowsPrinter(pick.name);
       }
     } catch (e) { sysError = e?.message || L('تعذر قراءة قائمة الطابعات.', 'Could not read the printer list.'); }
     sysLoading = false; sysLoaded = true;
@@ -145,6 +154,7 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
         <button class="pq-opt" data-pq="device">${L('هذا الجهاز (USB / Bluetooth)', 'This device (USB / Bluetooth)')}</button>
         <button class="pq-opt" data-pq="network">${L('طابعة شبكة (IP)', 'Network printer (IP)')}</button>
         <button class="pq-opt" data-pq="airprint">${L('iPad / iPhone (AirPrint)', 'iPad / iPhone (AirPrint)')}</button>
+        <button class="pq-opt" data-pq="label">${L('طابعة ملصقات (Zebra / Bixolon)', 'Label printer (Zebra / Bixolon)')}</button>
       </div>
       <div class="chev-hint" id="pq-hint" hidden></div>
     </div>`;
@@ -362,8 +372,8 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
       const pAr = (pl === 'ar' || pl === 'en' ? pl : state.lang) === 'ar';
       const PT = (a, e) => (pAr ? a : e);
       // A full-width receipt test page, big enough to judge real print size.
-      const html = `<!doctype html><html dir="${pAr ? 'rtl' : 'ltr'}" lang="${pAr ? 'ar' : 'en'}"><head><meta charset="utf-8"><style>*{box-sizing:border-box}html,body{margin:0;padding:0;background:#fff}@page{size:${w}mm ${h}mm;margin:0}body{font-family:system-ui,'Segoe UI',Tahoma,sans-serif;width:${w}mm;padding:4mm;font-size:13px;line-height:1.5;color:#000;text-align:center}h1{font-size:19px;margin:0 0 2px}.muted{font-size:11.5px}.line{border-top:1px dashed #000;margin:4mm 0}.row{display:flex;justify-content:space-between;font-size:12.5px}</style></head><body><h1>SnS POS</h1><div class="muted">${PT('اختبار طابعة الإيصالات', 'Receipt printer test')}</div><div class="line"></div><div>${PT('إذا قرأت هذا النص بوضوح كامل، الطابعة جاهزة.', 'If you can read this text clearly, the printer is ready.')}</div><div class="line"></div><div class="row"><span>${PT('عرض الورق', 'Paper width')}</span><b>${w} mm</b></div><div class="row"><span>${PT('حجم الخط', 'Text size')}</span><b>13 px</b></div><div class="line"></div><div class="muted">${PT('صفحة اختبار فقط. إيصال البيع يظهر من زر الطباعة في الفاتورة.', 'Test page only. A sale receipt prints from the Print button on the invoice.')}</div></body></html>`;
-      const res = await printing.printWithWindowsPrinter(html, { deviceName: name, widthMm: w, heightMm: h });
+      const html = `<!doctype html><html dir="${pAr ? 'rtl' : 'ltr'}" lang="${pAr ? 'ar' : 'en'}"><head><meta charset="utf-8"><style>*{box-sizing:border-box}html,body{margin:0;padding:0;background:#fff}@page{size:${w}mm ${h}mm;margin:0}body{font-family:system-ui,'Segoe UI',Tahoma,sans-serif;width:${w}mm;padding:${w === 58 ? '4mm 5mm' : '4mm'};font-size:13px;line-height:1.5;color:#000;text-align:center}h1{font-size:19px;margin:0 0 2px}.muted{font-size:11.5px}.line{border-top:1px dashed #000;margin:4mm 0}.row{display:flex;justify-content:space-between;font-size:12.5px}</style></head><body><h1>SnS POS</h1><div class="muted">${PT('اختبار طابعة الإيصالات', 'Receipt printer test')}</div><div class="line"></div><div>${PT('إذا قرأت هذا النص بوضوح كامل، الطابعة جاهزة.', 'If you can read this text clearly, the printer is ready.')}</div><div class="line"></div><div class="row"><span>${PT('عرض الورق', 'Paper width')}</span><b>${w} mm</b></div><div class="row"><span>${PT('حجم الخط', 'Text size')}</span><b>13 px</b></div><div class="line"></div><div class="muted">${PT('صفحة اختبار فقط. إيصال البيع يظهر من زر الطباعة في الفاتورة.', 'Test page only. A sale receipt prints from the Print button on the invoice.')}</div></body></html>`;
+      const res = await printing.printWithWindowsPrinter(html, { deviceName: name, widthMm: w, heightMm: h, jobKind: 'receipt' });
       toast(res.ok ? L('تم إرسال صفحة الاختبار', 'Test page sent') : (res.error || L('تعذرت الطباعة', 'The print did not start')), !res.ok);
     }));
     document.querySelectorAll('[data-print-preview]').forEach((el) => {

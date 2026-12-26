@@ -104,7 +104,7 @@ function buildMenu() {
 // ---------- Windows printers ----------
 // Electron reads the printers installed in Windows Control Panel. We rank them
 // so the receipt printer is offered first and its state is shown in the list.
-const LABEL_RE = /(label|zebra|godex|argox|datamax|dymo|brother\s*ql|ql-?[0-9]{3}|tsc\b|barcode|sticker)/i;
+const LABEL_RE = /(label|zebra|zdesigner|zd[0-9]{2,3}|gk420|gt800|gx[0-9]{3}|godex|argox|datamax|dymo|brother\s*ql|ql-?[0-9]{3}|tsc\b|barcode|sticker|slp[-\s]?[a-z0-9])/i;
 const RECEIPT58_RE = /(58\s*mm|58mm|rp58|xp-?58|tm-?m10|mobile\s*printer|portable)/i;
 const RECEIPT80_RE = /(80\s*mm|80mm|receipt|thermal|\bpos\b|epson|tm[- ]?[a-z]|xprinter|xp-?|rongta|rp80|gprinter|gp-?80|bixolon|srp-?|sunmi|\bstar\b|tsp\d|citizen|ct-?s|zebra|godex)/i;
 const A4_RE = /(a4|laser|office|pdf|inkjet|deskjet|pixma|laserjet|officejet|onenote|xps|fax)/i;
@@ -159,21 +159,51 @@ function registerDesktopIpc() {
     const widthMm = Number(payload.widthMm) || 80;
     const heightMm = Number(payload.heightMm) || 0;
     const requestedPageSize = payload.pageSize || null;
+    const jobKind = ['receipt', 'report', 'label'].includes(payload.jobKind) ? payload.jobKind : '';
     const contentPx = Math.max(120, Math.round((widthMm * 96) / 25.4));
-    // Pick a printer when the app has none saved: use the receipt printer, not a
-    // random Windows default (which may be a label printer or a PDF printer).
     let deviceName = String(payload.deviceName || '');
-    if (!deviceName && mainWindow && !mainWindow.isDestroyed()) {
+    // Keep label jobs and receipt/report jobs on separate printers. Never send a
+    // label roll to the receipt printer, and never send a receipt to a label printer.
+    let ranked = [];
+    if (jobKind && mainWindow && !mainWindow.isDestroyed()) {
       try {
         const raw = await mainWindow.webContents.getPrintersAsync();
-        const ranked = raw.map(rankPrinter).sort((a, b) => b.score - a.score);
+        ranked = raw.map(rankPrinter).sort((a, b) => b.score - a.score || a.displayName.localeCompare(b.displayName));
+      } catch { /* keep the explicit printer name */ }
+    }
+    if (jobKind === 'label') {
+      const chosen = ranked.find((p) => p.name === deviceName);
+      if (!deviceName) {
+        const labels = ranked.filter((p) => p.active && p.kind === 'label');
+        if (labels.length === 1) deviceName = labels[0].name;
+        else return { ok: false, error: labels.length ? 'Choose a label printer in the Label designer.' : 'No label printer found. Install the label printer driver in Windows.' };
+      } else if (chosen && (chosen.kind === '80' || chosen.kind === '58')) {
+        return { ok: false, error: 'The selected printer is a receipt printer. Choose a label printer in the Label designer.' };
+      }
+    } else if (jobKind) {
+      const chosen = ranked.find((p) => p.name === deviceName);
+      if (chosen && chosen.kind === 'label') {
+        return { ok: false, error: 'The selected printer is a label printer. Choose a receipt printer in Settings > Printers.' };
+      }
+      if (!deviceName) {
+        // Pick a receipt printer, not a label printer, PDF printer or random Windows default.
+        const best = ranked.find((p) => p.active && (p.kind === '80' || p.kind === '58'));
+        if (best) deviceName = best.name;
+      }
+    } else if (!deviceName && mainWindow && !mainWindow.isDestroyed()) {
+      try {
+        const raw = await mainWindow.webContents.getPrintersAsync();
+        ranked = raw.map(rankPrinter).sort((a, b) => b.score - a.score);
         const best = ranked.find((p) => p.active && (p.kind === '80' || p.kind === '58'));
         if (best) deviceName = best.name;
       } catch { /* use the Windows default printer */ }
     }
     const wasFocused = !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused();
     const win = new BrowserWindow({
-      width: contentPx,
+      // Keep the hidden window wider than the 720px mobile CSS breakpoint, while
+      // the print page keeps its real paper width. Screen measurement then matches
+      // the desktop print layout, so thermal page height is correct.
+      width: Math.max(contentPx, 820),
       height: 1200,
       useContentSize: true,
       frame: false,
@@ -204,7 +234,9 @@ function registerDesktopIpc() {
       if (!pageSize) {
         if (widthMm === 210) pageSize = 'A4';
         else {
-          const need = Math.max(heightMm, Number(measuredMm) || 0) + 2;
+          // The standalone print document is measured at the real printed width
+          // after fonts load. Prefer that height; heightMm is only a fallback.
+          const need = Math.max(Number(measuredMm) > 0 ? Number(measuredMm) : heightMm, 0) + 2;
           if (need > 0) pageSize = { width: Math.round(widthMm * 1000), height: Math.round(Math.min(3000, need) * 1000) };
         }
       } else if (typeof pageSize === 'object') {
@@ -213,7 +245,9 @@ function registerDesktopIpc() {
       const options = {
         silent: true,
         printBackground: true,
-        margins: { marginType: 'none' },
+        // The print HTML adds safe margins for each paper size (80mm, 58mm, A4,
+        // labels), so @page margins are not needed and never fight the driver.
+        margins: { marginType: 'none', top: 0, bottom: 0, left: 0, right: 0 },
         scaleFactor: 100,
         ...(deviceName ? { deviceName } : {}),
       };

@@ -59,16 +59,18 @@ function serveStatic(publicDir, pathname) {
     return new Response('Not found', { status: 404, headers: { 'content-type': 'text/plain' } });
   }
   const data = fs.readFileSync(target);
-  return new Response(data, {
-    status: 200,
-    headers: {
-      'content-type': MIME[path.extname(target).toLowerCase()] || 'application/octet-stream',
-      'cache-control': pathname.startsWith('/api/') ? 'no-store' : 'no-cache',
-      'x-content-type-options': 'nosniff',
-      'x-frame-options': 'DENY',
-      'referrer-policy': 'strict-origin-when-cross-origin',
-    },
-  });
+  const headers = {
+    'content-type': MIME[path.extname(target).toLowerCase()] || 'application/octet-stream',
+    'cache-control': pathname.startsWith('/api/') ? 'no-store' : 'no-cache',
+    'x-content-type-options': 'nosniff',
+    'x-frame-options': 'DENY',
+    'referrer-policy': 'strict-origin-when-cross-origin',
+  };
+  // The hidden desktop print window loads a temp file (file://), so its font
+  // requests come from an opaque origin. Allow local fonts there; otherwise the
+  // printout uses fallback fonts and can wrap or measure differently from the UI.
+  if (rel.startsWith('/fonts/')) headers['access-control-allow-origin'] = '*';
+  return new Response(data, { status: 200, headers });
 }
 
 export async function startLocalServer({ dataDir, publicDir, adminOnly = false, noLogin = false, onlineLock = false, port = 0, netFetch = null, cloudCatchUpDelayMs = 15000, cloudRetryMs = 10 * 60_000 }) {

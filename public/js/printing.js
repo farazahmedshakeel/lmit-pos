@@ -74,10 +74,48 @@ export async function listWindowsPrinters() {
   try { return await window.snsDesktop.listPrinters(); }
   catch (e) { return { ok: false, printers: [], error: e?.message || 'Could not read the Windows printer list.' }; }
 }
-export async function printWithWindowsPrinter(html, { deviceName, widthMm = 80, heightMm = 0, pageSize = null } = {}) {
+export async function printWithWindowsPrinter(html, { deviceName, widthMm = 80, heightMm = 0, pageSize = null, jobKind = '' } = {}) {
   if (!isDesktopPOS()) return { ok: false, error: 'System printing is available in the Windows app.' };
-  try { return await window.snsDesktop.printHtml({ html, deviceName: deviceName === undefined ? getWindowsPrinter() : deviceName, widthMm, heightMm, pageSize }); }
+  try { return await window.snsDesktop.printHtml({ html, deviceName: deviceName === undefined ? getWindowsPrinter() : deviceName, widthMm, heightMm, pageSize, jobKind }); }
   catch (e) { return { ok: false, error: e?.message || 'The printer did not accept the job.' }; }
+}
+
+// Print an HTML document from a hidden frame. This opens the normal print dialog
+// in web browsers without a pop-up window, so pop-up blockers cannot stop it.
+export function printHtmlInFrame(html) {
+  return new Promise((resolve) => {
+    if (typeof document === 'undefined' || !document.body) { resolve(); return; }
+    const clean = String(html || '').replace(/<script[\s\S]*?<\/script>/gi, '');
+    const frame = document.createElement('iframe');
+    frame.setAttribute('aria-hidden', 'true');
+    frame.tabIndex = -1;
+    frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden;';
+    let settled = false;
+    let timer = null;
+    const cleanup = () => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      try { frame.remove(); } catch { /* ignore */ }
+      resolve();
+    };
+    document.body.appendChild(frame);
+    const doc = frame.contentDocument || frame.contentWindow?.document;
+    if (!doc) { cleanup(); return; }
+    doc.open(); doc.write(clean); doc.close();
+    const fw = frame.contentWindow;
+    const run = () => {
+      // Wait briefly for styles and fonts to lay out, then print once.
+      setTimeout(() => {
+        try { fw.addEventListener('afterprint', cleanup, { once: true }); } catch { /* ignore */ }
+        try { fw.focus(); fw.print(); } catch { /* ignore */ }
+        // Some browsers do not fire afterprint. Remove the hidden frame later.
+        timer = setTimeout(cleanup, 60000);
+      }, 250);
+    };
+    if (doc.readyState === 'complete') run();
+    else frame.addEventListener('load', run, { once: true });
+  });
 }
 
 async function fetchWithTimeout(url, options = {}, ms = 9000) {
@@ -303,12 +341,13 @@ export function initPrinting(ctx) {
     };
     push('<initialize/>');
     const s = doc.store || {};
+    const ar = doc.lang === 'ar';
     if (s.name) text(s.name, { align: 'center', bold: true, dw: true, dh: true });
     if (s.branch) text(s.branch, { align: 'center' });
     if (s.address) text(s.address, { align: 'center' });
-    if (s.phone) text(`Tel: ${s.phone}`, { align: 'center' });
-    if (s.vat) text(`VAT: ${s.vat}`, { align: 'center' });
-    if (s.crn) text(`CR: ${s.crn}`, { align: 'center' });
+    if (s.phone) text(`${ar ? 'هاتف' : 'Tel'}: ${s.phone}`, { align: 'center' });
+    if (s.vat) text(`${ar ? 'الرقم الضريبي' : 'VAT'}: ${s.vat}`, { align: 'center' });
+    if (s.crn) text(`${ar ? 'السجل التجاري' : 'CR'}: ${s.crn}`, { align: 'center' });
     text('------------------------------------------------');
     if (doc.title) text(doc.title, { align: 'center', bold: true });
     if (doc.header) text(doc.header, { align: 'center' });
@@ -352,11 +391,12 @@ export function initPrinting(ctx) {
       out.push(`<alignment position="${align}"/><text ${attrs.join(' ')}>${xmlEsc(value)}&#10;</text>`);
     };
     const s = doc.store || {};
+    const ar = doc.lang === 'ar';
     if (s.name) text(s.name, { align: 'center', bold: true, dw: true, dh: true });
     if (s.branch) text(s.branch, { align: 'center' });
     if (s.address) text(s.address, { align: 'center' });
-    if (s.phone) text(`Tel: ${s.phone}`, { align: 'center' });
-    if (s.vat) text(`VAT: ${s.vat}`, { align: 'center' });
+    if (s.phone) text(`${ar ? 'هاتف' : 'Tel'}: ${s.phone}`, { align: 'center' });
+    if (s.vat) text(`${ar ? 'الرقم الضريبي' : 'VAT'}: ${s.vat}`, { align: 'center' });
     text('------------------------------------------------');
     if (doc.title) text(doc.title, { align: 'center', bold: true });
     if (doc.copy_label) text(doc.copy_label, { align: 'center', bold: true });

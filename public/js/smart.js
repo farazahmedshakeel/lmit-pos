@@ -1,5 +1,5 @@
 import { pickPaper, withPaper } from './paper.js';
-import { isDesktopPOS, getWindowsPrinter, printWithWindowsPrinter, getPreview } from './printing.js';
+import { isDesktopPOS, getWindowsPrinter, printWithWindowsPrinter, printHtmlInFrame, getPreview } from './printing.js';
 import { showPrintPreview } from './print-preview.js';
 // Smart Center and Business Automation Center. Self-contained UI; the app passes in its helpers.
 const TABS = ['overview', 'stock', 'monitor', 'reconcile', 'ask'];
@@ -175,9 +175,14 @@ export function initSmart(ctx) {
 
   function ask() {
     const s = sm();
-    const samples = [L('كم مبيعات اليوم؟', 'What are today\'s sales?'), L('ما الربح هذا الأسبوع؟', 'What was the profit this week?'),
+    const samples = [L('ملخص اليوم', 'Today summary'), L('كم مبيعات اليوم؟', 'What are today\'s sales?'),
+      L('ما الربح هذا الأسبوع؟', 'What was the profit this week?'), L('كم الضريبة هذا الشهر؟', 'How much VAT this month?'),
+      L('كم عدد الفواتير اليوم؟', 'How many invoices today?'), L('كم الخصومات هذا الأسبوع؟', 'What discounts this week?'),
       L('ما أكثر المنتجات مبيعاً هذا الشهر؟', 'Best selling products this month?'), L('ما الأصناف الناقصة؟', 'Which products are running out?'),
-      L('من عليه دين؟', 'Who owes money?'), L('كم المصروفات هذا الأسبوع؟', 'What were expenses this week?')];
+      L('ما الأصناف التي تنتهي صلاحيتها؟', 'Which products are expiring?'), L('ما قيمة المخزون؟', 'What is the stock value?'),
+      L('من عليه دين؟', 'Who owes money?'), L('أفضل العملاء هذا الشهر؟', 'Top customers this month?'),
+      L('كم علينا للموردين؟', 'What do we owe suppliers?'), L('كم المشتريات هذا الشهر؟', 'Purchases this month?'),
+      L('كم المصروفات هذا الأسبوع؟', 'What were expenses this week?'), L('فرق الصندوق هذا الأسبوع؟', 'Register difference this week?')];
     return `
       <section class="card">
         <h2>${L('اسأل عن أداء متجرك', 'Ask about your business')}</h2>
@@ -196,7 +201,7 @@ export function initSmart(ctx) {
     if (!paper) return;
     const pl = printAr() ? 'ar' : 'en';
     const html = `<!doctype html><html dir="${pl === 'ar' ? 'rtl' : 'ltr'}" lang="${pl}"><head><meta charset="utf-8"><title>${esc(title)}</title>
-      <style>body{font-family:system-ui,sans-serif;padding:24px;color:#111}table{width:100%;border-collapse:collapse;margin:8px 0 16px}th,td{border-bottom:1px solid #ccc;padding:6px;text-align:start}
+      <style>@page{size:A4;margin:0}body{font-family:system-ui,sans-serif;padding:12mm;color:#111;box-sizing:border-box}table{width:100%;border-collapse:collapse;margin:8px 0 16px}th,td{border-bottom:1px solid #ccc;padding:6px;text-align:start}
       .tot td{font-weight:700;border-top:2px solid #111}</style></head><body><h1>${esc(title)}</h1>${body}</body></html>`;
     const styled = withPaper(html, paper, false);
     const send = async () => {
@@ -204,15 +209,13 @@ export function initSmart(ctx) {
       if (isDesktopPOS() && window.snsDesktop?.printHtml) {
         const widthMm = paper === 'a4' ? 210 : paper === '58' ? 58 : 80;
         const res = await printWithWindowsPrinter(styled, {
-          deviceName: getWindowsPrinter(), widthMm, pageSize: paper === 'a4' ? 'A4' : null,
+          deviceName: getWindowsPrinter(), widthMm, pageSize: paper === 'a4' ? 'A4' : null, jobKind: 'report',
         });
         toast(res?.ok ? L('تم إرسال المستند للطباعة', 'Document sent to the printer') : (res?.error || L('تعذرت الطباعة', 'The print did not start')), !res?.ok);
         return;
       }
-      const w = window.open('', '_blank');
-      if (!w) { toast(L('اسمح بالنوافذ المنبثقة للطباعة', 'Allow pop-ups to print'), true); return; }
-      w.document.write(styled);
-      w.document.close(); w.focus(); setTimeout(() => w.print(), 250);
+      // Plain web page: print in a hidden frame, so pop-up blockers never stop it.
+      await printHtmlInFrame(styled);
     };
     if (getPreview('report')) {
       showPrintPreview({ title, html: styled, lang: state.lang, onPrint: () => { send().catch((e) => toast(e?.message || L('تعذرت الطباعة', 'The print did not start'), true)); } });
