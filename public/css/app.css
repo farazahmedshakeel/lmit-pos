@@ -14,6 +14,10 @@
 @font-face { font-family: 'IBM Plex Sans Arabic'; src: url('/fonts/plex-arabic-500.woff') format('woff'); font-weight: 500; font-display: swap; unicode-range: U+0600-06FF, U+0750-077F, U+FB50-FDFF, U+FE70-FEFF; }
 @font-face { font-family: 'IBM Plex Sans Arabic'; src: url('/fonts/plex-arabic-600.woff') format('woff'); font-weight: 600 700; font-display: swap; unicode-range: U+0600-06FF, U+0750-077F, U+FB50-FDFF, U+FE70-FEFF; }
 * { box-sizing: border-box; }
+/* Optional larger UI text, saved on this device and in the backup. */
+html.ui-font-large { zoom: 1.1; }
+html.ui-font-xlarge { zoom: 1.22; }
+@media print { html.ui-font-large, html.ui-font-xlarge { zoom: 1; } }
 html, body { margin: 0; padding: 0; }
 body { background: var(--cream-50); color: var(--ink); font: 15px/1.55 'Jost', 'IBM Plex Sans Arabic', system-ui, 'Segoe UI', Tahoma, sans-serif; }
 body[dir="ltr"] { text-align: left; }
@@ -157,8 +161,10 @@ table.list tr.voided td { opacity: .55; text-decoration: line-through; }
 .receipt[dir="ltr"] { text-align: left; }
 .receipt[dir="rtl"] { text-align: right; }
 .receipt { background: #fff; margin: 0 auto; padding: 18px 20px; color: #000; border: 1px solid #bbb; -webkit-print-color-adjust: exact; print-color-adjust: exact; font-variant-numeric: tabular-nums; }
-.receipt.w80 { width: 80mm; max-width: 100%; font-size: 12.5px; padding: 14px 17px; }
-.receipt.wa4 { width: 210mm; max-width: 100%; min-height: 297mm; padding: 12mm; font-size: 12px; border-style: solid; }
+.receipt.w80 { width: 80mm; max-width: 100%; font-size: 12.5px;
+  padding: calc(14px + var(--rm-t, 0mm)) calc(17px + var(--rm-r, 0mm)) calc(14px + var(--rm-b, 0mm)) calc(17px + var(--rm-l, 0mm)); }
+.receipt.wa4 { width: 210mm; max-width: 100%; min-height: 297mm; font-size: 12px; border-style: solid;
+  padding: calc(12mm + var(--rm-t, 0mm)) calc(12mm + var(--rm-r, 0mm)) calc(12mm + var(--rm-b, 0mm)) calc(12mm + var(--rm-l, 0mm)); }
 .receipt.f-s { font-size: 10.5px; } .receipt.f-l { font-size: 15px; }
 .receipt .r-center { text-align: center; }
 .receipt .r-title { font-weight: 800; margin: 6px 0 2px; }
