@@ -228,7 +228,7 @@ test('pages and API responses send a strict Content-Security-Policy and keep sec
     // The service worker script itself is still reachable and self-hosted.
     res = await fetch(base + '/sw.js');
     assert.equal(res.status, 200);
-    assert.match(await res.text(), /sns-shell-v17/);
+    assert.match(await res.text(), /sns-shell-v18/);
   } finally {
     if (srv) await srv.close();
     fs.rmSync(dataDir, { recursive: true, force: true });
@@ -251,5 +251,63 @@ test('a fresh local server still returns CSP on login and state', async () => {
   } finally {
     if (srv) await srv.close();
     fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('58mm receipt width is saved instead of falling back to 80mm', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-fix-width-'));
+  let sqlite;
+  try {
+    const made = await makePos(dir);
+    const { pos } = made; sqlite = made.sqlite;
+    const login = await callPos(pos, 'POST', '/api/login', { identifier: 'owner@store.local', secret: 'secret123' });
+    const owner = { cookie: login.cookie, csrf: login.data.csrf };
+    let r = await callPos(pos, 'PUT', '/api/settings', { seller: { vat: '300000000000003' }, receipt: { width: '58' } }, owner);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.settings.receipt.width, '58');
+    r = await callPos(pos, 'GET', '/api/settings', undefined, owner);
+    assert.equal(r.data.settings.receipt.width, '58', 'the saved 58mm width is kept');
+    r = await callPos(pos, 'PUT', '/api/settings', { receipt: { width: 'a4' } }, owner);
+    assert.equal(r.data.settings.receipt.width, 'a4');
+    r = await callPos(pos, 'PUT', '/api/settings', { receipt: { width: 'bogus' } }, owner);
+    assert.equal(r.data.settings.receipt.width, 'a4', 'an unknown width keeps the current one');
+  } finally {
+    if (sqlite) sqlite.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('returns keep the VAT that was charged on the sold items', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-fix-retvat-'));
+  let sqlite;
+  try {
+    const made = await makePos(dir);
+    const { pos } = made; sqlite = made.sqlite;
+    const login = await callPos(pos, 'POST', '/api/login', { identifier: 'owner@store.local', secret: 'secret123' });
+    const owner = { cookie: login.cookie, csrf: login.data.csrf };
+    let r = await callPos(pos, 'PUT', '/api/settings', { seller: { vat: '300000000000003' }, store: { vat_enabled: true } }, owner);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    r = await callPos(pos, 'POST', '/api/products', { name_ar: 'ماء', name_en: 'Water', price: 1150, stock: 5, tax: 15 }, owner);
+    const taxable = r.data.product.id;
+    r = await callPos(pos, 'POST', '/api/products', { name_ar: 'لبن', name_en: 'Labneh', price: 1000, stock: 5, tax: 0 }, owner);
+    const free = r.data.product.id;
+    r = await callPos(pos, 'POST', '/api/sales', {
+      items: [{ id: taxable, qty: 1 }, { id: free, qty: 1 }],
+      payments: [{ method: 'cash', amount: 2150 }], client_ref: 'retvat-sale-1',
+    }, owner);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.sale.vat, 150, 'only the taxable item carries VAT');
+    const saleId = r.data.sale.id;
+    r = await callPos(pos, 'POST', '/api/returns', { sale_id: saleId, items: [{ product_id: free, qty: 1 }], refund_method: 'cash' }, owner);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.return.total, 1000);
+    assert.equal(r.data.return.vat, 0, 'a tax-free item refunds no VAT');
+    r = await callPos(pos, 'POST', '/api/returns', { sale_id: saleId, items: [{ product_id: taxable, qty: 1 }], refund_method: 'cash' }, owner);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.return.total, 1150);
+    assert.equal(r.data.return.vat, 150, 'a taxable item refunds its charged VAT');
+  } finally {
+    if (sqlite) sqlite.close();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
