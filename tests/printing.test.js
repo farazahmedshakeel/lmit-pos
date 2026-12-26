@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   buildReceiptBytes, receiptText, shapeArabic, visualArabic, encodeText, PAPER_COLUMNS, isArabic,
 } from '../public/js/escpos.js';
+import { thermalCss } from '../public/js/paper.js';
 
 const doc = {
   kind: 'receipt',
@@ -36,6 +37,15 @@ const countSeq = (bytes, seq) => {
   }
   return n;
 };
+
+test('thermal reports use the printable page width of the roll', () => {
+  const css80 = thermalCss('80', true);
+  const css58 = thermalCss('58', true);
+  assert.match(css80, /@page\{size:72mm auto;margin:0\}/);
+  assert.match(css80, /body\{width:68mm/);
+  assert.match(css58, /@page\{size:48mm auto;margin:0\}/);
+  assert.match(css58, /body\{width:44mm/);
+});
 
 test('paper widths map to 32 and 48 columns', () => {
   assert.equal(PAPER_COLUMNS['58'], 32);
