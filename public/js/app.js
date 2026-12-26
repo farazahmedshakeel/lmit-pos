@@ -738,10 +738,14 @@ function maybeShowDesktopPrompt() {
     </div>`);
   document.getElementById('dp-close')?.addEventListener('click', closeModal);
 }
+let loadDataSeq = 0;
 async function loadData() {
+  const seq = ++loadDataSeq;
   const query = state.branchId ? `?branch=${state.branchId}` : '';
   const [p, s, c, sup] = await Promise.all([api('GET', `/api/products${query}`), api('GET', '/api/settings'),
     api('GET', '/api/customers'), api('GET', '/api/suppliers').catch(() => ({ suppliers: [] }))]);
+  // A newer refresh already started: keep its newer data, not this older reply.
+  if (seq !== loadDataSeq) return false;
   state.products = p.products;
   state.productsTruncated = !!p.truncated;
   state.customers = c.customers || [];
@@ -753,6 +757,7 @@ async function loadData() {
   if (Array.isArray(s.branches) && s.branches.length) state.branches = s.branches;
   const session = localStorage.getItem(csrfKey);
   if (session) state.csrf = session;
+  return true;
 }
 
 // ---------- shell ----------
@@ -2552,12 +2557,15 @@ function refreshPos() {
   if (!main) { render(); return; }
   const active = document.activeElement;
   const focusId = active?.id || '';
+  const focusAttr = ['qty', 'price', 'disc'].map((k) => (active?.dataset && active.dataset[k] !== undefined ? `[data-${k}="${active.dataset[k]}"]` : ''))
+    .concat(active?.dataset && active.dataset.method !== undefined ? `[data-method="${active.dataset.method}"]` : '')
+    .find(Boolean) || '';
   const start = typeof active?.selectionStart === 'number' ? active.selectionStart : null;
   const end = typeof active?.selectionEnd === 'number' ? active.selectionEnd : null;
   const scrolls = [...document.querySelectorAll('[data-keep-scroll]')].map((el) => [el.dataset.keepScroll, el.scrollTop]);
   main.innerHTML = viewPos();
   wirePos();
-  const focused = focusId ? document.getElementById(focusId) : null;
+  const focused = focusId ? document.getElementById(focusId) : (focusAttr ? document.querySelector(focusAttr) : null);
   if (focused && focused.tagName !== 'SELECT') {
     focused.focus();
     try { if (start !== null && focused.setSelectionRange) focused.setSelectionRange(start, end); } catch { /* not a text input */ }
@@ -3010,12 +3018,17 @@ async function submitSale(extra = {}, opts = {}) {
       return saveSaleOffline(body, summary);
     }
     state.lastSale = { sale: res.sale, items: res.items };
+    // Take the sold quantities off the on-screen stock now, so the next bill can
+    // start before the catalogue refresh finishes.
+    for (const l of state.cart) {
+      const prod = state.products.find((x) => x.id === l.id);
+      if (prod) prod.stock = roundQty((Number(prod.stock) || 0) - l.qty);
+    }
     state.cart = []; state.cartDiscount = 0; state.cartCustomer = null; state.cartPaid = ''; state.cartSplit = {};
     state.cartPayment = 'cash'; state.cartNote = ''; state.posSel = []; state.posActive = -1;
     state.report = null; state.dashboard = null; state.loaded = {}; state.focusScan = true;
-    // The sale is saved. A refresh problem must not hide it or stop its receipt.
-    try { await loadData(); } catch { /* keep the last data until the next refresh */ }
-    render();
+    // Draw the cleared sale screen at once. refreshPos() keeps the scan box ready.
+    refreshPos();
     if (opts.silentReceipt) toast(t('sale_completed'));
     else if (printing && printing.getPreview && printing.getPreview('receipt')) {
       showReceipt(res.sale, res.items, false);
@@ -3025,6 +3038,8 @@ async function submitSale(extra = {}, opts = {}) {
     }
     // The completed bill is no longer an open draft.
     try { recovery?.clear(); } catch { /* ignore */ }
+    // Refresh products, settings, customers and suppliers after the screen is ready.
+    refreshAfterSale();
   } catch (e) {
     toast(e.message, true);
     if (button) button.disabled = false;
@@ -3035,6 +3050,18 @@ async function submitSale(extra = {}, opts = {}) {
       if (buttonLabel) buttonLabel.textContent = t('checkout');
     }
   }
+}
+function refreshAfterSale() {
+  // Background refresh of products, settings, customers and suppliers. It must
+  // never hold up the next sale and never take focus from the cashier.
+  loadData().then((fresh) => {
+    if (fresh === false || !state.authed || state.view !== 'pos') return;
+    const active = document.activeElement;
+    const scan = document.getElementById('scan-input');
+    // refreshPos() rebuilds the sale screen. Only do it at the scan box or the
+    // page, so a half-typed field is not touched.
+    if (!active || active === document.body || active === scan) refreshPos();
+  }).catch(() => { /* keep the optimistic data until the next refresh */ });
 }
 function saveSaleOffline(body, summary) {
   const lines = state.cart.map((l) => `${state.lang === 'ar' ? l.name_ar : l.name_en} x${l.qty}`);
@@ -4146,8 +4173,8 @@ function viewSales() {
   </div>`;
 }
 async function wireSales() {
-  if (!state.salesLoaded) {
-    state.salesLoaded = true;
+  if (!state.loaded.sales) {
+    state.loaded.sales = true;
     try { await loadSales(); render(); return; } catch { /* shown below */ }
   }
   const apply = async () => {
@@ -4930,7 +4957,7 @@ function goTo(el) {
   const view = el.dataset.go;
   if (!canOpenView(view)) return;
   if (el.dataset.report) { state.reportKind = el.dataset.report; state.reportRows = null; state.reportRange = { ...state.range }; }
-  if (el.dataset.day && view === 'sales') { state.range = { from: el.dataset.day, to: el.dataset.day }; state.salesLoaded = false; }
+  if (el.dataset.day && view === 'sales') { state.range = { from: el.dataset.day, to: el.dataset.day }; state.loaded.sales = false; }
   state.view = view;
   render();
 }
@@ -5207,6 +5234,7 @@ function partyPayment(kind, row) {
       await api('POST', `/api/${kind}/${row.id}/payments`, {
         amount: toHalalas(document.getElementById('pay-amount').value),
         method: document.getElementById('pay-method').value,
+        branch_id: state.branchId,
       });
       closeModal(); await loadData(); state.loaded[kind] = false; render(); toast(t('pay'));
     } catch (e) { modalError('pay-err', e); }

@@ -228,7 +228,7 @@ test('pages and API responses send a strict Content-Security-Policy and keep sec
     // The service worker script itself is still reachable and self-hosted.
     res = await fetch(base + '/sw.js');
     assert.equal(res.status, 200);
-    assert.match(await res.text(), /sns-shell-v18/);
+    assert.match(await res.text(), /sns-shell-v19/);
   } finally {
     if (srv) await srv.close();
     fs.rmSync(dataDir, { recursive: true, force: true });
@@ -271,6 +271,63 @@ test('58mm receipt width is saved instead of falling back to 80mm', async () => 
     assert.equal(r.data.settings.receipt.width, 'a4');
     r = await callPos(pos, 'PUT', '/api/settings', { receipt: { width: 'bogus' } }, owner);
     assert.equal(r.data.settings.receipt.width, 'a4', 'an unknown width keeps the current one');
+  } finally {
+    if (sqlite) sqlite.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a branch employee cannot read or refund another branch sale', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-fix-branch-sale-'));
+  let sqlite;
+  try {
+    const made = await makePos(dir);
+    const { pos } = made; sqlite = made.sqlite;
+    const ownerLogin = await callPos(pos, 'POST', '/api/login', { identifier: 'owner@store.local', secret: 'secret123' });
+    const owner = { cookie: ownerLogin.cookie, csrf: ownerLogin.data.csrf };
+    let r = await callPos(pos, 'PUT', '/api/settings', { seller: { name: 'Test Market', vat: '300000000000003' }, store: { vat_enabled: true } }, owner);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    r = await callPos(pos, 'POST', '/api/branches', { name: 'Branch Two' }, owner);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const branchTwo = r.data.branch.id;
+    sqlite.exec("INSERT INTO employees(name,role,pin_hash,permissions,branch_id,active,created_at) VALUES('Mona','manager',?,'',?,1,?)",
+      await pos.hashPassword('1234'), branchTwo, Date.now());
+    const empLogin = await callPos(pos, 'POST', '/api/login', { identifier: 'Mona', secret: '1234' });
+    const emp = { cookie: empLogin.cookie, csrf: empLogin.data.csrf };
+    assert.ok(emp.cookie, 'branch manager signed in');
+
+    r = await callPos(pos, 'POST', '/api/products', { name_ar: 'ماء', name_en: 'Water', price: 100, stock: 5, branch_id: 1 }, owner);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const productId = r.data.product.id;
+    r = await callPos(pos, 'POST', '/api/sales', {
+      items: [{ id: productId, qty: 1 }], payments: [{ method: 'cash', amount: 100 }], branch_id: 1, client_ref: 'branch-sale-1',
+    }, owner);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const saleId = r.data.sale.id;
+
+    // The branch manager cannot open a sale from branch 1 by its id.
+    r = await callPos(pos, 'GET', `/api/sales/${saleId}`, undefined, emp);
+    assert.equal(r.status, 404, 'another branch sale is hidden');
+    r = await callPos(pos, 'GET', `/api/sales/${saleId}`, undefined, owner);
+    assert.equal(r.status, 200, 'the owner can still open the sale');
+    // The branch manager cannot take a return against a sale from branch 1.
+    r = await callPos(pos, 'POST', '/api/returns', {
+      sale_id: saleId, items: [{ product_id: productId, qty: 1 }], refund_method: 'cash', branch_id: branchTwo,
+    }, emp);
+    assert.equal(r.status, 404, 'another branch sale cannot be refunded');
+    assert.equal(sqlite.exec('SELECT COUNT(*) AS n FROM returns').toArray()[0].n, 0);
+    // The returns list only shows the employee's own branch.
+    r = await callPos(pos, 'GET', '/api/returns', undefined, owner);
+    assert.equal(r.status, 200);
+    r = await callPos(pos, 'POST', '/api/returns', {
+      sale_id: saleId, items: [{ product_id: productId, qty: 1 }], refund_method: 'cash', branch_id: 1,
+    }, owner);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    r = await callPos(pos, 'GET', '/api/returns', undefined, emp);
+    assert.equal(r.status, 200);
+    assert.equal(r.data.returns.length, 0, 'the branch employee does not see branch 1 returns');
+    r = await callPos(pos, 'GET', '/api/returns', undefined, owner);
+    assert.equal(r.data.returns.length, 1, 'the owner sees the branch 1 return');
   } finally {
     if (sqlite) sqlite.close();
     fs.rmSync(dir, { recursive: true, force: true });
