@@ -23,6 +23,11 @@ export function code128Widths(text) {
   return codes.map((c) => P[c]).join('');
 }
 
+// Total Code 128 width in modules, including the quiet zones.
+export function code128ModuleCount(text, quiet = 10) {
+  return [...code128Widths(text)].reduce((sum, w) => sum + Number(w), 0) + quiet * 2;
+}
+
 // Returns an SVG string. Module width is 1 unit; the caller scales with CSS.
 export function code128Svg(text, { height = 40, quiet = 10 } = {}) {
   const widths = code128Widths(text);

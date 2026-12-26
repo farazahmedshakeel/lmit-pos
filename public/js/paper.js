@@ -7,12 +7,13 @@ export const lastPaper = () => { const v = localStorage.getItem(KEY); return ['a
 export function thermalCss(paper, stack, scope = '') {
   if (paper === 'a4') return '';
   const w = paper === '58' ? 58 : 80;
-  const inner = w - 8;
+  // Thermal rolls lose about 4mm on each edge. Keep the text inside the printable width.
+  const inner = w - 12;
   const fs = paper === '58' ? 10 : 11.5;
   const s = (sel) => sel.split(',').map((x) => `${scope} ${x.trim()}`.trim()).join(',');
   return `
   ${scope ? '' : `@page{size:${w}mm auto;margin:0}`}
-  ${scope ? '' : `html,body{background:#fff}body{width:${inner}mm;margin:0 auto;padding:3mm 0;font-size:${fs}px;line-height:1.35;color:#000}`}
+  ${scope ? '' : `html,body{background:#fff}body{width:${inner}mm;margin:0 auto;padding:3mm 1mm;font-size:${fs}px;line-height:1.35;color:#000;box-sizing:border-box}`}
   ${s('h1')}{font-size:${fs + 3}px;margin:0 0 3px}${s('h2,h3')}{font-size:${fs + 1}px;margin:6px 0 2px}
   ${s('table')}{width:100%;border-collapse:collapse;margin:4px 0}
   ${s('th,td')}{padding:2px 0;border:0;border-bottom:1px dashed #000;font-size:${fs}px;background:none;vertical-align:top}

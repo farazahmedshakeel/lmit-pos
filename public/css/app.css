@@ -151,6 +151,16 @@ table.list tr.voided td { opacity: .55; text-decoration: line-through; }
 .stat .v { font-size: 21px; font-weight: 700; color: var(--forest-700); }
 .stat .k { font-size: 12px; color: var(--muted); }
 
+/* Print preview overlay */
+.print-preview-back { position: fixed; inset: 0; background: #10211add; display: grid; place-items: center; z-index: 90; padding: 14px; }
+.print-preview { background: var(--cream-50); border-radius: 16px; width: min(940px, 100%); max-height: 95vh; display: flex; flex-direction: column; gap: 10px; padding: 14px; box-shadow: 0 18px 50px #0006; }
+.print-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.print-preview-head h2 { margin: 0; font-size: 18px; }
+.print-preview-head .row { gap: 8px; }
+.print-preview-stage { flex: 1; min-height: 0; overflow: auto; background: #dedbd2; border: 1px solid var(--line); border-radius: 10px; padding: 10px; }
+.print-preview-stage iframe { width: 100%; height: min(72vh, 720px); border: 0; background: #fff; display: block; border-radius: 4px; }
+.print-preview-hint { margin: 0; font-size: 12px; }
+
 /* Modal */
 .modal-back { position: fixed; inset: 0; background: #10211acc; display: grid; place-items: center; z-index: 50; padding: 14px; }
 .modal { background: var(--cream-50); border-radius: 16px; max-width: 720px; width: 100%; max-height: 92vh; overflow: auto; padding: 18px; }
@@ -163,6 +173,8 @@ table.list tr.voided td { opacity: .55; text-decoration: line-through; }
 .receipt { background: #fff; margin: 0 auto; padding: 18px 20px; color: #000; border: 1px solid #bbb; -webkit-print-color-adjust: exact; print-color-adjust: exact; font-variant-numeric: tabular-nums; }
 .receipt.w80 { width: 80mm; max-width: 100%; font-size: 12.5px;
   padding: calc(14px + var(--rm-t, 0mm)) calc(17px + var(--rm-r, 0mm)) calc(14px + var(--rm-b, 0mm)) calc(17px + var(--rm-l, 0mm)); }
+.receipt.w58 { width: 58mm; max-width: 100%; font-size: 11.5px;
+  padding: calc(10px + var(--rm-t, 0mm)) calc(17px + var(--rm-r, 0mm)) calc(10px + var(--rm-b, 0mm)) calc(17px + var(--rm-l, 0mm)); }
 .receipt.wa4 { width: 210mm; max-width: 100%; min-height: 297mm; font-size: 12px; border-style: solid;
   padding: calc(12mm + var(--rm-t, 0mm)) calc(12mm + var(--rm-r, 0mm)) calc(12mm + var(--rm-b, 0mm)) calc(12mm + var(--rm-l, 0mm)); }
 .receipt.f-s { font-size: 10.5px; } .receipt.f-l { font-size: 15px; }
@@ -222,11 +234,19 @@ table.list tr.voided td { opacity: .55; text-decoration: line-through; }
 .receipt.r-dense .r-items th { padding-block: 2px; }
 .receipt.r-dense .r-contact, .receipt.r-dense .r-party { line-height: 1.3; }
 .receipt .r-items { table-layout: fixed; }
-.receipt .r-items th:nth-child(1) { width: 45%; }
-.receipt .r-items th:nth-child(2) { width: 9%; }
-.receipt .r-items th:nth-child(3) { width: 21%; }
+.receipt .r-items th:nth-child(1) { width: 40%; }
+.receipt .r-items th:nth-child(2) { width: 15%; }
+.receipt .r-items th:nth-child(3) { width: 20%; }
 .receipt .r-items th:nth-child(4) { width: 25%; }
 .receipt .r-items th { font-size: .8em; white-space: nowrap; padding: 3px 1px; }
+/* Keep the quantity heading readable when the receipt uses the large text size or 58mm paper. */
+.receipt.f-l .r-items th { font-size: 10.5px; }
+.receipt.w58 .r-items th:nth-child(1) { width: 36%; }
+.receipt.w58 .r-items th:nth-child(2) { width: 17%; }
+.receipt.w58 .r-items th:nth-child(3) { width: 21%; }
+.receipt.w58 .r-items th:nth-child(4) { width: 26%; }
+.receipt.w58 .r-items th { font-size: 9px; }
+.receipt.w58.f-l .r-items th { font-size: 8.5px; letter-spacing: -.2px; }
 .receipt .r-items td { padding: 3px 1px; font-size: .95em; line-height: 1.3; }
 .receipt .r-items td.r-prod { padding-inline-end: 3px; word-break: break-word; overflow-wrap: anywhere; }
 .receipt .r-meta-row b, .receipt .r-contact, .receipt .r-party { overflow-wrap: anywhere; }

@@ -176,15 +176,17 @@ export function buildReceiptBytes(doc = {}, opts = {}) {
   const divider = (ch = '-') => text(ch.repeat(width));
   const money = (h) => (Number(h || 0) / 100).toFixed(2);
   const store = doc.store || {};
+  const ar = doc.lang === 'ar';
+  const L = (a, e) => (ar ? a : e);
 
   for (let copy = 0; copy < copies; copy++) {
     cmd(...CMD.init);
     if (store.name) text(store.name, { bold: true, align: 'center', w: width >= 40 ? 2 : 1, h: width >= 40 ? 2 : 1 });
     if (store.branch) text(store.branch, { align: 'center' });
     if (store.address) for (const l of wrap(store.address, width)) text(l, { align: 'center' });
-    if (store.phone) text(`Tel: ${store.phone}`, { align: 'center' });
-    if (store.vat) text(`VAT: ${store.vat}`, { align: 'center' });
-    if (store.crn) text(`CR: ${store.crn}`, { align: 'center' });
+    if (store.phone) text(`${L('هاتف', 'Tel')}: ${store.phone}`, { align: 'center' });
+    if (store.vat) text(`${L('الرقم الضريبي', 'VAT')}: ${store.vat}`, { align: 'center' });
+    if (store.crn) text(`${L('السجل التجاري', 'CR')}: ${store.crn}`, { align: 'center' });
     divider('=');
     if (doc.title) text(doc.title, { bold: true, align: 'center' });
     if (doc.header) text(doc.header, { align: 'center' });
@@ -207,7 +209,7 @@ export function buildReceiptBytes(doc = {}, opts = {}) {
       if (!row || row.label === undefined) continue;
       text(twoSides(row.label, row.value ?? '', width), { bold: !!row.bold });
     }
-    if (doc.payment) text(twoSides('Payment', doc.payment, width), { bold: true });
+    if (doc.payment) text(twoSides(L('الدفع', 'Payment'), doc.payment, width), { bold: true });
     if (doc.note) for (const l of wrap(doc.note, width)) text(l);
     if (doc.qr && opts.qr !== false) {
       try {

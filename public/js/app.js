@@ -4,7 +4,8 @@ import { openLabelDesigner } from './labels.js';
 import { pickPaper, withPaper, thermalCss } from './paper.js';
 import { initOffline, newRef, enqueue, pendingCount } from './offline.js';
 import { parseProductRows } from './import.js';
-import { initPrinting } from './printing.js';
+import { initPrinting, printHtmlInFrame } from './printing.js';
+import { showPrintPreview } from './print-preview.js';
 import { initPrintersUI } from './printers-ui.js';
 import { initAlerts } from './alerts.js';
 import { initRecovery } from './recovery.js';
@@ -3205,7 +3206,7 @@ function receiptHtml(sale, items, settings) {
   const r = settings.receipt || {};
   const seller = settings.seller || {};
   const isA4 = r.width === 'a4';
-  const w = isA4 ? 'wa4 a4-sheet' : 'w80';
+  const w = isA4 ? 'wa4 a4-sheet' : (r.width === '58' ? 'w58' : 'w80');
   const f = r.font === 's' ? 'f-s' : r.font === 'l' ? 'f-l' : '';
   const lang = ['ar', 'en'].includes(r.lang) ? r.lang : state.lang;
   const margins = receiptMargins(settings);
@@ -3372,9 +3373,17 @@ function applyPrintPage(width, heightMm, settings = state.settings) {
   style.id = 'print-page';
   const printable = receiptPageWidth(width);
   const m = receiptMargins(settings);
+  // The on-screen receipt is as wide as the paper, but printing uses the narrower
+  // printable width, so text wraps more. Grow the thermal page height to match.
+  const rawH = Math.max(60, Math.ceil(Number(heightMm) || 160));
+  const paperW = width === '58' ? 58 : 80;
+  const screenContent = Math.max(1, paperW - 9 - m.l - m.r);
+  const printContent = Math.max(1, printable - 9 - m.l - m.r);
+  const bodyMm = Math.max(0, rawH - m.t - m.b);
+  const fittedH = width === 'a4' ? rawH : Math.ceil(m.t + m.b + bodyMm * (screenContent / printContent));
   style.textContent = width === 'a4'
     ? `@page { size: A4; margin: ${12 + m.t}mm ${12 + m.r}mm ${12 + m.b}mm ${12 + m.l}mm; }`
-    : `@page { size: ${printable}mm ${Math.max(60, Math.ceil(Number(heightMm) || 160))}mm; margin: 0; } @media print { #modal-root .receipt { width: ${printable}mm !important; max-width: ${printable}mm !important; margin: 0 auto !important; } }`;
+    : `@page { size: ${printable}mm ${fittedH}mm; margin: 0; } @media print { #modal-root .receipt { width: ${printable}mm !important; max-width: ${printable}mm !important; margin: 0 auto !important; } }`;
   document.head.appendChild(style);
 }
 function receiptPageHeightMm(el, settings = state.settings) {
@@ -3405,7 +3414,7 @@ async function waitForReceiptAssets(root) {
 async function printReceiptDocument(settings, root) {
   await waitForReceiptAssets(root);
   if (settings.receipt?.width === 'a4') applyPrintPage('a4', 0, settings);
-  else applyPrintPage('80', receiptPageHeightMm(root, settings), settings);
+  else applyPrintPage(settings.receipt?.width === '58' ? '58' : '80', receiptPageHeightMm(root, settings), settings);
   await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   window.print();
 }
@@ -3475,7 +3484,7 @@ async function printReceiptOffscreen(sale, items, { duplicate = false } = {}) {
     if (desktop) {
       const widthMm = receiptPageWidth(settings.receipt?.width);
       const heightMm = settings.receipt?.width === 'a4' ? 0 : receiptPageHeightMm(root, settings);
-      const res = await printing.printWithWindowsPrinter(html, { deviceName: printing.getWindowsPrinter(), widthMm, heightMm });
+      const res = await printing.printWithWindowsPrinter(html, { deviceName: printing.getWindowsPrinter(), widthMm, heightMm, jobKind: 'receipt' });
       if (res && res.ok) toast(state.lang === 'ar' ? 'تمت الطباعة' : 'Printed');
       else toast((res && res.error) || printFailureText(), true);
       return !!(res && res.ok);
@@ -3528,7 +3537,7 @@ function showReceipt(sale, items, autoPrint = false, settings = state.settings) 
         if (!html) throw new Error(state.lang === 'ar' ? 'لا يوجد إيصال للطباعة.' : 'There is no receipt to print.');
         const widthMm = receiptPageWidth(settings.receipt?.width);
         const heightMm = settings.receipt?.width === 'a4' ? 0 : receiptPageHeightMm(root, settings);
-        const res = await printing.printWithWindowsPrinter(html, { deviceName: printing.getWindowsPrinter(), widthMm, heightMm });
+        const res = await printing.printWithWindowsPrinter(html, { deviceName: printing.getWindowsPrinter(), widthMm, heightMm, jobKind: 'receipt' });
         if (res && res.ok) {
           toast(state.lang === 'ar' ? 'تمت الطباعة' : 'Printed');
           $modal.innerHTML = ''; state.focusScan = state.view === 'pos';
@@ -4426,12 +4435,13 @@ function viewSettings() {
 
     ${can('settings.manage') ? `<section class="${panel('receipt')} settings-block" data-spanel="receipt" id="settings-receipt">
       ${sectionHead('03', t('settings_group_receipt'), t('settings_group_receipt_hint'))}
-      <div class="card" style="margin-bottom:10px">
-        <h2>${setupText('معاينة الإيصال قبل الطباعة', 'Receipt preview before printing')}</h2>
-        <p class="muted" style="font-size:12.5px">${setupText('اختر هل يظهر الإيصال أولاً للمعاينة أم يُطبع مباشرة في الخلفية.', 'Choose if the receipt shows first for review or prints directly in the background.')}</p>
-        <div class="print-mode-row" role="radiogroup" aria-label="${setupText('معاينة الإيصال', 'Receipt preview')}">
-          <label><input type="radio" name="receipt-preview-mode" value="preview" ${printing && printing.getPrintMode && printing.getPrintMode() === 'preview' ? 'checked' : ''}> ${setupText('إظهار المعاينة قبل الطباعة', 'Show preview before printing')}</label>
-          <label><input type="radio" name="receipt-preview-mode" value="auto" ${!printing || !printing.getPrintMode || printing.getPrintMode() !== 'preview' ? 'checked' : ''}> ${setupText('الطباعة في الخلفية', 'Print in the background')}</label>
+      <div class="card" style="margin-bottom:10px" id="print-preview-settings">
+        <h2>${setupText('معاينات الطباعة', 'Print previews')}</h2>
+        <p class="muted" style="font-size:12.5px">${setupText('اختر لكل نوع هل يظهر أولاً للمعاينة أم يُطبع مباشرة. تُحفظ الإعدادات على هذا الجهاز.', 'Choose for each type if it shows first for review or prints directly. Settings are saved on this device.')}</p>
+        <div class="print-mode-row">
+          <label><input type="checkbox" data-print-preview="receipt" ${printing && printing.getPreview && printing.getPreview('receipt') ? 'checked' : ''}> ${setupText('الإيصال', 'Receipt')}</label>
+          <label><input type="checkbox" data-print-preview="report" ${printing && printing.getPreview && printing.getPreview('report') ? 'checked' : ''}> ${setupText('التقارير', 'Reports')}</label>
+          <label><input type="checkbox" data-print-preview="label" ${printing && printing.getPreview && printing.getPreview('label') ? 'checked' : ''}> ${setupText('الملصقات', 'Labels')}</label>
         </div>
       </div>
       ${designerCard()}
@@ -5986,20 +5996,26 @@ async function openPaperPrint(html, stack) {
   const paper = await pickPaper(state.lang);
   if (!paper) return;
   const styled = withPaper(html, paper, stack);
-  // Windows app: print straight to the chosen printer, without a pop-up window.
-  if (window.snsDesktop?.printHtml && printing && printing.isDesktop && printing.isDesktop()) {
-    const widthMm = paper === 'a4' ? 210 : paper === '58' ? 58 : 80;
-    const clean = styled.replace(/<script>[\s\S]*?<\/script>/gi, '');
-    const res = await printing.printWithWindowsPrinter(clean, {
-      deviceName: printing.getWindowsPrinter(), widthMm, pageSize: paper === 'a4' ? 'A4' : null,
-    });
-    toast(res?.ok ? (state.lang === 'ar' ? 'تم إرسال المستند للطباعة' : 'Document sent to the printer') : (res?.error || (state.lang === 'ar' ? 'تعذرت الطباعة' : 'The print did not start')), !res?.ok);
+  const send = async () => {
+    // Windows app: print straight to the chosen printer, without a pop-up window.
+    if (window.snsDesktop?.printHtml && printing && printing.isDesktop && printing.isDesktop()) {
+      const widthMm = paper === 'a4' ? 210 : paper === '58' ? 58 : 80;
+      const clean = styled.replace(/<script>[\s\S]*?<\/script>/gi, '');
+      const res = await printing.printWithWindowsPrinter(clean, {
+        deviceName: printing.getWindowsPrinter(), widthMm, pageSize: paper === 'a4' ? 'A4' : null, jobKind: 'report',
+      });
+      toast(res?.ok ? (state.lang === 'ar' ? 'تم إرسال المستند للطباعة' : 'Document sent to the printer') : (res?.error || (state.lang === 'ar' ? 'تعذرت الطباعة' : 'The print did not start')), !res?.ok);
+      return;
+    }
+    // Plain web page: print in a hidden frame, so pop-up blockers never stop it.
+    await printHtmlInFrame(styled);
+  };
+  if (printing && printing.getPreview && printing.getPreview('report')) {
+    showPrintPreview({ title: state.lang === 'ar' ? 'معاينة الطباعة' : 'Print preview', html: styled, lang: state.lang,
+      onPrint: () => { send().catch((e) => toast(e?.message || (state.lang === 'ar' ? 'تعذرت الطباعة' : 'The print did not start'), true)); } });
     return;
   }
-  const w = window.open('', '_blank');
-  if (!w) { toast(state.lang === 'ar' ? 'اسمح بالنوافذ المنبثقة للطباعة' : 'Allow pop-ups to print', true); return; }
-  w.document.write(styled);
-  w.document.close();
+  await send();
 }
 
 // ---------- receipt designer ----------
@@ -6039,13 +6055,13 @@ const RD_GROUPS = [
 ];
 function printerSetupSteps(d) {
   const a4 = d.width === 'a4';
-  return t('printer_setup_steps').replace('{paper}', a4 ? 'A4' : '80mm')
+  return t('printer_setup_steps').replace('{paper}', a4 ? 'A4' : d.width === '58' ? '58mm' : '80mm')
     .replace('{margins}', t(a4 ? 'default_margins' : 'no_margins'));
 }
 function designerCard() {
   if (!can('settings.manage')) return '';
   const d = receiptDraft();
-  const paper = d.width === 'a4' ? 'A4' : '80mm';
+  const paper = d.width === 'a4' ? 'A4' : d.width === '58' ? '58mm' : '80mm';
   const sel = (key, options) => `<select data-rd="${key}">${options.map(([v, label]) =>
     `<option value="${v}"${String(d[key]) === String(v) ? ' selected' : ''}>${esc(label)}</option>`).join('')}</select>`;
   const toggle = (key, label) => `<label class="toggle-item"><input type="checkbox" data-rd="${key}" ${d[key] ? 'checked' : ''}> <span>${t(label) === label ? label : t(label)}</span></label>`;
@@ -6066,7 +6082,7 @@ function designerCard() {
         <section class="designer-block">
           <h3>${t('receipt_layout')}</h3>
           <div class="settings-form-grid settings-form-grid-3">
-            <label class="field"><span>${t('width')}</span>${sel('width', [['80', '80mm'], ['a4', 'A4']])}</label>
+            <label class="field"><span>${t('width')}</span>${sel('width', [['80', '80mm'], ['58', '58mm'], ['a4', 'A4']])}</label>
             <label class="field"><span>${t('font')}</span>${sel('font', [['s', 'S'], ['m', 'M'], ['l', 'L']])}</label>
             <label class="field"><span>${t('layout')}</span>${sel('layout', [['classic', 'Classic'], ['modern', 'Modern']])}</label>
             <label class="field"><span>${t('logo_pos')}</span>${sel('logo_pos', [['center', 'Center'], ['start', 'Start'], ['end', 'End']])}</label>
@@ -6141,7 +6157,7 @@ function wireDesigner() {
     if (box) box.innerHTML = designerPreview();
     document.querySelectorAll('[data-rd-lang]').forEach((b) => {
       b.className = `btn sm ${b.dataset.rdLang === receiptPreviewLang(draft) ? '' : 'line'}`;
-      b.textContent = `${b.dataset.rdLang === 'ar' ? 'عربي' : 'English'} ${draft.width === 'a4' ? 'A4' : '80mm'}`;
+      b.textContent = `${b.dataset.rdLang === 'ar' ? 'عربي' : 'English'} ${draft.width === 'a4' ? 'A4' : draft.width === '58' ? '58mm' : '80mm'}`;
     });
     const steps = document.getElementById('printer-steps');
     if (steps) steps.textContent = printerSetupSteps(draft);
@@ -6298,10 +6314,14 @@ function wireTaxReturn() {
   document.getElementById('tax-print')?.addEventListener('click', async () => {
     if (!state.taxReport) return;
     const html = taxReportHtml(state.taxReport);
-    if (printing && printing.isDesktop && printing.isDesktop()) {
-      const res = await printing.printWithWindowsPrinter(html, { deviceName: printing.getWindowsPrinter(), widthMm: 210 });
+    if (!(printing && printing.isDesktop && printing.isDesktop())) { openPaperPrint(html, true); return; }
+    const sendTax = async () => {
+      const res = await printing.printWithWindowsPrinter(html, { deviceName: printing.getWindowsPrinter(), widthMm: 210, pageSize: 'A4', jobKind: 'report' });
       toast(res.ok ? setupText('تم إرسال الإقرار للطباعة', 'Tax return sent to the printer') : (res.error || setupText('تعذرت الطباعة', 'The print did not start')), !res.ok);
-    } else openPaperPrint(html, true);
+    };
+    if (printing.getPreview && printing.getPreview('report')) {
+      showPrintPreview({ title: setupText('الإقرار الضريبي', 'Tax return'), html, lang: state.lang, onPrint: () => { sendTax(); } });
+    } else await sendTax();
   });
   document.getElementById('tax-csv')?.addEventListener('click', () => {
     if (!state.taxReport) return;
@@ -6319,22 +6339,17 @@ function wireTaxReturn() {
 }
 
 function wireReceiptPreviewToggle() {
-  const all = () => Array.from(document.querySelectorAll('input[name="receipt-preview-mode"], input[name="print-mode"]'));
-  const radios = all();
-  if (!radios.length) return;
-  const sync = () => {
-    const mode = printing && printing.getPrintMode ? printing.getPrintMode() : 'auto';
-    all().forEach((r) => { r.checked = r.value === mode; });
-  };
-  radios.forEach((r) => r.addEventListener('change', () => {
-    if (!r.checked) return;
-    if (printing && printing.setPrintMode) printing.setPrintMode(r.value);
-    sync();
-    toast(r.value === 'preview'
-      ? setupText('ستظهر المعاينة قبل الطباعة', 'The receipt preview will show first')
-      : setupText('ستُطبع الإيصالات في الخلفية', 'Receipts will print in the background'));
-  }));
-  sync();
+  document.querySelectorAll('[data-print-preview]').forEach((el) => {
+    if (el.dataset.ppBound) return;
+    el.dataset.ppBound = '1';
+    el.addEventListener('change', () => {
+      if (printing && printing.setPreview) printing.setPreview(el.dataset.printPreview, el.checked);
+      document.querySelectorAll(`[data-print-preview="${el.dataset.printPreview}"]`).forEach((x) => { x.checked = el.checked; });
+      toast(el.checked
+        ? setupText('ستظهر المعاينة قبل الطباعة', 'The preview will show before printing')
+        : setupText('سيتم الطباعة مباشرة', 'It will print directly'));
+    });
+  });
 }
 async function wireCloudSync() {
   const card = document.getElementById('cloud-sync-card');
