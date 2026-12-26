@@ -7,6 +7,13 @@ export function initAlerts({ state, api, toast, openModal, closeModal, sar, can,
   const ar = () => state.lang === 'ar';
   const L = (a, e) => (ar() ? a : e);
   const stateKey = 'alertsData';
+  // The store logo is kept on this computer only. Saving alert settings must
+  // not drop it from memory until the next data load.
+  const keepLocalLogo = (settings) => {
+    const logo = state.settings?.seller?.logo;
+    if (settings?.seller && logo && !settings.seller.logo) settings.seller.logo = logo;
+    return settings;
+  };
 
   async function load() {
     if (state.onlineReadOnly) return;
@@ -102,7 +109,7 @@ export function initAlerts({ state, api, toast, openModal, closeModal, sar, can,
       document.querySelectorAll('[data-alert-flag]').forEach((c) => { alerts[c.dataset.alertFlag] = c.checked; });
       try {
         const res = await api('PUT', '/api/settings', { alerts });
-        state.settings = res.settings;
+        state.settings = keepLocalLogo(res.settings);
         toast(L('تم حفظ حدود التنبيه', 'Alert thresholds saved'));
         closeModal();
       } catch (e) { toast(e.message, true); }
@@ -143,7 +150,7 @@ export function initAlerts({ state, api, toast, openModal, closeModal, sar, can,
       document.querySelectorAll('[data-alertcfg-flag]').forEach((c) => { alerts[c.dataset.alertcfgFlag] = c.checked; });
       try {
         const res = await api('PUT', '/api/settings', { alerts });
-        state.settings = res.settings;
+        state.settings = keepLocalLogo(res.settings);
         toast(L('تم حفظ إعدادات التنبيهات', 'Alert settings saved'));
         await load();
         render();

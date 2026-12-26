@@ -1949,7 +1949,7 @@ export class Pos extends DurableObject {
             thank_you_ar: this.vStr(r.thank_you_ar ?? current.thank_you_ar ?? '', 'thank_you_ar', { max: 160 }),
             thank_you_en: this.vStr(r.thank_you_en ?? current.thank_you_en ?? '', 'thank_you_en', { max: 160 }),
             show_logo: r.show_logo ?? current.show_logo,
-            width: ['80', 'a4'].includes(r.width) ? r.width : current.width,
+            width: ['80', '58', 'a4'].includes(r.width) ? r.width : current.width,
             font: ['s', 'm', 'l'].includes(r.font) ? r.font : current.font,
             lang: ['auto', 'ar', 'en'].includes(r.lang) ? r.lang : current.lang,
             layout: ['classic', 'compact', 'modern'].includes(r.layout) ? r.layout : current.layout,
@@ -3272,7 +3272,7 @@ export class Pos extends DurableObject {
         const paidRatio = sale.gross > 0 ? sale.total / sale.gross : 1;
         for (const [pid, qty] of wanted) {
           const sold = this.one(`SELECT COUNT(*) AS n, COALESCE(SUM(qty),0) AS qty, COALESCE(SUM(line_total),0) AS value,
-            MAX(name_ar) AS name_ar, MAX(name_en) AS name_en FROM sale_items WHERE sale_id=? AND product_id=?`, sale.id, pid);
+            COALESCE(SUM(line_vat),0) AS vat, MAX(name_ar) AS name_ar, MAX(name_en) AS name_en FROM sale_items WHERE sale_id=? AND product_id=?`, sale.id, pid);
           if (!sold?.n) throw { status: 400, code: 'invalid', message: 'That product is not on this sale.' };
           const already = Number(this.one(`SELECT COALESCE(SUM(ri.qty),0) AS n FROM return_items ri JOIN returns r ON r.id=ri.return_id
             WHERE r.sale_id=? AND ri.product_id=?`, sale.id, pid)?.n || 0);
@@ -3280,7 +3280,10 @@ export class Pos extends DurableObject {
           // A sale-level discount lowers what the customer actually paid, so a
           // refund has to come back at that same paid rate, never at list price.
           const unitRefund = sold.qty > 0 ? Math.round((Number(sold.value) * paidRatio) / Number(sold.qty)) : 0;
-          lines.push({ product_id: pid, name_ar: sold.name_ar, name_en: sold.name_en, qty, price: unitRefund, line_total: unitRefund * qty });
+          // Refund the VAT that was charged on these items, so tax-free items and
+          // stores with VAT turned off never take VAT back in the tax report.
+          const unitVat = sold.qty > 0 ? Math.round((Number(sold.vat) * paidRatio) / Number(sold.qty)) : 0;
+          lines.push({ product_id: pid, name_ar: sold.name_ar, name_en: sold.name_en, qty, price: unitRefund, line_total: unitRefund * qty, vat: unitVat * qty });
         }
       } else {
         for (const raw of rawItems) {
@@ -3293,7 +3296,8 @@ export class Pos extends DurableObject {
       }
       if (!lines.length) throw { status: 400, code: 'invalid', message: 'Choose at least one item to return.' };
       const total = lines.reduce((sum, l) => sum + l.line_total, 0);
-      const vat = vatOf(total);
+      const vatEnabled = ({ ...DEFAULT_SETTINGS.store, ...this.getSetting('store') }).vat_enabled !== false;
+      const vat = Math.max(0, Math.min(total, sale ? lines.reduce((sum, l) => sum + (Number(l.vat) || 0), 0) : (vatEnabled ? vatOf(total) : 0)));
       const customerId = sale?.customer_id || Number(body.customer_id) || null;
       // A credit sale is still owed by the customer: the return lowers their
       // balance instead of paying cash out on top of clearing the debt.

@@ -2527,7 +2527,6 @@ function wirePos() {
     if (!state.cash) { try { await loadCash(); } catch (e) { return toast(e.message, true); } }
     await handoverForm(async () => { state.loaded.cash = false; try { await loadCash(); } catch { /* keep */ } refreshPos(); });
   });
-  document.getElementById('pos-help')?.addEventListener('click', shortcutsModal);
   const moreMenu = document.getElementById('pos-more-menu');
   const closeMenu = () => moreMenu?.removeAttribute('open');
   document.getElementById('pos-prev')?.addEventListener('click', () => { closeMenu(); previousInvoicesModal(); });
@@ -2814,7 +2813,7 @@ function openRegisterForm(done) {
 function reprintLastSale() {
   const last = state.lastSale;
   if (!last?.sale) return;
-  if (printing && printing.getPrintMode && printing.getPrintMode() === 'preview') showReceipt(last.sale, last.items, false);
+  if (printing && printing.getPreview && printing.getPreview('receipt')) showReceipt(last.sale, last.items, false);
   else printReceiptOffscreen(last.sale, last.items);
 }
 function f2Action() {
@@ -2831,7 +2830,7 @@ async function previousInvoicesModal() {
     const to = todayStr();
     const d = new Date(); d.setDate(d.getDate() - 30);
     const from = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    const res = await api('GET', `/api/sales?from=${dayStart(from)}&to=${dayEnd(to)}&limit=100`);
+    const res = await api('GET', `/api/sales?from=${dayStart(from)}&to=${dayEnd(to)}&limit=100&branch=${state.branchId}`);
     const sales = res.sales || [];
     openModal(`<h2>${t('pos_prev_invoices')}</h2>
       <input id="prev-search" style="width:100%;margin-bottom:10px" placeholder="${t('search')}">
@@ -3014,14 +3013,15 @@ async function submitSale(extra = {}, opts = {}) {
     state.cart = []; state.cartDiscount = 0; state.cartCustomer = null; state.cartPaid = ''; state.cartSplit = {};
     state.cartPayment = 'cash'; state.cartNote = ''; state.posSel = []; state.posActive = -1;
     state.report = null; state.dashboard = null; state.loaded = {}; state.focusScan = true;
-    await loadData();
+    // The sale is saved. A refresh problem must not hide it or stop its receipt.
+    try { await loadData(); } catch { /* keep the last data until the next refresh */ }
     render();
     if (opts.silentReceipt) toast(t('sale_completed'));
-    else if (printing && printing.getPrintMode && printing.getPrintMode() === 'preview') {
+    else if (printing && printing.getPreview && printing.getPreview('receipt')) {
       showReceipt(res.sale, res.items, false);
     } else {
       // Background print: no preview window during the sale.
-      printReceiptOffscreen(res.sale, res.items);
+      printReceiptOffscreen(res.sale, res.items).catch(() => {});
     }
     // The completed bill is no longer an open draft.
     try { recovery?.clear(); } catch { /* ignore */ }
