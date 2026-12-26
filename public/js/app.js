@@ -3347,9 +3347,10 @@ function applyPrintPage(width, heightMm) {
   document.getElementById('print-page')?.remove();
   const style = document.createElement('style');
   style.id = 'print-page';
+  const printable = receiptPageWidth(width);
   style.textContent = width === 'a4'
     ? '@page { size: A4; margin: 12mm; }'
-    : `@page { size: 80mm ${Math.max(60, Math.ceil(Number(heightMm) || 160))}mm; margin: 0; }`;
+    : `@page { size: ${printable}mm ${Math.max(60, Math.ceil(Number(heightMm) || 160))}mm; margin: 0; } @media print { #modal-root .receipt { width: ${printable}mm !important; max-width: ${printable}mm !important; margin: 0 auto !important; } }`;
   document.head.appendChild(style);
 }
 function receiptPageHeightMm(el) {
@@ -3389,10 +3390,12 @@ async function standaloneReceiptHtml(settings, root) {
       .replace(/url\("\/fonts\//g, `url("${location.origin}/fonts/`);
   }
   const raw = settings.receipt?.width;
-  const width = raw === 'a4' ? 210 : raw === '58' ? 58 : 80;
-  // Thermal receipts keep the old paper margins: full roll width with the
-  // receipt's own 14px 17px padding. The 6mm bottom padding keeps the thank-you
-  // line above the printer's unprintable bottom edge on long receipts.
+  // Thermal printheads print about 72mm on an 80mm roll and 48mm on a 58mm roll.
+  // Print on that narrower page so the driver keeps the whole receipt inside the
+  // printable area; a page as wide as the paper gets cut off on the right side.
+  // The receipt keeps its 14px 17px padding and the 6mm bottom padding that keeps
+  // the thank-you line above the printer's unprintable bottom edge.
+  const width = receiptPageWidth(raw);
   const pageCss = width === 210 ? '@page{size:A4;margin:0}' : `@page{size:${width}mm auto;margin:0}`;
   // #modal-root raises the specificity above the app's .receipt.w80 print rule.
   const receiptSel = '#modal-root .receipt';
@@ -3407,8 +3410,10 @@ async function standaloneReceiptHtml(settings, root) {
   return `<!doctype html><html><head><meta charset="utf-8"><style>${receiptCssCache}\n${pageCss}\n${bodyCss}\n${fixCss}</style></head><body><div id="modal-root">${root.outerHTML}</div></body></html>`;
 }
 
+// Print page width in mm: A4, or the printable width of a thermal roll
+// (48mm on a 58mm roll, 72mm on an 80mm roll).
 function receiptPageWidth(raw) {
-  return raw === 'a4' ? 210 : raw === '58' ? 58 : 80;
+  return raw === 'a4' ? 210 : raw === '58' ? 48 : 72;
 }
 function printFailureText() {
   return state.lang === 'ar' ? 'تعذرت الطباعة. راجع الطابعة في الإعدادات.' : 'The print did not start. Check the printer in Settings.';
@@ -3491,7 +3496,7 @@ function showReceipt(sale, items, autoPrint = false, settings = state.settings) 
         const root = $modal.querySelector('.receipt');
         const html = await standaloneReceiptHtml(settings, root);
         if (!html) throw new Error(state.lang === 'ar' ? 'لا يوجد إيصال للطباعة.' : 'There is no receipt to print.');
-        const widthMm = settings.receipt?.width === 'a4' ? 210 : settings.receipt?.width === '58' ? 58 : 80;
+        const widthMm = receiptPageWidth(settings.receipt?.width);
         const heightMm = settings.receipt?.width === 'a4' ? 0 : receiptPageHeightMm(root);
         const res = await printing.printWithWindowsPrinter(html, { deviceName: printing.getWindowsPrinter(), widthMm, heightMm });
         if (res && res.ok) {
