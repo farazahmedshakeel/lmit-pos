@@ -228,6 +228,7 @@ table.list tr.voided td { opacity: .55; text-decoration: line-through; }
    digits stay aligned and the symbol sits only on the grand total. */
 .receipt .r-tot td.r-cur { width: 1.1em; padding-inline: 2px 0; text-align: start; white-space: nowrap; }
 .receipt .r-tot td.r-cur .riyal-icon { width: .72em; height: .9em; vertical-align: -.1em; margin: 0; }
+.receipt .r-items th.r-cur, .receipt .r-items td.r-cur { width: 1.1em; padding-inline: 2px 0; }
 .receipt .r-tot { border-top: 1px solid #000; margin-top: 5px; }
 .receipt .r-payment { display: grid; gap: 2px; border-top: 1px solid #000; margin-top: 5px; padding-top: 4px; font-size: .92em; }
 .receipt .r-payment div { display: flex; justify-content: space-between; gap: 10px; }
@@ -247,7 +248,7 @@ table.list tr.voided td { opacity: .55; text-decoration: line-through; }
 .receipt.w58.f-l { font-size: 12px; }
 .receipt.w58 .r-items th { font-size: 8.5px; }
 .receipt.w58 .r-items td { font-size: 9.5px; }
-.receipt.w58 .r-tot td.r-cur { width: .95em; padding-inline-start: 1px; }
+.receipt.w58 .r-tot td.r-cur, .receipt.w58 .r-items th.r-cur, .receipt.w58 .r-items td.r-cur { width: .95em; padding-inline-start: 1px; }
 .receipt.w58 .r-tot td.r-cur .riyal-icon { width: .62em; height: .8em; }
 .receipt .r-items td { padding: 3px 1px; font-size: .95em; line-height: 1.3; }
 .receipt .r-items td.r-prod { padding-inline-end: 3px; word-break: break-word; overflow-wrap: anywhere; }
@@ -289,6 +290,7 @@ table.list tr.voided td { opacity: .55; text-decoration: line-through; }
 .a4-items .a4-qty { width: 15mm; text-align: center; white-space: nowrap; }
 .a4-items .a4-unit { width: 29mm; text-align: end; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .a4-items .a4-line { width: 31mm; text-align: end; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.a4-items .a4-cur { width: 5mm; padding-inline: 1px 0; }
 .a4-items .a4-prod small { display: block; margin-top: .5mm; font-size: 9.5px; color: #555; }
 .a4-items tr { break-inside: avoid; page-break-inside: avoid; }
 .a4-bottom { display: grid; grid-template-columns: minmax(0, 1fr) 68mm; gap: 9mm; align-items: start; margin-top: 3mm; }
