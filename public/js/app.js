@@ -3229,7 +3229,7 @@ function receiptHtml(sale, items, settings) {
   const rows = items.map((i) => `
     <tr><td class="r-prod">${esc(nameOf(i))}${r.show_item_sku && i.sku ? `<br><small>${esc(i.sku)}</small>` : ''}</td>
     <td class="r-qty">${i.qty}</td><td class="r-unit">${money(i.price)}</td>
-    <td class="r-line">${money(i.line_total)}</td></tr>`).join('');
+    <td class="r-line">${money(i.line_total)}</td><td class="r-cur"></td></tr>`).join('');
   const payLabel = payName(sale.payment || 'cash', lang);
   const branchName = branch?.name || seller.branch_name || '';
   const address = seller.address || [seller.street, seller.district, seller.city].filter(Boolean).join('، ');
@@ -3293,10 +3293,10 @@ function receiptHtml(sale, items, settings) {
     ${partyCells.length ? `<section class="a4-parties">${partyCells.map(([label, value, cls = '']) => `<div class="${cls}"><span>${esc(label)}</span><b>${esc(value)}</b></div>`).join('')}</section>` : ''}
     <table class="a4-items">
       <thead><tr><th class="a4-num">#</th><th>${esc(rt('product'))}</th><th class="a4-qty">${esc(rt('qty'))}</th>
-        <th class="a4-unit">${esc(rt('unit_price'))}</th><th class="a4-line">${esc(rt('line_total'))}</th></tr></thead>
+        <th class="a4-unit">${esc(rt('unit_price'))}</th><th class="a4-line">${esc(rt('line_total'))}</th><th class="a4-cur"></th></tr></thead>
       <tbody>${items.map((i, index) => `<tr><td class="a4-num">${index + 1}</td>
         <td class="a4-prod">${esc(nameOf(i))}${r.show_item_sku && i.sku ? `<small>${esc(i.sku)}</small>` : ''}</td>
-        <td class="a4-qty">${i.qty}</td><td class="a4-unit">${money(i.price)}</td><td class="a4-line">${money(i.line_total)}</td></tr>`).join('')}</tbody>
+        <td class="a4-qty">${i.qty}</td><td class="a4-unit">${money(i.price)}</td><td class="a4-line">${money(i.line_total)}</td><td class="a4-cur"></td></tr>`).join('')}</tbody>
     </table>
     <div class="a4-bottom">
       <div class="a4-side">
@@ -3349,7 +3349,7 @@ function receiptHtml(sale, items, settings) {
     </div>` : ''}
     <table class="r-items">
       <thead><tr><th>${esc(rt('product'))}</th><th class="r-qty">${esc(rt('qty'))}</th>
-        <th class="r-unit">${esc(rt('unit_price'))}</th><th class="r-line">${esc(rt('line_total'))}</th></tr></thead>
+        <th class="r-unit">${esc(rt('unit_price'))}</th><th class="r-line">${esc(rt('line_total'))}</th><th class="r-cur"></th></tr></thead>
       <tbody>${rows}</tbody>
     </table>
     <table class="r-tot"><tbody>
