@@ -622,13 +622,31 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       const data = body?.data;
       if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
       if (!Array.isArray(data.sales) && !Array.isArray(data.customers) && !data.settings) return false;
-      store.pos.restoreBackup({ name: 'cloud-sync' }, data);
+      // Merge the shared copy into this computer. Existing local sales are kept
+      // and sales from other computers are added once, by invoice UUID.
+      store.pos.mergeBasicLocal(data);
       return true;
     } catch { return false; }
   }
+  // Push this computer's records, then merge the shared copy back. The server
+  // merges by unique invoice UUID, so pushing never replaces another computer's
+  // sales. A failed connection simply leaves local data unchanged for the next try.
   async function syncBasicData(c) {
     if (!c.base || !c.cookie || typeof internetFetch !== 'function') return false;
-    return localSalesCount() > 0 ? pushBasicDataToCloud(c) : pullBasicDataFromCloud(c);
+    const pushed = await pushBasicDataToCloud(c);
+    const pulled = await pullBasicDataFromCloud(c);
+    return pushed && pulled;
+  }
+  let basicSyncSoon = null;
+  let basicSyncTimer = null;
+  function scheduleBasicSync(delay = 20000) {
+    if (basicSyncSoon) clearTimeout(basicSyncSoon);
+    basicSyncSoon = setTimeout(() => {
+      basicSyncSoon = null;
+      const c = readCloud();
+      if (c.base && c.cookie && typeof internetFetch === 'function') syncBasicData(c).catch(() => {});
+    }, delay);
+    if (typeof basicSyncSoon.unref === 'function') basicSyncSoon.unref();
   }
   // Copy the online store details onto a fresh desktop install after enrolment.
   // This avoids showing the default "SnS POS" name and never overwrites the online store.
@@ -840,8 +858,8 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
         const sent = await sendDayToCloud(readCloud(), today);
         if (!sent.ok) return false;
       }
-      await pushBasicDataToCloud(readCloud());
-      return true;
+      const synced = await syncBasicData(readCloud());
+      return synced;
     } catch { return false; }
   }
   function clearCloudRetry() {
@@ -884,6 +902,14 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
   scheduleDailySync();
   const catchUpTimer = setTimeout(() => { catchUpSync(); }, cloudCatchUpDelayMs);
   if (typeof catchUpTimer.unref === 'function') catchUpTimer.unref();
+  // Keep computers close to each other during the day without sending day totals.
+  if (typeof internetFetch === 'function') {
+    basicSyncTimer = setInterval(() => {
+      const c = readCloud();
+      if (c.base && c.cookie) syncBasicData(c).catch(() => {});
+    }, 10 * 60_000);
+    if (typeof basicSyncTimer.unref === 'function') basicSyncTimer.unref();
+  }
   // An earlier build enrolled computers without marking local onboarding done,
   // so they opened the setup wizard for a store that already exists online.
   try {
@@ -931,7 +957,12 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     };
     writeCloud(c);
     if (pushSetup && await pushSetupToCloud(c)) { c.setupSynced = true; c.settingsPush = true; writeCloud(c); }
-    try { await syncBasicData(c); } catch { /* keep connect working */ }
+    try {
+      // A fresh computer reads the shared copy first so default local settings
+      // never overwrite the online store. A computer with sales pushes and merges.
+      if (localSalesCount() > 0) await syncBasicData(c);
+      else await pullBasicDataFromCloud(c);
+    } catch { /* keep connect working */ }
     catchUpSync().catch(() => {});
     return c;
   }
@@ -1120,7 +1151,9 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
           send(result.status || 400, { error: { code, message: expired ? 'The online store session ended. Connect the store again with the owner account.' : (result.data?.error?.message || 'Could not send the summary.') } });
           return true;
         }
-        send(200, { ok: true, summary: result.summary, lastSyncAt: result.lastSyncAt, lastDay: result.lastDay });
+        // Also merge sales with the other computers right now.
+        const basicSynced = await syncBasicData(readCloud()).catch(() => false);
+        send(200, { ok: true, summary: result.summary, lastSyncAt: result.lastSyncAt, lastDay: result.lastDay, basicSynced });
       } catch (error) {
         send(503, { error: { code: 'offline', message: 'Could not reach the online store. Your sales are safe on this computer.' } });
       }
@@ -1225,6 +1258,12 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
           }
         }
       }
+      // A completed sale, refund or void is merged with the shared copy shortly
+      // after it is saved, so other computers see it without waiting for the night.
+      if (req.method === 'POST' && response.ok && /^\/api\/(sales|returns)(\/|$)/.test(url.pathname)) {
+        const cloud = readCloud();
+        if (cloud.base && cloud.cookie) scheduleBasicSync();
+      }
       // A settings change in the Windows app also updates the online store so the
       // worker keeps the same store name, VAT, address, receipt and alerts.
       if (req.method === 'PUT' && url.pathname === '/api/settings' && response.ok) {
@@ -1245,6 +1284,7 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       if (!outHeaders['x-content-type-options']) outHeaders['x-content-type-options'] = 'nosniff';
       if (!outHeaders['x-frame-options']) outHeaders['x-frame-options'] = 'DENY';
       if (!outHeaders['referrer-policy']) outHeaders['referrer-policy'] = 'strict-origin-when-cross-origin';
+      if (!outHeaders['content-security-policy']) outHeaders['content-security-policy'] = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' http: https: ws: wss:; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
       const cookies = typeof response.headers.getSetCookie === 'function' ? response.headers.getSetCookie() : [];
       if (cookies.length) outHeaders['set-cookie'] = cookies;
       res.writeHead(response.status, outHeaders);
@@ -1290,6 +1330,8 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       if (cloudSyncTimer) clearTimeout(cloudSyncTimer);
       clearCloudRetry();
       clearTimeout(catchUpTimer);
+      if (basicSyncSoon) clearTimeout(basicSyncSoon);
+      if (basicSyncTimer) clearInterval(basicSyncTimer);
       // Always keep a fresh backup when the app closes or the computer shuts down.
       try {
         const last = listBackups()[0];

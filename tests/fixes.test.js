@@ -1,0 +1,220 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const { openSqlite } = await import('../desktop/local/sqlite.js');
+const { Pos } = await import('../desktop/local/worker-local.js');
+const { startLocalServer } = await import('../desktop/local/server.js');
+const { seedLocalAccount } = await import('./helpers.js');
+
+async function makePos(dir) {
+  const sqlite = await openSqlite(path.join(dir, 'store.sqlite'));
+  const ctx = {
+    storage: { sql: sqlite, transactionSync: (fn) => sqlite.transactionSync(fn), deleteAll: async () => {} },
+    blockConcurrencyWhile(fn) { return fn(); },
+  };
+  const pos = new Pos(ctx, {});
+  await pos.adminInit({ password: 'secret123', email: 'owner@store.local', name: 'Test Market', category: 'cafe' });
+  return { pos, sqlite };
+}
+
+async function callPos(pos, method, urlPath, body, auth = {}) {
+  const headers = { ...(auth.cookie ? { cookie: auth.cookie } : {}), ...(auth.csrf ? { 'x-csrf-token': auth.csrf } : {}) };
+  if (body !== undefined) headers['content-type'] = 'application/json';
+  const res = await pos.fetch(new Request(`https://store.test${urlPath}`, {
+    method, headers, body: body === undefined ? undefined : JSON.stringify(body),
+  }));
+  const set = res.headers.getSetCookie?.() || [];
+  return {
+    status: res.status, headers: res.headers,
+    data: await res.json().catch(() => ({})),
+    cookie: set[0] ? set[0].split(';')[0] : '',
+  };
+}
+
+test('cashier identity comes from the signed-in session and overrides need permission', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-fix-identity-'));
+  let sqlite;
+  try {
+    const made = await makePos(dir);
+    const { pos } = made; sqlite = made.sqlite;
+    const ownerLogin = await callPos(pos, 'POST', '/api/login', { identifier: 'owner@store.local', secret: 'secret123' });
+    const owner = { cookie: ownerLogin.cookie, csrf: ownerLogin.data.csrf };
+    assert.ok(owner.cookie, 'owner signed in');
+    let r = await callPos(pos, 'PUT', '/api/settings', { seller: { name: 'Test Market', vat: '300000000000003' }, store: { vat_enabled: true } }, owner);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+
+    r = await callPos(pos, 'POST', '/api/employees', { name: 'Cashier One', role: 'cashier', pin: '1234' }, owner);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    r = await callPos(pos, 'POST', '/api/employees', { name: 'Manager One', role: 'manager', pin: '5678' }, owner);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+
+    const cashierLogin = await callPos(pos, 'POST', '/api/login', { identifier: 'Cashier One', secret: '1234' });
+    const cashier = { cookie: cashierLogin.cookie, csrf: cashierLogin.data.csrf };
+    assert.ok(cashier.cookie, 'cashier signed in');
+    const managerLogin = await callPos(pos, 'POST', '/api/login', { identifier: 'Manager One', secret: '5678' });
+    const manager = { cookie: managerLogin.cookie, csrf: managerLogin.data.csrf };
+    assert.ok(manager.cookie, 'manager signed in');
+
+    r = await callPos(pos, 'POST', '/api/products', { name_ar: 'ماء', name_en: 'Water', price: 100, stock: 20 }, owner);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const productId = r.data.product.id;
+
+    // The cashier tries to submit the owner name as the cashier.
+    r = await callPos(pos, 'POST', '/api/sales', {
+      items: [{ id: productId, qty: 1 }], payments: [{ method: 'cash', amount: 100 }],
+      client_ref: 'identity-sale-1', cashier: 'owner', employee: 'owner',
+    }, cashier);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.sale.cashier, 'Cashier One', 'cashier name is the signed-in employee');
+    assert.equal(r.data.sale.employee, 'Cashier One', 'employee column is the signed-in employee');
+    const saleId = r.data.sale.id;
+    assert.equal(sqlite.exec('SELECT cashier FROM sales WHERE id=?', saleId).toArray()[0].cashier, 'Cashier One');
+
+    // A cashier cannot discount, change a price, void a sale or take a return.
+    r = await callPos(pos, 'POST', '/api/sales', {
+      items: [{ id: productId, qty: 1, price: 50 }], payments: [{ method: 'cash', amount: 50 }],
+      client_ref: 'identity-price-1', cashier: 'owner',
+    }, cashier);
+    assert.equal(r.status, 403);
+    r = await callPos(pos, 'POST', '/api/sales', {
+      items: [{ id: productId, qty: 1 }], payments: [{ method: 'cash', amount: 100 }], discount: 50,
+      client_ref: 'identity-discount-1',
+    }, cashier);
+    assert.equal(r.status, 403);
+    r = await callPos(pos, 'POST', `/api/sales/${saleId}/void`, {}, cashier);
+    assert.equal(r.status, 403);
+    r = await callPos(pos, 'POST', '/api/returns', { sale_id: saleId, items: [{ index: 0, qty: 1 }] }, cashier);
+    assert.equal(r.status, 403);
+    // Only the owner may read or write the shared sync copy.
+    r = await callPos(pos, 'POST', '/api/sync/data', { data: { sales: [] } }, cashier);
+    assert.equal(r.status, 403);
+    r = await callPos(pos, 'GET', '/api/sync/data', undefined, cashier);
+    assert.equal(r.status, 403);
+
+    // A manager has the override permissions and is still recorded by session name.
+    r = await callPos(pos, 'POST', '/api/sales', {
+      items: [{ id: productId, qty: 1, price: 80 }], payments: [{ method: 'cash', amount: 80 }],
+      discount: 10, client_ref: 'identity-manager-1', cashier: 'owner',
+    }, manager);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.sale.cashier, 'Manager One');
+    assert.equal(r.data.sale.total, 70);
+    r = await callPos(pos, 'POST', `/api/sales/${saleId}/void`, {}, manager);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.sale.status, 'voided');
+    // The stock went back once because of the void.
+    r = await callPos(pos, 'GET', '/api/products?branch=1', undefined, owner);
+    assert.equal(r.data.products.find((p) => p.id === productId).stock, 19);
+  } finally {
+    if (sqlite) sqlite.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('catalogue import keeps existing stock by default and replaces it only with confirmation', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-fix-import-'));
+  let sqlite;
+  try {
+    const made = await makePos(dir);
+    const { pos } = made; sqlite = made.sqlite;
+    const login = await callPos(pos, 'POST', '/api/login', { identifier: 'owner@store.local', secret: 'secret123' });
+    const owner = { cookie: login.cookie, csrf: login.data.csrf };
+    let r = await callPos(pos, 'POST', '/api/products', { name_ar: 'ماء', name_en: 'Water', barcode: '6281007000011', price: 100, stock: 10 }, owner);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const productId = r.data.product.id;
+    r = await callPos(pos, 'POST', '/api/products', { name_ar: 'شاي', name_en: 'Tea', barcode: '6281007000028', price: 200, stock: 4 }, owner);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+
+    // Import new price and a different stock number, without replace_stock.
+    r = await callPos(pos, 'POST', '/api/products/import', {
+      products: [
+        { name_ar: 'ماء', name_en: 'Water', barcode: '6281007000011', price: 250, stock: 999 },
+        { name_ar: 'قهوة', name_en: 'Coffee', barcode: '6281007000035', price: 300, stock: 7 },
+      ],
+    }, owner);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.updated, 1);
+    assert.equal(r.data.inserted, 1);
+    assert.equal(r.data.stock_kept, 1);
+    assert.equal(r.data.stock_replaced, 0);
+    let list = await callPos(pos, 'GET', '/api/products?branch=1', undefined, owner);
+    const water = list.data.products.find((p) => p.id === productId);
+    assert.equal(water.price, 250, 'product information is updated');
+    assert.equal(water.stock, 10, 'existing stock is kept');
+    const coffee = list.data.products.find((p) => p.barcode === '6281007000035');
+    assert.equal(coffee.stock, 7, 'new product gets the stock from the file');
+    const level = sqlite.exec('SELECT qty FROM stock_levels WHERE product_id=? AND branch_id=1', productId).toArray()[0];
+    assert.equal(level.qty, 10, 'branch stock level is unchanged');
+    const moves = sqlite.exec("SELECT COUNT(*) AS n FROM stock_moves WHERE product_id=? AND kind='import'", productId).toArray()[0].n;
+    assert.equal(moves, 0, 'no stock movement is written when stock is kept');
+
+    // Explicit confirmation replaces the stock and writes the ledger row.
+    r = await callPos(pos, 'POST', '/api/products/import', {
+      products: [{ name_ar: 'ماء', name_en: 'Water', barcode: '6281007000011', price: 250, stock: 777 }],
+      replace_stock: true,
+    }, owner);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.stock_replaced, 1);
+    assert.equal(r.data.stock_kept, 0);
+    list = await callPos(pos, 'GET', '/api/products?branch=1', undefined, owner);
+    assert.equal(list.data.products.find((p) => p.id === productId).stock, 777);
+    const audit = sqlite.exec("SELECT detail FROM audit_log WHERE action='products.import' ORDER BY id DESC LIMIT 1").toArray()[0];
+    assert.match(audit.detail, /stock_replaced/);
+  } finally {
+    if (sqlite) sqlite.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('pages and API responses send a strict Content-Security-Policy and keep security headers', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-fix-csp-'));
+  let srv;
+  try {
+    srv = await startLocalServer({ dataDir, publicDir: path.join(root, 'public') });
+    const base = `http://127.0.0.1:${srv.port}`;
+    let res = await fetch(base + '/');
+    assert.equal(res.status, 200);
+    const csp = res.headers.get('content-security-policy') || '';
+    assert.match(csp, /default-src 'self'/);
+    assert.match(csp, /script-src 'self'/);
+    assert.match(csp, /object-src 'none'/);
+    assert.match(csp, /frame-ancestors 'none'/);
+    assert.match(csp, /style-src 'self' 'unsafe-inline'/);
+    assert.match(csp, /connect-src 'self' http: https:/);
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(res.headers.get('x-frame-options'), 'DENY');
+    res = await fetch(base + '/api/state');
+    assert.ok((res.headers.get('content-security-policy') || '').includes("script-src 'self'"));
+    // The service worker script itself is still reachable and self-hosted.
+    res = await fetch(base + '/sw.js');
+    assert.equal(res.status, 200);
+    assert.match(await res.text(), /sns-shell-v8/);
+  } finally {
+    if (srv) await srv.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('a fresh local server still returns CSP on login and state', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-fix-csp2-'));
+  await seedLocalAccount(dataDir, { email: 'csp@store.local', password: 'secret123' });
+  let srv;
+  try {
+    srv = await startLocalServer({ dataDir, publicDir: path.join(root, 'public') });
+    const base = `http://127.0.0.1:${srv.port}`;
+    const res = await fetch(base + '/api/login', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ identifier: 'csp@store.local', secret: 'secret123' }),
+    });
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-security-policy') || '', /default-src 'self'/);
+  } finally {
+    if (srv) await srv.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});

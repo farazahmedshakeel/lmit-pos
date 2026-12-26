@@ -1,0 +1,80 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  resolveLabelConfig, buildLabelHtml, labelCss, labelPageCss, labelDocumentHtml, labelGuideHtml, LABEL_PRESETS,
+} from '../public/js/labels.js';
+import { code128Svg } from '../public/js/code128.js';
+
+const product = { id: 1, name_ar: 'قهوة عربية', name_en: 'Arabic Coffee', barcode: '6281007000011', price: 1995 };
+const money = (h) => (Number(h || 0) / 100).toFixed(2);
+
+test('label sizes accept presets, custom width and height, and keep old saved sizes', () => {
+  assert.deepEqual(resolveLabelConfig({ preset: '58x40' }).width, LABEL_PRESETS['58x40'].width);
+  const legacy = resolveLabelConfig({ size: '40x30' });
+  assert.equal(legacy.width, 40);
+  assert.equal(legacy.height, 30);
+  assert.equal(legacy.preset, '40x30');
+  const custom = resolveLabelConfig({ preset: 'custom', width: 63.5, height: 42, gap: 3.5, align: 'left' });
+  assert.equal(custom.width, 63.5);
+  assert.equal(custom.height, 42);
+  assert.equal(custom.gap, 3.5);
+  assert.equal(custom.align, 'left');
+  assert.equal(custom.preset, 'custom');
+  // Values outside the safe range are clamped.
+  const clamped = resolveLabelConfig({ preset: 'custom', width: 2, height: 999, gap: 99, align: 'bad' });
+  assert.equal(clamped.width, 10);
+  assert.equal(clamped.height, 300);
+  assert.equal(clamped.gap, 30);
+  assert.equal(clamped.align, 'center');
+});
+
+test('label HTML and print CSS use the exact custom size, alignment, gap and barcode', () => {
+  const cfg = { preset: 'custom', width: 60, height: 40, gap: 3, align: 'right', layout: 'sheet', barcode: true, name: true, price: true };
+  const html = buildLabelHtml(product, cfg, { money, sellerName: 'Store', currency: 'SAR' });
+  assert.match(html, /width:60mm;height:40mm/);
+  assert.match(html, /text-align:right/);
+  assert.match(html, /<svg/);
+  assert.match(html, /6281007000011/);
+  assert.match(html, /19\.95/);
+  assert.match(labelCss(cfg), /text-align:right/);
+  const sheetCss = labelPageCss(cfg);
+  assert.match(sheetCss, /@page\{size:A4;margin:0\}/);
+  assert.match(sheetCss, /gap:3mm/);
+  assert.match(sheetCss, /justify-content:flex-end/);
+  const rollCss = labelPageCss({ ...cfg, layout: 'roll' });
+  assert.match(rollCss, /@page\{size:60mm 40mm;margin:0\}/);
+  assert.match(rollCss, /page-break-after:always/);
+});
+
+test('single test label uses the label page size and not an A4 sheet', () => {
+  const cfg = { preset: 'custom', width: 55, height: 35, layout: 'sheet' };
+  const html = labelDocumentHtml({ labels: buildLabelHtml(product, cfg, { money }), cfg, single: true });
+  assert.match(html, /@page\{size:55mm 35mm;margin:0\}/);
+  assert.equal(/class="sheet"/.test(html), false);
+  const normal = labelDocumentHtml({ labels: buildLabelHtml(product, cfg, { money }), cfg });
+  assert.match(normal, /class="sheet"/);
+});
+
+test('size guide has illustrations and explains width, height, backing paper, gap and test print', () => {
+  const en = labelGuideHtml(false);
+  assert.ok((en.match(/<svg/g) || []).length >= 2, 'two illustrations');
+  for (const word of ['Width', 'Height', 'backing paper', 'Gap', 'Test print one label', 'A4']) {
+    assert.ok(en.includes(word), `guide explains ${word}`);
+  }
+  const ar = labelGuideHtml(true);
+  assert.ok((ar.match(/<svg/g) || []).length >= 2);
+  assert.ok(ar.includes('العرض') && ar.includes('الطول') && ar.includes('ورق الظهر') && ar.includes('الفراغ'));
+});
+
+test('barcode SVG keeps a quiet zone and encodes long codes', () => {
+  const id = code128Svg('6281007000011');
+  assert.match(id, /<svg /);
+  assert.ok((id.match(/<rect /g) || []).length > 10);
+  const long = code128Svg('ABCDEFGHIJKLMNOPQRST');
+  assert.match(long, /<svg /);
+  assert.ok((long.match(/<rect /g) || []).length > 10);
+  // The viewBox is wider than the bars because both quiet zones are included.
+  const view = Number(/viewBox="0 0 (\d+)/.exec(id)[1]);
+  const lastBar = [...id.matchAll(/x="(\d+)"/g)].reduce((max, m) => Math.max(max, Number(m[1])), 0);
+  assert.ok(view > lastBar + 10, 'quiet zone on the right side');
+});

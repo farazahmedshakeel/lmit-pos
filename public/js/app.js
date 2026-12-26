@@ -600,7 +600,6 @@ function restorePosDraft() {
     state.cartNote = String(d.cartNote || '').slice(0, 300);
     state.cartPaid = String(d.cartPaid || '');
     state.cartSplit = d.cartSplit && typeof d.cartSplit === 'object' ? d.cartSplit : {};
-    if (d.cashier) state.cashier = String(d.cashier).slice(0, 60);
     return true;
   } catch { localStorage.removeItem(draftKey); return false; }
 }
@@ -1334,7 +1333,7 @@ async function renderOnboarding() {
         const CHUNK = 1500;
         let inserted = 0, updated = 0;
         for (let i = 0; i < products.length; i += CHUNK) {
-          const res = await api('POST', '/api/products/import', { products: products.slice(i, i + CHUNK), branch_id: state.branchId });
+          const res = await api('POST', '/api/products/import', { products: products.slice(i, i + CHUNK), branch_id: state.branchId, replace_stock: false });
           inserted += res.inserted || 0; updated += res.updated || 0;
         }
         state.setup.parsed = null; state.setup.previewHtml = '';
@@ -1987,7 +1986,7 @@ function viewPos() {
           <span class="pos-meta-chip"><i>${t('number')}</i><b>${t('pos_auto_number')}</b></span>
           <span class="pos-meta-chip"><i>${t('date')}</i><b dir="ltr">${today}</b></span>
           <button type="button" class="reg-chip ${reg ? 'is-open' : 'is-closed'}" id="pos-register" title="${t('pos_cash_fund')}">${reg ? t('pos_register_open') : t('pos_register_closed')}</button>
-          <span class="pos-meta-chip pos-cashier-chip"><i>${t('cashier')}</i><b>${esc(state.cashier || state.user?.name || '')}</b></span>
+          <span class="pos-meta-chip pos-cashier-chip"><i>${t('cashier')}</i><b>${esc(state.user?.name || '')}</b></span>
         </div>
       </div>
       <div class="pos-entry">
@@ -2064,7 +2063,7 @@ function viewPos() {
         <details class="pos-details" id="pos-details" ${state.posDetailsOpen ? 'open' : ''}>
           <summary>${t('pos_more')}</summary>
           <div class="pos-detail-grid">
-            <label class="field"><span>${t('cashier')}</span><input id="cart-cashier" value="${esc(state.cashier || state.user?.name || '')}"></label>
+            <label class="field"><span>${t('cashier')}</span><input id="cart-cashier" value="${esc(state.user?.name || '')}" readonly title="${t('cashier')}"></label>
             <label class="field pos-note-field"><span>${t('pos_invoice_note')}</span><input id="cart-note" value="${esc(state.cartNote || '')}" placeholder="${t('pos_note')}"></label>
           </div>
         </details>
@@ -2453,8 +2452,6 @@ function wirePos() {
     if (removed) state.posSel = state.posSel.filter((id) => id !== removed.id);
     state.posActive = -1; state.focusScan = true; refreshPos();
   }));
-  const cashier = document.getElementById('cart-cashier');
-  if (cashier) cashier.addEventListener('input', () => { state.cashier = cashier.value; });
   const note = document.getElementById('cart-note');
   if (note) note.addEventListener('input', () => { state.cartNote = note.value; });
   const paidBox = document.getElementById('cart-paid');
@@ -2729,7 +2726,6 @@ async function pendingInvoicesModal() {
       state.cartPayment = payload.payment || 'cash';
       state.cartSplit = payload.split && typeof payload.split === 'object' ? payload.split : {};
       state.cartNote = payload.note || '';
-      state.cashier = payload.cashier || state.cashier;
       state.cartPaid = ''; state.posSel = []; state.posActive = -1;
       state.focusScan = true;
       closeModal(); refreshPos();
@@ -2958,7 +2954,6 @@ async function submitSale(extra = {}, opts = {}) {
       })),
       discount: state.cartDiscount || 0,
       payment,
-      cashier: state.cashier || state.user?.name || '',
       customer_id: customerId,
       branch_id: state.branchId,
       note: state.cartNote || '',
@@ -3805,14 +3800,23 @@ async function importProductsCsv(file) {
   try {
     const parsed = parseProductRows(await file.text(), { vatIncluded: state.settings.store?.vat_included !== false });
     if (!parsed.products.length) throw new Error(t('import_hint'));
+    const ar = state.lang === 'ar';
+    // Existing products keep their stock by default. Replacing stock needs a clear yes.
+    const replaceStock = confirm(ar
+      ? 'سيتم تحديث بيانات المنتجات (الاسم والسعر وغيرها). المخزون الحالي محفوظ تلقائياً.\n\nاضغط «موافق» لاستبدال المخزون الحالي بأرقام الملف (غير مستحسن).\nاضغط «إلغاء» للحفاظ على المخزون الحالي.'
+      : 'Product details (name, price and more) will be updated. Current stock is kept automatically.\n\nPress OK to replace current stock with the numbers in the file (not recommended).\nPress Cancel to keep current stock.');
     const CHUNK = 1500;
-    let inserted = 0, updated = 0;
+    let inserted = 0, updated = 0, stockKept = 0, stockReplaced = 0;
     for (let i = 0; i < parsed.products.length; i += CHUNK) {
-      const res = await api('POST', '/api/products/import', { products: parsed.products.slice(i, i + CHUNK), branch_id: state.branchId });
+      const res = await api('POST', '/api/products/import', { products: parsed.products.slice(i, i + CHUNK), branch_id: state.branchId, replace_stock: replaceStock });
       inserted += res.inserted || 0; updated += res.updated || 0;
+      stockKept += res.stock_kept || 0; stockReplaced += res.stock_replaced || 0;
     }
-    const skipped = parsed.skipped ? `\n${state.lang === 'ar' ? 'صفوف بلا اسم تم تخطيها' : 'Rows without a name skipped'}: ${parsed.skipped}` : '';
-    alert(`${t('import_csv')} ✓  +${inserted}  ↻${updated}${skipped}`);
+    const skipped = parsed.skipped ? `\n${ar ? 'صفوف بلا اسم تم تخطيها' : 'Rows without a name skipped'}: ${parsed.skipped}` : '';
+    const stockNote = stockReplaced
+      ? `\n${ar ? 'تم استبدال المخزون' : 'Stock replaced'}: ${stockReplaced}`
+      : `\n${ar ? 'تم الحفاظ على المخزون الحالي' : 'Current stock kept'}: ${stockKept}`;
+    alert(`${t('import_csv')} ✓  +${inserted}  ↻${updated}${stockNote}${skipped}`);
     await loadData();
     if (state.products.length >= 8000) state.needsDesktop = true;
     render();

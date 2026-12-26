@@ -1,44 +1,176 @@
 import { code128Svg } from './code128.js';
 import { isDesktopPOS, listWindowsPrinters, getWindowsPrinter, printWithWindowsPrinter } from './printing.js';
 
-const SIZES = { '50x30': [50, 30], '40x30': [40, 30], '38x25': [38, 25], '58x40': [58, 40], '70x40': [70, 40] };
+// Common label sizes in millimetres (width x height). Any other size is allowed
+// through the custom width and height fields.
+export const LABEL_PRESETS = {
+  '50x30': { width: 50, height: 30 },
+  '40x30': { width: 40, height: 30 },
+  '38x25': { width: 38, height: 25 },
+  '58x40': { width: 58, height: 40 },
+  '70x40': { width: 70, height: 40 },
+};
+
+const clamp = (n, lo, hi, fallback) => {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return fallback;
+  return Math.round(Math.max(lo, Math.min(hi, v)) * 10) / 10;
+};
+
+// Turns saved or typed settings into safe label values. Width and height are
+// always in millimetres. Old saved settings that used a "size" key still work.
+export function resolveLabelConfig(raw = {}) {
+  const source = raw && typeof raw === 'object' ? raw : {};
+  const presetKey = Object.prototype.hasOwnProperty.call(LABEL_PRESETS, source.preset) ? source.preset : null;
+  const legacy = LABEL_PRESETS[source.size];
+  const fromPreset = presetKey ? LABEL_PRESETS[presetKey] : (legacy || LABEL_PRESETS['50x30']);
+  const width = clamp(source.width ?? fromPreset.width, 10, 200, fromPreset.width);
+  const height = clamp(source.height ?? fromPreset.height, 10, 300, fromPreset.height);
+  let preset = presetKey || 'custom';
+  if (!presetKey && !source.width && !source.height) preset = legacy ? source.size : '50x30';
+  else if (!presetKey) {
+    const match = Object.keys(LABEL_PRESETS).find((k) => LABEL_PRESETS[k].width === width && LABEL_PRESETS[k].height === height);
+    preset = match || 'custom';
+  }
+  return {
+    preset,
+    width,
+    height,
+    gap: clamp(source.gap ?? 2, 0, 30, 2),
+    align: ['left', 'center', 'right'].includes(source.align) ? source.align : 'center',
+    layout: source.layout === 'sheet' ? 'sheet' : 'roll',
+    name: source.name !== false,
+    price: source.price !== false,
+    barcode: source.barcode !== false,
+    store: source.store === true,
+    both: source.both === true,
+    copies: Math.max(1, Math.min(500, Math.round(Number(source.copies)) || 1)),
+    printer: typeof source.printer === 'string' ? source.printer : '',
+  };
+}
+
+const alignPx = (align) => (align === 'left' ? 'flex-start' : align === 'right' ? 'flex-end' : 'center');
+
+// Label content. Kept pure so the same HTML is used for the preview, normal
+// printing and the single test label.
+export function buildLabelHtml(product, rawCfg, { esc = (v) => String(v ?? ''), money = (v) => String(v ?? ''), sellerName = '', currency = 'SAR', ar = false } = {}) {
+  const cfg = resolveLabelConfig(rawCfg);
+  const p = product || {};
+  const name = cfg.both
+    ? `${p.name_ar || ''}${p.name_en ? ` / ${p.name_en}` : ''}`
+    : (ar ? (p.name_ar || p.name_en || '') : (p.name_en || p.name_ar || ''));
+  const bars = cfg.barcode && p.barcode ? code128Svg(p.barcode, { height: 40 }) : '';
+  const w = cfg.width;
+  const h = cfg.height;
+  return `<div class="lb" style="width:${w}mm;height:${h}mm;text-align:${cfg.align};align-items:${alignPx(cfg.align)}">
+      ${cfg.store ? `<div class="lb-store">${esc(sellerName)}</div>` : ''}
+      ${cfg.name ? `<div class="lb-name">${esc(name)}</div>` : ''}
+      ${bars ? `<div class="lb-bars">${bars}</div><div class="lb-code">${esc(p.barcode)}</div>` : ''}
+      ${cfg.price ? `<div class="lb-price">${money(p.price)} <small>${esc(currency)}</small></div>` : ''}
+    </div>`;
+}
+
+export function labelCss(rawCfg) {
+  const cfg = resolveLabelConfig(rawCfg);
+  return `
+    .lb{box-sizing:border-box;padding:1.2mm 1.6mm;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;font-family:system-ui,sans-serif;color:#000;background:#fff;page-break-inside:avoid;text-align:${cfg.align}}
+    .lb-store{font-size:6pt;opacity:.7;width:100%}.lb-name{font-size:8pt;font-weight:700;line-height:1.1;max-height:2.4em;overflow:hidden;width:100%}
+    .lb-bars{flex:1;min-height:0;margin:.5mm 0;width:100%}.lb-bars svg{width:100%;height:100%}.lb-code{font-size:6.5pt;letter-spacing:.08em;direction:ltr}
+    .lb-price{font-size:12pt;font-weight:800;width:100%}.lb-price small{font-size:7pt;font-weight:600}`;
+}
+
+export function labelPageCss(rawCfg, single = false) {
+  const cfg = resolveLabelConfig(rawCfg);
+  if (cfg.layout === 'sheet' && !single) {
+    const justify = cfg.align === 'left' ? 'flex-start' : cfg.align === 'right' ? 'flex-end' : 'center';
+    return `@page{size:A4;margin:0}.sheet{padding:8mm;display:flex;flex-wrap:wrap;gap:${cfg.gap}mm;align-content:flex-start;justify-content:${justify}}.lb{border:.2mm dashed #bbb}`;
+  }
+  return `@page{size:${cfg.width}mm ${cfg.height}mm;margin:0}.lb{page-break-after:always}.lb:last-child{page-break-after:auto}`;
+}
+
+export function labelDocumentHtml({ labels, cfg, ar = false, single = false }) {
+  const title = ar ? 'ملصقات' : 'Labels';
+  const sheet = resolveLabelConfig(cfg).layout === 'sheet' && !single;
+  return `<!doctype html><html dir="${ar ? 'rtl' : 'ltr'}"><head><meta charset="utf-8"><title>${title}</title><style>body{margin:0}${labelCss(cfg)}${labelPageCss(cfg, single)}</style></head><body>${sheet ? `<div class="sheet">${labels}</div>` : labels}</body></html>`;
+}
+
+// Simple visual guide shown inside the label designer.
+export function labelGuideHtml(ar = false) {
+  const L = (a, e) => (ar ? a : e);
+  const widthSvg = `<svg viewBox="0 0 320 190" width="100%" role="img" aria-label="${L('قياس عرض وطول الملصق', 'Measuring label width and height')}" style="max-width:320px;background:#fff;border:1px solid #ddd;border-radius:8px">
+    <rect x="70" y="45" width="190" height="110" rx="5" fill="#fff" stroke="#111" stroke-width="2"/>
+    <text x="165" y="105" text-anchor="middle" font-size="14" fill="#111">${L('الملصق', 'Label')}</text>
+    <line x1="70" y1="25" x2="260" y2="25" stroke="#0E2B2D" stroke-width="2"/>
+    <line x1="70" y1="17" x2="70" y2="33" stroke="#0E2B2D" stroke-width="2"/>
+    <line x1="260" y1="17" x2="260" y2="33" stroke="#0E2B2D" stroke-width="2"/>
+    <text x="165" y="15" text-anchor="middle" font-size="12" fill="#0E2B2D">${L('العرض (مم)', 'Width (mm)')}</text>
+    <line x1="45" y1="45" x2="45" y2="155" stroke="#0E2B2D" stroke-width="2"/>
+    <line x1="37" y1="45" x2="53" y2="45" stroke="#0E2B2D" stroke-width="2"/>
+    <line x1="37" y1="155" x2="53" y2="155" stroke="#0E2B2D" stroke-width="2"/>
+    <text x="24" y="100" text-anchor="middle" font-size="12" fill="#0E2B2D" transform="rotate(-90 24 100)">${L('الطول (مم)', 'Height (mm)')}</text>
+  </svg>`;
+  const backingSvg = `<svg viewBox="0 0 420 175" width="100%" role="img" aria-label="${L('ورق الظهر والفراغ بين الملصقات', 'Backing paper and gap between labels')}" style="max-width:420px;background:#fff;border:1px solid #ddd;border-radius:8px">
+    <rect x="20" y="15" width="380" height="145" rx="6" fill="#efe9da" stroke="#b9ad93" stroke-dasharray="5 4"/>
+    <rect x="45" y="42" width="150" height="92" rx="4" fill="#fff" stroke="#111" stroke-width="2"/>
+    <rect x="225" y="42" width="150" height="92" rx="4" fill="#fff" stroke="#111" stroke-width="2"/>
+    <text x="120" y="93" text-anchor="middle" font-size="13" fill="#111">${L('ملصق', 'Label')}</text>
+    <text x="300" y="93" text-anchor="middle" font-size="13" fill="#111">${L('ملصق', 'Label')}</text>
+    <line x1="195" y1="88" x2="225" y2="88" stroke="#B4533A" stroke-width="2"/>
+    <line x1="195" y1="80" x2="195" y2="96" stroke="#B4533A" stroke-width="2"/>
+    <line x1="225" y1="80" x2="225" y2="96" stroke="#B4533A" stroke-width="2"/>
+    <text x="210" y="72" text-anchor="middle" font-size="11" fill="#B4533A">${L('الفراغ', 'Gap')}</text>
+    <text x="210" y="152" text-anchor="middle" font-size="11" fill="#7a6f58">${L('ورق الظهر (أوسع من الملصق)', 'Backing paper (wider than the label)')}</text>
+  </svg>`;
+  return `<div class="lb-guide-body">
+    <p><b>${L('قِس الملصق نفسه، وليس ورق الظهر.', 'Measure the label itself, not the backing paper.')}</b></p>
+    <div class="lb-guide-figs">${widthSvg}${backingSvg}</div>
+    <ol>
+      <li>${L('العرض: من الحافة اليسرى إلى الحافة اليمنى للملصق. الطول: من الحافة العلوية إلى السفلية. استخدم المسطرة بالمليمتر.', 'Width: from the left edge to the right edge of the label. Height: from the top edge to the bottom edge. Use a ruler in millimetres.')}</li>
+      <li>${L('ورق الظهر (الرول) قد يكون أوسع من الملصق. لا تقِسه. اكتب مقاس الملصق اللاصق فقط.', 'The backing paper of a roll can be wider than the label. Do not measure it. Enter the size of the sticker only.')}</li>
+      <li>${L('الفراغ: المسافة الفارغة بين ملصق والملصق الذي بعده. قِس من الحافة السفلية لملصق إلى الحافة العلوية للتالي. غالباً 2–3 مم، ويحدده الرول ولا يغيّره البرنامج.', 'Gap: the empty space between one label and the next. Measure from the bottom edge of one label to the top edge of the next. It is often 2–3 mm; the roll sets it and the app does not change it.')}</li>
+      <li>${L('في ورقة A4 فقط، خانة «المسافة بين الملصقات» تضيف فراغاً بين الملصقات المطبوعة.', 'On A4 sheets only, the "Space between labels" field adds space between the printed labels.')}</li>
+      <li>${L('اختر مقاساً جاهزاً أو «مخصص»، وأدخل العرض والطول بالمليمتر.', 'Choose a common size or "Custom", then enter the width and height in millimetres.')}</li>
+      <li>${L('اضغط «طباعة ملصق تجريبي واحد»، ثم قِس الملصق المطبوع بالمسطرة. إذا كان مختلفاً، تأكد أن مقاس الورق في تعريف الطابعة في Windows يطابق المقاس هنا.', 'Click "Test print one label", then measure the printed label with a ruler. If it differs, check that the paper size in the Windows printer settings matches the size here.')}</li>
+    </ol>
+  </div>`;
+}
 
 export function openLabelDesigner({ state, esc, openModal, closeModal, toast, money }) {
   const ar = state.lang === 'ar';
   const L = (a, e) => (ar ? a : e);
   const seller = state.settings?.seller || {};
   const products = state.products.filter((p) => p.active !== 0);
-  const cfg = JSON.parse(localStorage.getItem('label_cfg') || 'null') || { size: '50x30', layout: 'roll', name: true, price: true, barcode: true, store: false, copies: 1, both: false, printer: '' };
-  if (cfg.printer === undefined) cfg.printer = '';
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem('label_cfg') || 'null') || {}; } catch { saved = {}; }
+  let cfg = resolveLabelConfig(saved);
   const pick = new Set();
   let query = '';
 
-  const nameOf = (p) => (cfg.both ? `${p.name_ar}${p.name_en ? ` / ${p.name_en}` : ''}` : ar ? p.name_ar : p.name_en || p.name_ar);
-  const labelHtml = (p) => {
-    const [w, h] = SIZES[cfg.size];
-    const bars = cfg.barcode && p.barcode ? code128Svg(p.barcode, { height: 40 }) : '';
-    return `<div class="lb" style="width:${w}mm;height:${h}mm">
-      ${cfg.store ? `<div class="lb-store">${esc(seller.name || '')}</div>` : ''}
-      ${cfg.name ? `<div class="lb-name">${esc(nameOf(p))}</div>` : ''}
-      ${bars ? `<div class="lb-bars">${bars}</div><div class="lb-code">${esc(p.barcode)}</div>` : ''}
-      ${cfg.price ? `<div class="lb-price">${money(p.price)} <small>${esc(state.settings?.store?.currency || 'SAR')}</small></div>` : ''}
-    </div>`;
-  };
-  const css = `
-    .lb{box-sizing:border-box;padding:1.2mm 1.6mm;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;font-family:system-ui,sans-serif;color:#000;background:#fff;page-break-inside:avoid;text-align:center}
-    .lb-store{font-size:6pt;opacity:.7}.lb-name{font-size:8pt;font-weight:700;line-height:1.1;max-height:2.4em;overflow:hidden}
-    .lb-bars{flex:1;min-height:0;margin:.5mm 0}.lb-bars svg{width:100%;height:100%}.lb-code{font-size:6.5pt;letter-spacing:.08em;direction:ltr}
-    .lb-price{font-size:12pt;font-weight:800}.lb-price small{font-size:7pt;font-weight:600}`;
+  const labelHtml = (p) => buildLabelHtml(p, cfg, {
+    esc, money, sellerName: seller.name || '', currency: state.settings?.store?.currency || 'SAR', ar,
+  });
 
   const render = () => {
     const shown = products.filter((p) => !query || `${p.name_ar} ${p.name_en} ${p.barcode}`.toLowerCase().includes(query.toLowerCase()));
     const first = products.find((p) => pick.has(p.id)) || products[0];
+    const presetOptions = [
+      ...Object.keys(LABEL_PRESETS).map((k) => `<option value="${k}" ${cfg.preset === k ? 'selected' : ''}>${k.replace('x', ' × ')} mm</option>`),
+      `<option value="custom" ${cfg.preset === 'custom' ? 'selected' : ''}>${L('مقاس مخصص', 'Custom size')}</option>`,
+    ].join('');
     openModal(`
       <h2>${L('مصمم ملصقات الباركود', 'Barcode label designer')}</h2>
       <div class="lb-grid">
         <div>
           <div class="settings-form-grid">
-            <label class="field"><span>${L('المقاس (مم)', 'Size (mm)')}</span><select id="lb-size">${Object.keys(SIZES).map((k) => `<option ${cfg.size === k ? 'selected' : ''}>${k}</option>`).join('')}</select></label>
+            <label class="field"><span>${L('مقاس شائع', 'Common size')}</span><select id="lb-preset">${presetOptions}</select></label>
+            <label class="field"><span>${L('العرض (مم)', 'Width (mm)')}</span><input id="lb-w" type="number" min="10" max="200" step="0.5" value="${cfg.width}"></label>
+            <label class="field"><span>${L('الطول (مم)', 'Height (mm)')}</span><input id="lb-h" type="number" min="10" max="300" step="0.5" value="${cfg.height}"></label>
+            <label class="field"><span>${L('المحاذاة', 'Alignment')}</span><select id="lb-align">
+              <option value="left" ${cfg.align === 'left' ? 'selected' : ''}>${L('يسار', 'Left')}</option>
+              <option value="center" ${cfg.align === 'center' ? 'selected' : ''}>${L('وسط', 'Center')}</option>
+              <option value="right" ${cfg.align === 'right' ? 'selected' : ''}>${L('يمين', 'Right')}</option>
+            </select></label>
+            <label class="field"><span>${L('المسافة بين الملصقات (مم) - A4', 'Space between labels (mm) - A4')}</span><input id="lb-gap" type="number" min="0" max="30" step="0.5" value="${cfg.gap}"></label>
             <label class="field"><span>${L('الطباعة', 'Output')}</span><select id="lb-layout"><option value="roll" ${cfg.layout === 'roll' ? 'selected' : ''}>${L('رول ملصقات', 'Label roll')}</option><option value="sheet" ${cfg.layout === 'sheet' ? 'selected' : ''}>${L('ورقة A4', 'A4 sheet')}</option></select></label>
             <label class="field"><span>${L('عدد النسخ لكل صنف', 'Copies per item')}</span><input id="lb-copies" type="number" min="1" max="500" value="${cfg.copies}"></label>
             ${isDesktopPOS() ? `<label class="field"><span>${L('طابعة الملصقات', 'Label printer')}</span><select id="lb-printer"><option value="">${L('طابعة الإيصالات المختارة', 'Selected receipt printer')}</option></select></label>` : ''}
@@ -49,15 +181,22 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
           <label class="row"><input type="checkbox" id="lb-barcode" ${cfg.barcode ? 'checked' : ''}> <span>${L('الباركود', 'Barcode')}</span></label>
           <label class="row"><input type="checkbox" id="lb-store" ${cfg.store ? 'checked' : ''}> <span>${L('اسم المتجر', 'Store name')}</span></label>
           <div class="lb-preview" id="lb-preview">${first ? labelHtml(first) : ''}</div>
+          <details class="lb-guide" style="margin-top:10px">
+            <summary>${L('دليل قياس الملصق (بالصور)', 'How to measure a label (with pictures)')}</summary>
+            ${labelGuideHtml(ar)}
+          </details>
         </div>
         <div>
           <input id="lb-search" placeholder="${L('بحث عن صنف', 'Search items')}" value="${esc(query)}" style="width:100%;margin-bottom:8px">
           <div class="row" style="margin-bottom:6px"><button class="btn line sm" id="lb-all">${L('تحديد الظاهر', 'Select shown')}</button><button class="btn line sm" id="lb-none">${L('إلغاء التحديد', 'Clear')}</button><b id="lb-count">${pick.size}</b></div>
-          <div class="lb-list">${shown.slice(0, 200).map((p) => `<label class="row"><input type="checkbox" data-lb-id="${p.id}" ${pick.has(p.id) ? 'checked' : ''}>
-            <span>${esc(ar ? p.name_ar : p.name_en || p.name_ar)} ${p.barcode ? '' : `<small class="muted">${L('بلا باركود', 'no barcode')}</small>`}</span></label>`).join('')}</div>
+          <div class="lb-list">${shown.slice(0, 200).map((p) => `<label class="row"><input type="checkbox" data-lb-id="${p.id}" ${pick.has(p.id) ? 'checked' : ''}>\n            <span>${esc(ar ? p.name_ar : p.name_en || p.name_ar)} ${p.barcode ? '' : `<small class="muted">${L('بلا باركود', 'no barcode')}</small>`}</span></label>`).join('')}</div>
         </div>
       </div>
-      <div class="row" style="margin-top:14px"><button class="btn grow" id="lb-print">${L('طباعة الملصقات', 'Print labels')}</button><button class="btn line" id="lb-close">${L('إغلاق', 'Close')}</button></div>`, 'wide');
+      <div class="row" style="margin-top:14px">
+        <button class="btn grow" id="lb-print">${L('طباعة الملصقات', 'Print labels')}</button>
+        <button class="btn line" id="lb-test">${L('طباعة ملصق تجريبي واحد', 'Test print one label')}</button>
+        <button class="btn line" id="lb-close">${L('إغلاق', 'Close')}</button>
+      </div>`, 'wide');
     bind();
     const printerSelect = document.getElementById('lb-printer');
     if (printerSelect) {
@@ -75,32 +214,38 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
     }
   };
   const read = () => {
-    cfg.size = document.getElementById('lb-size').value; cfg.layout = document.getElementById('lb-layout').value;
+    const presetEl = document.getElementById('lb-preset');
+    const preset = presetEl ? presetEl.value : cfg.preset;
+    if (preset !== 'custom' && LABEL_PRESETS[preset]) {
+      cfg.preset = preset;
+      cfg.width = LABEL_PRESETS[preset].width;
+      cfg.height = LABEL_PRESETS[preset].height;
+    } else {
+      cfg.preset = 'custom';
+      cfg.width = clamp(document.getElementById('lb-w').value, 10, 200, 50);
+      cfg.height = clamp(document.getElementById('lb-h').value, 10, 300, 30);
+    }
+    cfg.gap = clamp(document.getElementById('lb-gap').value, 0, 30, 2);
+    const alignEl = document.getElementById('lb-align');
+    cfg.align = alignEl && ['left', 'center', 'right'].includes(alignEl.value) ? alignEl.value : 'center';
+    cfg.layout = document.getElementById('lb-layout').value === 'sheet' ? 'sheet' : 'roll';
     cfg.copies = Math.max(1, Math.min(500, Number(document.getElementById('lb-copies').value) || 1));
     for (const k of ['name', 'both', 'price', 'barcode', 'store']) cfg[k] = document.getElementById(`lb-${k}`).checked;
     const printerEl = document.getElementById('lb-printer');
     if (printerEl) cfg.printer = printerEl.value;
-    localStorage.setItem('label_cfg', JSON.stringify(cfg));
+    try { localStorage.setItem('label_cfg', JSON.stringify(cfg)); } catch { /* keep in memory */ }
   };
-  const printLabels = async () => {
-    read();
-    const chosen = products.filter((p) => pick.has(p.id));
-    if (!chosen.length) { toast(L('اختر صنفاً واحداً على الأقل', 'Select at least one item'), true); return; }
-    const [w, h] = SIZES[cfg.size];
-    const labels = chosen.flatMap((p) => Array.from({ length: cfg.copies }, () => labelHtml(p))).join('');
-    const sheet = cfg.layout === 'sheet';
-    const pageCss = sheet
-      ? `@page{size:A4;margin:0}.sheet{padding:8mm;display:flex;flex-wrap:wrap;gap:2mm;align-content:flex-start}.lb{border:.2mm dashed #bbb}`
-      : `@page{size:${w}mm ${h}mm;margin:0}.lb{page-break-after:always}.lb:last-child{page-break-after:auto}`;
-    const html = `<!doctype html><html dir="${ar ? 'rtl' : 'ltr'}"><head><meta charset="utf-8"><title>${L('ملصقات', 'Labels')}</title><style>body{margin:0}${css}${pageCss}</style></head><body>${sheet ? `<div class="sheet">${labels}</div>` : labels}</body></html>`;
+  const sendToPrinter = async (labelsHtml, single = false) => {
+    const sheet = cfg.layout === 'sheet' && !single;
+    const html = labelDocumentHtml({ labels: labelsHtml, cfg, ar, single });
     // The Windows app prints straight to the selected printer without a pop-up window.
     if (isDesktopPOS() && window.snsDesktop?.printHtml) {
       const res = await printWithWindowsPrinter(html, {
         deviceName: cfg.printer || getWindowsPrinter(),
-        widthMm: sheet ? 210 : w,
-        pageSize: sheet ? 'A4' : { width: Math.round(w * 1000), height: Math.round(h * 1000) },
+        widthMm: sheet ? 210 : cfg.width,
+        pageSize: sheet ? 'A4' : { width: Math.round(cfg.width * 1000), height: Math.round(cfg.height * 1000) },
       });
-      if (res?.ok) toast(L('تم إرسال الملصقات للطباعة', 'Labels sent to the printer'));
+      if (res?.ok) toast(single ? L('تم إرسال الملصق التجريبي للطباعة', 'Test label sent to the printer') : L('تم إرسال الملصقات للطباعة', 'Labels sent to the printer'));
       else toast(res?.error || L('تعذرت الطباعة. راجع الطابعة في إعدادات Windows.', 'The print did not start. Check the printer in Windows settings.'), true);
       return;
     }
@@ -113,8 +258,35 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
     if (/^(complete|interactive)$/.test(win.document.readyState)) startPrint();
     else win.addEventListener('load', startPrint, { once: true });
   };
+  const printLabels = async () => {
+    read();
+    const chosen = products.filter((p) => pick.has(p.id));
+    if (!chosen.length) { toast(L('اختر صنفاً واحداً على الأقل', 'Select at least one item'), true); return; }
+    const labels = chosen.flatMap((p) => Array.from({ length: cfg.copies }, () => labelHtml(p))).join('');
+    await sendToPrinter(labels, false);
+  };
+  const printTestLabel = async () => {
+    read();
+    const testProduct = products.find((p) => pick.has(p.id)) || products[0];
+    if (!testProduct) { toast(L('أضف صنفاً أولاً', 'Add an item first'), true); return; }
+    render();
+    await sendToPrinter(labelHtml(testProduct), true);
+  };
   const bind = () => {
-    document.querySelectorAll('.lb-grid select, .lb-grid input[type=checkbox]:not([data-lb-id]), #lb-copies').forEach((el) => el.addEventListener('change', () => { read(); render(); }));
+    document.querySelectorAll('.lb-grid select, .lb-grid input[type=checkbox]:not([data-lb-id]), #lb-copies').forEach((el) => el.addEventListener('change', () => {
+      if (el.id === 'lb-w' || el.id === 'lb-h') {
+        const presetEl = document.getElementById('lb-preset');
+        if (presetEl) presetEl.value = 'custom';
+      }
+      read(); render();
+    }));
+    document.querySelectorAll('#lb-w, #lb-h, #lb-gap').forEach((el) => el.addEventListener('change', () => {
+      if (el.id === 'lb-w' || el.id === 'lb-h') {
+        const presetEl = document.getElementById('lb-preset');
+        if (presetEl) presetEl.value = 'custom';
+      }
+      read(); render();
+    }));
     document.querySelectorAll('[data-lb-id]').forEach((el) => el.addEventListener('change', () => {
       const id = Number(el.dataset.lbId); if (el.checked) pick.add(id); else pick.delete(id);
       document.getElementById('lb-count').textContent = pick.size;
@@ -128,11 +300,13 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
     document.getElementById('lb-none').addEventListener('click', () => { pick.clear(); read(); render(); });
     document.getElementById('lb-close').addEventListener('click', closeModal);
     document.getElementById('lb-print').addEventListener('click', printLabels);
+    document.getElementById('lb-test').addEventListener('click', printTestLabel);
   };
   document.head.querySelector('#lb-style')?.remove();
   const style = document.createElement('style'); style.id = 'lb-style';
-  style.textContent = `${css}.lb-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.lb-list{max-height:300px;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:6px;display:grid;gap:4px}
+  style.textContent = `${labelCss(cfg)}.lb-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.lb-list{max-height:300px;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:6px;display:grid;gap:4px}
     .lb-preview{margin-top:10px;padding:12px;background:#f1efe8;border-radius:10px;display:flex;justify-content:center;overflow:auto}.lb-preview .lb{border:1px solid #bbb;transform-origin:top center}
+    .lb-guide summary{cursor:pointer;font-weight:600}.lb-guide-body p{margin:8px 0}.lb-guide-figs{display:flex;flex-wrap:wrap;gap:10px;margin:8px 0}.lb-guide-body ol{margin:6px 0;padding-inline-start:20px;font-size:13px;line-height:1.5}.lb-guide-body li{margin:3px 0}
     @media(max-width:720px){.lb-grid{grid-template-columns:1fr}}`;
   document.head.appendChild(style);
   render();
