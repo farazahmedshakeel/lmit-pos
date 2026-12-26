@@ -151,7 +151,7 @@ function registerDesktopIpc() {
     const widthMm = Number(payload.widthMm) || 80;
     const heightMm = Number(payload.heightMm) || 0;
     const requestedPageSize = payload.pageSize || null;
-    const contentPx = Math.max(120, Math.round((widthMm * 96) / 25.4));
+    const contentPx = Math.max(120, Math.ceil((widthMm * 96) / 25.4) + 2);
     // Pick a printer when the app has none saved: use the receipt printer, not a
     // random Windows default (which may be a label printer or a PDF printer).
     let deviceName = String(payload.deviceName || '');
@@ -192,7 +192,9 @@ function registerDesktopIpc() {
       if (!pageSize) {
         if (widthMm === 210) pageSize = 'A4';
         else {
-          const need = Math.max(heightMm, Number(measuredMm) || 0) + 2;
+          // Add a bottom allowance so the last line (thank-you) is above the
+          // printer's unprintable edge and the receipt never splits to page 2.
+          const need = Math.max(heightMm, Number(measuredMm) || 0) + 8;
           if (need > 0) pageSize = { width: Math.round(widthMm * 1000), height: Math.round(Math.min(3000, need) * 1000) };
         }
       } else if (typeof pageSize === 'object') {

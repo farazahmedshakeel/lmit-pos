@@ -201,7 +201,7 @@ const DEFAULT_SETTINGS = {
     header_ar: 'أهلاً بكم', header_en: 'Welcome',
     footer_ar: 'شكراً لزيارتكم', footer_en: 'Thank you for visiting',
     show_logo: true, width: '80', font: 'm', lang: 'auto', show_hijri: true, show_vat_lines: true, auto_print: true,
-    layout: 'classic', logo_pos: 'center', align: 'center', spacing: 'normal', show_cashier: true,
+    layout: 'classic', logo_pos: 'center', align: 'center', cashier_pos: 'center', spacing: 'normal', show_cashier: true,
     show_customer: false, show_branch: true, show_vat_no: true, show_crn: false, show_address: true,
     show_phone: true, show_email: false, show_item_sku: false, show_payment: true, show_barcode: false,
     phone: '', thank_you_ar: '', thank_you_en: '',
@@ -523,6 +523,7 @@ export class Pos extends DurableObject {
     const receipt = { ...DEFAULT_SETTINGS.receipt, ...this.getSetting('receipt') };
     if (!['80', 'a4'].includes(receipt.width)) receipt.width = '80';
     if (!['auto', 'ar', 'en'].includes(receipt.lang)) receipt.lang = 'auto';
+    if (!['center', 'left', 'right'].includes(receipt.cashier_pos)) receipt.cashier_pos = 'center';
     return receipt;
   }
   parseJson(text, fallback = null) {
@@ -1513,6 +1514,7 @@ export class Pos extends DurableObject {
           const current = this.receiptSettings();
           const r = body.receipt;
           this.setSetting('receipt', {
+            ...current,
             header_ar: this.vStr(r.header_ar ?? current.header_ar, 'header_ar', { max: 120 }),
             header_en: this.vStr(r.header_en ?? current.header_en, 'header_en', { max: 120 }),
             footer_ar: this.vStr(r.footer_ar ?? current.footer_ar, 'footer_ar', { max: 160 }),
@@ -1526,6 +1528,7 @@ export class Pos extends DurableObject {
             layout: ['classic', 'compact', 'modern'].includes(r.layout) ? r.layout : current.layout,
             logo_pos: ['center', 'start', 'end'].includes(r.logo_pos) ? r.logo_pos : current.logo_pos,
             align: ['center', 'start', 'end'].includes(r.align) ? r.align : current.align,
+            cashier_pos: ['center', 'left', 'right'].includes(r.cashier_pos) ? r.cashier_pos : current.cashier_pos,
             spacing: ['tight', 'normal', 'wide'].includes(r.spacing) ? r.spacing : current.spacing,
             show_hijri: r.show_hijri ?? current.show_hijri,
             show_vat_lines: r.show_vat_lines ?? current.show_vat_lines,

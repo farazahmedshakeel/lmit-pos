@@ -156,7 +156,7 @@ table.list tr.voided td { opacity: .55; text-decoration: line-through; }
 /* Receipt */
 .receipt[dir="ltr"] { text-align: left; }
 .receipt[dir="rtl"] { text-align: right; }
-.receipt { background: #fff; margin: 0 auto; padding: 18px 20px; color: #000; border: 1px dashed #bbb; -webkit-print-color-adjust: exact; print-color-adjust: exact; font-variant-numeric: tabular-nums; }
+.receipt { background: #fff; margin: 0 auto; padding: 18px 20px; color: #000; border: 1px solid #bbb; -webkit-print-color-adjust: exact; print-color-adjust: exact; font-variant-numeric: tabular-nums; }
 .receipt.w80 { width: 80mm; max-width: 100%; font-size: 12.5px; padding: 14px 17px; }
 .receipt.wa4 { width: 210mm; max-width: 100%; min-height: 297mm; padding: 12mm; font-size: 12px; border-style: solid; }
 .receipt.f-s { font-size: 10.5px; } .receipt.f-l { font-size: 15px; }
@@ -179,7 +179,7 @@ table.list tr.voided td { opacity: .55; text-decoration: line-through; }
 .receipt .r-invoice { display: flex; align-items: center; justify-content: center; gap: 6px; width: max-content; max-width: 100%; flex-wrap: nowrap; white-space: nowrap;
   margin: 8px auto; padding: 3px 10px; border: 1px solid #000; border-radius: 6px; font-size: .95em; }
 .receipt .r-invoice b { font-weight: 800; }
-.receipt .r-meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px; border-block: 1px dashed #000;
+.receipt .r-meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px; border-block: 1px solid #000;
   padding: 6px 0; margin: 6px 0 4px; font-size: .9em; }
 .receipt .r-meta-row.r-span-2 { grid-column: 1 / -1; }
 .receipt .r-meta-row { display: flex; flex-direction: column; gap: 1px; line-height: 1.35; min-width: 0; }
@@ -187,21 +187,27 @@ table.list tr.voided td { opacity: .55; text-decoration: line-through; }
 .receipt .r-meta-row b { font-weight: 700; overflow-wrap: anywhere; }
 .receipt .r-contact, .receipt .r-party { text-align: center; font-size: .88em; line-height: 1.45; margin: 3px 0; }
 .receipt .r-party span { font-weight: 700; }
+.receipt .r-party .r-cashier-left { text-align: left; }
+.receipt .r-party .r-cashier-right { text-align: right; }
+.receipt .r-party .r-cashier-center { text-align: center; }
+.a4-parties .a4-cashier-left { text-align: left; }
+.a4-parties .a4-cashier-right { text-align: right; }
+.a4-parties .a4-cashier-center { text-align: center; }
 .receipt .r-legal { display: flex; flex-direction: column; align-items: center; gap: 1px; margin-top: 3px; font-size: .8em; color: #222; }
 .receipt .r-legal i { display: none; }
-.receipt .r-doc { border-top: 1px dashed #000; margin-top: 6px; padding-top: 6px; }
+.receipt .r-doc { border-top: 1px solid #000; margin-top: 6px; padding-top: 6px; }
 .receipt .r-doc-title { margin: 0 0 5px; }
 .receipt .r-invoice { margin: 0 auto 5px; }
 .receipt .r-items th.r-qty, .receipt .r-items td.r-qty { text-align: center; white-space: nowrap; }
 .receipt .r-items th.r-unit, .receipt .r-items td.r-unit,
 .receipt .r-items th.r-line, .receipt .r-items td.r-line { text-align: end; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .receipt .r-amount { text-align: end; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.receipt .r-tot { border-top: 1px dashed #000; margin-top: 5px; }
-.receipt .r-payment { display: grid; gap: 2px; border-top: 1px dashed #000; margin-top: 5px; padding-top: 4px; font-size: .92em; }
+.receipt .r-tot { border-top: 1px solid #000; margin-top: 5px; }
+.receipt .r-payment { display: grid; gap: 2px; border-top: 1px solid #000; margin-top: 5px; padding-top: 4px; font-size: .92em; }
 .receipt .r-payment div { display: flex; justify-content: space-between; gap: 10px; }
 .receipt .r-payment span { color: #333; }
 .receipt .r-payment b { font-weight: 700; white-space: nowrap; }
-.receipt .r-credit { border-top-style: dotted; }
+.receipt .r-credit { border-top-style: solid; }
 .receipt.r-dense .r-items td { padding-block: 1.5px; line-height: 1.22; }
 .receipt.r-dense .r-items th { padding-block: 2px; }
 .receipt.r-dense .r-contact, .receipt.r-dense .r-party { line-height: 1.3; }
@@ -214,7 +220,7 @@ table.list tr.voided td { opacity: .55; text-decoration: line-through; }
 .receipt .r-items td { padding: 3px 1px; font-size: .95em; line-height: 1.3; }
 .receipt .r-items td.r-prod { padding-inline-end: 3px; word-break: break-word; overflow-wrap: anywhere; }
 .receipt .r-meta-row b, .receipt .r-contact, .receipt .r-party { overflow-wrap: anywhere; }
-.receipt .r-pay { display: flex; justify-content: space-between; gap: 8px; border-top: 1px dashed #000; margin-top: 6px; padding-top: 4px; font-size: .95em; }
+.receipt .r-pay { display: flex; justify-content: space-between; gap: 8px; border-top: 1px solid #000; margin-top: 6px; padding-top: 4px; font-size: .95em; }
 .receipt .r-pay b { font-weight: 700; }
 .receipt .r-barcode-wrap { text-align: center; margin: 4px 0 2px; }
 .receipt .r-barcode { display: block; width: 100%; height: 10mm; }

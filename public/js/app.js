@@ -145,7 +145,8 @@ const T = {
     quick_discount: 'خصم سريع', quick_actions: 'أوامر سريعة', quick_actions_hint: 'ابحث عن شاشة أو إجراء ثم اضغط Enter.',
     quick_actions_empty: 'لا توجد نتائج', pos_f2_charge: 'تحصيل الطلب', pos_f2_print: 'طباعة آخر إيصال',
     pos_f2_hint: 'تحصيل الطلب وطباعة الإيصال', sale_completed: 'تم إتمام البيع. اضغط F5 لطباعة الإيصال.',
-    receipt_language: 'لغة الإيصال', lang_auto: 'تلقائي حسب العميل',
+    receipt_language: 'لغة الإيصال', lang_auto: 'حسب لغة الواجهة',
+    cashier_pos: 'موضع اسم الموظف', pos_center: 'في الوسط', pos_left: 'يسار', pos_right: 'يمين',
     zatca_title: 'الفاتورة الإلكترونية: هيئة الزكاة والضريبة والجمارك',
     zatca_env: 'البيئة', zatca_env_sandbox: 'تجريبية (بوابة المطورين)', zatca_env_simulation: 'محاكاة (فاتورة)', zatca_env_production: 'الإنتاج (فاتورة)',
     zatca_serial: 'الرقم التسلسلي للجهاز', zatca_unit: 'اسم الجهاز', zatca_branch: 'الفرع', zatca_location: 'العنوان المسجل', zatca_industry: 'النشاط',
@@ -255,7 +256,8 @@ const T = {
     quick_discount: 'Quick discount', quick_actions: 'Quick actions', quick_actions_hint: 'Search for a screen or action, then press Enter.',
     quick_actions_empty: 'No results', pos_f2_charge: 'Charge order', pos_f2_print: 'Print last receipt',
     pos_f2_hint: 'Charge the order and print the receipt', sale_completed: 'Sale completed. Press F5 to print the receipt.',
-    receipt_language: 'Receipt language', lang_auto: 'Automatic (follow customer)',
+    receipt_language: 'Receipt language', lang_auto: 'Follow app language',
+    cashier_pos: 'Employee name position', pos_center: 'Center', pos_left: 'Left', pos_right: 'Right',
     zatca_title: 'E-invoicing: ZATCA Phase 2',
     zatca_env: 'Environment', zatca_env_sandbox: 'Sandbox (developer portal)', zatca_env_simulation: 'Simulation (Fatoora)', zatca_env_production: 'Production (Fatoora)',
     zatca_serial: 'Device serial', zatca_unit: 'Device name', zatca_branch: 'Branch', zatca_location: 'Registered address', zatca_industry: 'Industry',
@@ -3189,6 +3191,9 @@ function receiptHtml(sale, items, settings) {
   const align = ['start', 'end'].includes(r.align) ? r.align : 'center';
   const spacing = ['tight', 'wide'].includes(r.spacing) ? r.spacing : 'normal';
   const logoPos = ['start', 'end'].includes(r.logo_pos) ? r.logo_pos : 'center';
+  const showCashier = r.show_cashier !== false;
+  const cashierName = String(sale.cashier || sale.employee || '').trim();
+  const cashierPos = ['left', 'right'].includes(r.cashier_pos) ? r.cashier_pos : 'center';
   const rows = items.map((i) => `
     <tr><td class="r-prod">${esc(nameOf(i))}${r.show_item_sku && i.sku ? `<br><small>${esc(i.sku)}</small>` : ''}</td>
     <td class="r-qty">${i.qty}</td><td class="r-unit">${money(i.price)}</td>
@@ -3222,7 +3227,7 @@ function receiptHtml(sale, items, settings) {
     ].filter(Boolean).join('<i></i>');
     const partyCells = [];
     if (r.show_branch && branchName) partyCells.push([rt('branch'), branchName]);
-    if (r.show_cashier && sale.cashier) partyCells.push([rt('cashier'), sale.cashier]);
+    if (showCashier && cashierName) partyCells.push([rt('cashier'), cashierName, `a4-cashier-${cashierPos}`]);
     if (r.show_customer && customer) partyCells.push([rt('customer'), customer.name]);
     if (sale.note) partyCells.push([rt('notes'), sale.note]);
     const payments = [];
@@ -3253,7 +3258,7 @@ function receiptHtml(sale, items, settings) {
         </div>
       </div>
     </header>
-    ${partyCells.length ? `<section class="a4-parties">${partyCells.map(([label, value]) => `<div><span>${esc(label)}</span><b>${esc(value)}</b></div>`).join('')}</section>` : ''}
+    ${partyCells.length ? `<section class="a4-parties">${partyCells.map(([label, value, cls = '']) => `<div class="${cls}"><span>${esc(label)}</span><b>${esc(value)}</b></div>`).join('')}</section>` : ''}
     <table class="a4-items">
       <thead><tr><th class="a4-num">#</th><th>${esc(rt('product'))}</th><th class="a4-qty">${esc(rt('qty'))}</th>
         <th class="a4-unit">${esc(rt('unit_price'))}</th><th class="a4-line">${esc(rt('line_total'))}</th></tr></thead>
@@ -3305,8 +3310,8 @@ function receiptHtml(sale, items, settings) {
       ${r.show_hijri && sale.hijri ? `<div class="r-meta-row r-span-2"><span>${esc(rt('hijri'))}</span><b>${esc(sale.hijri)}</b></div>` : ''}
       ${r.show_branch && branchName ? `<div class="r-meta-row r-span-2"><span>${esc(rt('branch'))}</span><b>${esc(branchName)}</b></div>` : ''}
     </div>
-    ${(r.show_cashier && sale.cashier) || (r.show_customer && customer) || sale.note ? `<div class="r-party">
-      ${r.show_cashier && sale.cashier ? `<div><span>${esc(rt('cashier'))}:</span> ${esc(sale.cashier)}</div>` : ''}
+    ${(showCashier && cashierName) || (r.show_customer && customer) || sale.note ? `<div class="r-party">
+      ${showCashier && cashierName ? `<div class="r-cashier r-cashier-${cashierPos}"><span>${esc(rt('cashier'))}:</span> ${esc(cashierName)}</div>` : ''}
       ${r.show_customer && customer ? `<div><span>${esc(rt('customer'))}:</span> ${esc(customer.name)}</div>` : ''}
       ${sale.note ? `<div><span>${esc(rt('notes'))}:</span> ${esc(sale.note)}</div>` : ''}
     </div>` : ''}
@@ -3380,11 +3385,24 @@ async function standaloneReceiptHtml(settings, root) {
   }
   const raw = settings.receipt?.width;
   const width = raw === 'a4' ? 210 : raw === '58' ? 58 : 80;
-  const pageCss = width === 210 ? '@page{size:A4;margin:10mm}' : `@page{size:${width}mm auto;margin:0}`;
-  const bodyCss = width === 210 ? 'html,body{margin:0;padding:0;background:#fff}' : `html,body{width:${width}mm;margin:0;padding:0;background:#fff} .receipt{margin:0;border:0!important;box-shadow:none!important}`;
+  // Thermal printers cannot print to the paper edge. An 80mm roll prints about
+  // 72mm and a 58mm roll about 48mm. Keep the receipt inside that safe width,
+  // centered, so the right and left columns never get clipped. The margins are
+  // fixed from the saved paper width, so they never change or reset per print.
+  const printable = width === 210 ? 190 : width - 10;
+  const pageCss = width === 210 ? '@page{size:A4;margin:0}' : `@page{size:${width}mm auto;margin:0}`;
+  // #modal-root raises the specificity above the app's .receipt.w80 print rule.
+  const receiptSel = '#modal-root .receipt';
+  const bodyCss = width === 210
+    ? `html,body{margin:0;padding:0;background:#fff}body{padding:10mm;box-sizing:border-box}${receiptSel}{width:100%!important;max-width:100%!important;min-height:0!important;margin:0!important;padding:0!important;border:0!important;box-shadow:none!important}`
+    : `html,body{width:${width}mm;margin:0;padding:0;background:#fff}body{box-sizing:border-box}${receiptSel}{width:${printable}mm!important;max-width:${printable}mm!important;margin:0 auto!important;padding:2mm 0 6mm!important;border:0!important;box-shadow:none!important;box-sizing:border-box!important;overflow-wrap:anywhere}`;
   // The app print CSS hides every body child except #modal-root, so keep the
   // standalone receipt inside that wrapper and force it visible for printing.
-  const fixCss = `@media print{body>*{display:block!important}.receipt{width:${width}mm!important;max-width:none!important;margin:0!important;border:0!important;box-shadow:none!important}}`;
+  // The 6mm bottom padding keeps the thank-you line above the printer's
+  // unprintable bottom edge on long receipts.
+  const fixCss = `@media print{html,body{margin:0!important;padding:0!important;height:auto!important;overflow:visible!important}body>*{display:block!important}${receiptSel}{${width === 210
+    ? 'width:100%!important;max-width:100%!important;min-height:0!important;margin:0!important;padding:0!important;border:0!important;box-shadow:none!important'
+    : `width:${printable}mm!important;max-width:${printable}mm!important;margin:0 auto!important;padding:2mm 0 6mm!important;border:0!important;box-shadow:none!important`}}}`;
   return `<!doctype html><html><head><meta charset="utf-8"><style>${receiptCssCache}\n${pageCss}\n${bodyCss}\n${fixCss}</style></head><body><div id="modal-root">${root.outerHTML}</div></body></html>`;
 }
 
@@ -5905,9 +5923,12 @@ function sampleItems() {
   return [{ name_ar: 'قهوة عربية', name_en: 'Arabic coffee', qty: 2, price: 2500, line_total: 5000, line_net: 4348, line_vat: 652, sku: 'SKU-1' },
     { name_ar: 'تمر سكري', name_en: 'Sukkari dates', qty: 1, price: 6500, line_total: 6500, line_net: 5652, line_vat: 848, sku: 'SKU-2' }];
 }
+function receiptPreviewLang(draft) {
+  if (draft?.lang === 'ar' || draft?.lang === 'en') return draft.lang;
+  return state.lang === 'ar' ? 'ar' : 'en';
+}
 function designerPreview() {
-  const lang = state.designerLang || 'ar';
-  const draft = { ...receiptDraft(), lang };
+  const draft = { ...receiptDraft() };
   const settings = { ...state.settings, receipt: draft, seller: { ...(state.settings.seller || {}), ...(state.designerSeller || {}) } };
   return receiptHtml(sampleSale(), sampleItems(), settings);
 }
@@ -5952,6 +5973,7 @@ function designerCard() {
             <label class="field"><span>${t('layout')}</span>${sel('layout', [['classic', 'Classic'], ['modern', 'Modern']])}</label>
             <label class="field"><span>${t('logo_pos')}</span>${sel('logo_pos', [['center', 'Center'], ['start', 'Start'], ['end', 'End']])}</label>
             <label class="field"><span>${t('align')}</span>${sel('align', [['center', 'Center'], ['start', 'Start'], ['end', 'End']])}</label>
+            <label class="field"><span>${t('cashier_pos')}</span>${sel('cashier_pos', [['center', t('pos_center')], ['left', t('pos_left')], ['right', t('pos_right')]])}</label>
             <label class="field"><span>${t('spacing')}</span>${sel('spacing', [['tight', 'Compact'], ['normal', 'Normal'], ['wide', 'Wide']])}</label>
             <label class="field"><span>${t('receipt_language')}</span>${sel('lang', [['auto', t('lang_auto')], ['ar', 'العربية'], ['en', 'English']])}</label>
           </div>
@@ -5991,8 +6013,8 @@ function designerCard() {
       <div class="designer-side">
         <div class="designer-preview-head">
           <div class="row" id="rd-lang-tabs">
-            <button type="button" class="btn sm ${(state.designerLang || 'ar') === 'ar' ? '' : 'line'}" data-rd-lang="ar">عربي ${paper}</button>
-            <button type="button" class="btn sm ${(state.designerLang || 'ar') === 'en' ? '' : 'line'}" data-rd-lang="en">English ${paper}</button>
+            <button type="button" class="btn sm ${receiptPreviewLang(d) === 'ar' ? '' : 'line'}" data-rd-lang="ar">عربي ${paper}</button>
+            <button type="button" class="btn sm ${receiptPreviewLang(d) === 'en' ? '' : 'line'}" data-rd-lang="en">English ${paper}</button>
           </div>
           <p class="muted">${t('preview_language')}</p>
         </div>
@@ -6012,14 +6034,16 @@ function wireDesigner() {
     const box = document.getElementById('rd-preview');
     if (box) box.innerHTML = designerPreview();
     document.querySelectorAll('[data-rd-lang]').forEach((b) => {
-      b.className = `btn sm ${b.dataset.rdLang === (state.designerLang || 'ar') ? '' : 'line'}`;
+      b.className = `btn sm ${b.dataset.rdLang === receiptPreviewLang(draft) ? '' : 'line'}`;
       b.textContent = `${b.dataset.rdLang === 'ar' ? 'عربي' : 'English'} ${draft.width === 'a4' ? 'A4' : '80mm'}`;
     });
     const steps = document.getElementById('printer-steps');
     if (steps) steps.textContent = printerSetupSteps(draft);
   };
   document.querySelectorAll('[data-rd-lang]').forEach((b) => b.addEventListener('click', () => {
-    state.designerLang = b.dataset.rdLang;
+    draft.lang = b.dataset.rdLang;
+    const langSel = document.querySelector('[data-rd="lang"]');
+    if (langSel) langSel.value = draft.lang;
     repaint();
   }));
   document.querySelectorAll('[data-rd]').forEach((el) => el.addEventListener('change', () => {
@@ -6038,7 +6062,7 @@ function wireDesigner() {
     state.designerDraft = null; state.designerSeller = null; render();
   });
   document.getElementById('rd-test')?.addEventListener('click', () => {
-    const testDraft = { ...draft, lang: state.designerLang || 'ar' };
+    const testDraft = { ...draft };
     const settings = { ...state.settings, receipt: testDraft, seller: { ...(state.settings.seller || {}), ...(state.designerSeller || {}) } };
     showReceipt(sampleSale(), sampleItems(), false, settings);
   });
