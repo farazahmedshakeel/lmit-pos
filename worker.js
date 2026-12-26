@@ -306,7 +306,7 @@ export default {
 };
 
 function friendlyPage(title, message) {
-  return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>SnS POS</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#F7F7F3;color:#0E2B2D;font:16px/1.6 system-ui,Segoe UI,Arial,sans-serif}.card{max-width:440px;margin:20px;padding:34px 30px;background:#fff;border:1px solid #e4e0d5;border-radius:18px;text-align:center;box-shadow:0 10px 30px rgba(14,43,45,.08)}img{width:120px;height:auto;margin-bottom:14px}h1{font-size:22px;margin:0 0 8px}p{margin:0 0 20px;color:#4b5b5c}button{font:inherit;font-weight:700;padding:12px 22px;border:0;border-radius:10px;background:#0E2B2D;color:#fff;cursor:pointer}</style></head><body><div class="card"><img src="/brand/social/sns-pos-stacked-800x470.png" alt="SnS POS"><h1>${title}</h1><p>${message}</p><button onclick="location.reload()">Try Again</button></div></body></html>`, { status: 404, headers: { 'content-type': 'text/html; charset=utf-8', 'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY', 'referrer-policy': 'strict-origin-when-cross-origin' } });
+  return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>SnS POS</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#F7F7F3;color:#0E2B2D;font:16px/1.6 system-ui,Segoe UI,Arial,sans-serif}.card{max-width:440px;margin:20px;padding:34px 30px;background:#fff;border:1px solid #e4e0d5;border-radius:18px;text-align:center;box-shadow:0 10px 30px rgba(14,43,45,.08)}img{width:120px;height:auto;margin-bottom:14px}h1{font-size:22px;margin:0 0 8px}p{margin:0 0 20px;color:#4b5b5c}button{font:inherit;font-weight:700;padding:12px 22px;border:0;border-radius:10px;background:#0E2B2D;color:#fff;cursor:pointer}</style></head><body><div class="card"><img src="/brand/social/sns-pos-stacked-800x470.png" alt="SnS POS"><h1>${title}</h1><p>${message}</p><a href="" style="display:inline-block;font-weight:700;padding:12px 22px;border-radius:10px;background:#0E2B2D;color:#fff;text-decoration:none">Try Again</a></div></body></html>`, { status: 404, headers: { 'content-type': 'text/html; charset=utf-8', 'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY', 'referrer-policy': 'strict-origin-when-cross-origin', 'content-security-policy': CSP } });
 }
 
 function apiFeature(method, path) {
@@ -396,6 +396,10 @@ function assertSameOrigin(request) {
   if (!host || host !== new URL(request.url).host)
     throw { status: 403, code: 'forbidden', message: 'Bad origin.' };
 }
+// Content Security Policy for every page and API response. The app uses inline
+// style attributes, local fonts, LAN printers and the local print agent, so
+// those sources are allowed. Scripts stay self-hosted only.
+const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' http: https: ws: wss:; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
 // Add basic browser security headers to every page and API response.
 function secureResponse(res) {
   const headers = new Headers(res.headers);
@@ -403,6 +407,7 @@ function secureResponse(res) {
   if (!headers.has('x-frame-options')) headers.set('x-frame-options', 'DENY');
   if (!headers.has('referrer-policy')) headers.set('referrer-policy', 'strict-origin-when-cross-origin');
   if (!headers.has('permissions-policy')) headers.set('permissions-policy', 'camera=(), microphone=(), geolocation=()');
+  if (!headers.has('content-security-policy')) headers.set('content-security-policy', CSP);
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
 }
 
@@ -847,6 +852,409 @@ export class Pos extends DurableObject {
   this.audit(user, 'settings.restore', 'backup', null, counts);
   return counts;
 }
+  // Merge one computer's basic store data into the shared online copy. Sales are
+  // matched by their unique invoice UUID (and offline client_ref), never by the
+  // local row id, so two computers can add sales at the same time. Products and
+  // stock are not part of this data and are never merged here.
+  mergeBasicPayload(current, incoming) {
+    const arr = (value) => (Array.isArray(value) ? value.filter((x) => x && typeof x === 'object' && !Array.isArray(x)) : []);
+    const base = current && typeof current === 'object' && !Array.isArray(current) ? current : {};
+    const out = {
+      version: 3, basic: true,
+      customers: arr(base.customers), suppliers: arr(base.suppliers),
+      employees: arr(base.employees), branches: arr(base.branches),
+      sales: arr(base.sales), sale_items: arr(base.sale_items), payments: arr(base.payments),
+      returns: arr(base.returns), return_items: arr(base.return_items),
+      purchases: arr(base.purchases), purchase_items: arr(base.purchase_items), purchase_payments: arr(base.purchase_payments),
+      expenses: arr(base.expenses),
+      settings: base.settings && typeof base.settings === 'object' && !Array.isArray(base.settings) ? { ...base.settings } : {},
+    };
+    const maxId = (list) => list.reduce((max, row) => Math.max(max, Number(row.id) || 0), 0);
+    const stripId = (row, extra = {}) => { const copy = { ...row, ...extra }; delete copy.id; return copy; };
+    const counts = { sales: 0, returns: 0, customers: 0, suppliers: 0, employees: 0, purchases: 0, expenses: 0 };
+
+    // Customers and suppliers: add missing records, keep existing balances.
+    const customerMap = new Map();
+    let nextCustomer = maxId(out.customers);
+    const custKey = (c) => `${String(c.name || '').trim().toLowerCase()}|${String(c.phone || '').trim()}`;
+    const customerByKey = new Map(out.customers.map((c) => [custKey(c), c.id]));
+    for (const c of arr(incoming.customers)) {
+      const key = custKey(c);
+      if (!String(c.name || '').trim()) continue;
+      if (customerByKey.has(key)) { customerMap.set(c.id, customerByKey.get(key)); continue; }
+      const id = ++nextCustomer;
+      out.customers.push({ ...c, id });
+      customerByKey.set(key, id); customerMap.set(c.id, id); counts.customers++;
+    }
+    const supplierMap = new Map();
+    let nextSupplier = maxId(out.suppliers);
+    const supKey = (s) => `${String(s.name || '').trim().toLowerCase()}|${String(s.phone || '').trim()}`;
+    const supplierByKey = new Map(out.suppliers.map((s) => [supKey(s), s.id]));
+    for (const s of arr(incoming.suppliers)) {
+      const key = supKey(s);
+      if (!String(s.name || '').trim()) continue;
+      if (supplierByKey.has(key)) { supplierMap.set(s.id, supplierByKey.get(key)); continue; }
+      const id = ++nextSupplier;
+      out.suppliers.push({ ...s, id });
+      supplierByKey.set(key, id); supplierMap.set(s.id, id); counts.suppliers++;
+    }
+
+    // Employees are matched by name; a changed PIN or permission list updates the shared record.
+    let nextEmployee = maxId(out.employees);
+    const employeeByName = new Map(out.employees.map((e) => [String(e.name || '').trim().toLowerCase(), e]));
+    for (const e of arr(incoming.employees)) {
+      const key = String(e.name || '').trim().toLowerCase();
+      if (!key) continue;
+      const currentEmployee = employeeByName.get(key);
+      if (currentEmployee) {
+        for (const field of ['role', 'pin_hash', 'permissions', 'branch_id', 'active']) {
+          if (e[field] !== undefined && e[field] !== null && !(field === 'pin_hash' && !e[field])) currentEmployee[field] = e[field];
+        }
+        continue;
+      }
+      const row = { ...e, id: ++nextEmployee };
+      out.employees.push(row); employeeByName.set(key, row); counts.employees++;
+    }
+
+    // Branches keep their ids because branches are shared by every computer.
+    const branchById = new Map(out.branches.map((b) => [Number(b.id), b]));
+    for (const b of arr(incoming.branches)) {
+      if (b.id == null) continue;
+      const id = Number(b.id);
+      const currentBranch = branchById.get(id);
+      if (currentBranch) Object.assign(currentBranch, { ...b, id });
+      else { const row = { ...b, id }; out.branches.push(row); branchById.set(id, row); }
+    }
+
+    // Sales: match by invoice UUID, then by offline client_ref. The same invoice
+    // sent twice (or retried after a failed connection) is stored only once.
+    const saleKey = (s) => (s.uuid ? `u:${s.uuid}` : (s.client_ref ? `r:${s.client_ref}` : `n:${s.number}|${s.ts}`));
+    const existingSales = new Map(out.sales.map((s) => [saleKey(s), s]));
+    const existingRefs = new Map();
+    for (const s of out.sales) if (s.client_ref) existingRefs.set(s.client_ref, s);
+    let nextSale = maxId(out.sales);
+    const saleMap = new Map();
+    const newSaleIds = new Set();
+    for (const s of arr(incoming.sales)) {
+      const key = saleKey(s);
+      const existing = existingSales.get(key) || (s.client_ref ? existingRefs.get(s.client_ref) : null);
+      if (existing) { saleMap.set(s.id, existing.id); continue; }
+      const id = ++nextSale;
+      const row = { ...s, id, session_id: null };
+      if (row.customer_id != null) row.customer_id = customerMap.get(row.customer_id) ?? null;
+      if (!row.branch_id) row.branch_id = 1;
+      out.sales.push(row);
+      existingSales.set(key, row); if (row.client_ref) existingRefs.set(row.client_ref, row);
+      saleMap.set(s.id, id); newSaleIds.add(id); counts.sales++;
+    }
+    for (const si of arr(incoming.sale_items)) {
+      const saleId = saleMap.get(si.sale_id);
+      if (!saleId || !newSaleIds.has(saleId)) continue;
+      out.sale_items.push(stripId(si, { sale_id: saleId }));
+    }
+    for (const p of arr(incoming.payments)) {
+      const saleId = saleMap.get(p.sale_id);
+      if (!saleId || !newSaleIds.has(saleId)) continue;
+      out.payments.push(stripId(p, { sale_id: saleId }));
+    }
+
+    // Returns: match by their own ids (number, sale uuid, time and total).
+    const cloudSaleUuid = new Map(out.sales.map((s) => [s.id, s.uuid || '']));
+    const incomingSaleUuid = new Map(arr(incoming.sales).map((s) => [s.id, s.uuid || '']));
+    const returnKey = (r, saleUuid) => (r.uuid ? `u:${r.uuid}` : `s:${saleUuid || ''}|${r.number}|${r.ts}|${r.total}|${r.refund_method}`);
+    const returnByKey = new Map(out.returns.map((r) => [returnKey(r, cloudSaleUuid.get(r.sale_id)), r.id]));
+    let nextReturn = maxId(out.returns);
+    const returnMap = new Map();
+    const newReturnIds = new Set();
+    for (const r of arr(incoming.returns)) {
+      const key = returnKey(r, incomingSaleUuid.get(r.sale_id));
+      if (returnByKey.has(key)) { returnMap.set(r.id, returnByKey.get(key)); continue; }
+      const id = ++nextReturn;
+      const saleId = r.sale_id != null ? saleMap.get(r.sale_id) : null;
+      const row = stripId(r, { id, sale_id: saleId ?? null, session_id: null });
+      if (row.customer_id != null) row.customer_id = customerMap.get(row.customer_id) ?? null;
+      out.returns.push(row);
+      returnByKey.set(key, id); returnMap.set(r.id, id); newReturnIds.add(id); counts.returns++;
+    }
+    for (const ri of arr(incoming.return_items)) {
+      const returnId = returnMap.get(ri.return_id);
+      if (!returnId || !newReturnIds.has(returnId)) continue;
+      out.return_items.push(stripId(ri, { return_id: returnId }));
+    }
+
+    // Purchases and their rows.
+    const purchaseKey = (p) => `p:${String(p.number || '')}|${p.ts}|${p.total}|${p.supplier_id || ''}`;
+    const purchaseByKey = new Map(out.purchases.map((p) => [purchaseKey(p), p.id]));
+    let nextPurchase = maxId(out.purchases);
+    const purchaseMap = new Map();
+    const newPurchaseIds = new Set();
+    for (const p of arr(incoming.purchases)) {
+      const key = purchaseKey(p);
+      if (purchaseByKey.has(key)) { purchaseMap.set(p.id, purchaseByKey.get(key)); continue; }
+      const id = ++nextPurchase;
+      const row = stripId(p, { id, session_id: null });
+      if (row.supplier_id != null) row.supplier_id = supplierMap.get(row.supplier_id) ?? null;
+      out.purchases.push(row);
+      purchaseByKey.set(key, id); purchaseMap.set(p.id, id); newPurchaseIds.add(id); counts.purchases++;
+    }
+    for (const pi of arr(incoming.purchase_items)) {
+      const purchaseId = purchaseMap.get(pi.purchase_id);
+      if (!purchaseId || !newPurchaseIds.has(purchaseId)) continue;
+      out.purchase_items.push(stripId(pi, { purchase_id: purchaseId }));
+    }
+    for (const pp of arr(incoming.purchase_payments)) {
+      const purchaseId = purchaseMap.get(pp.purchase_id);
+      if (!purchaseId || !newPurchaseIds.has(purchaseId)) continue;
+      out.purchase_payments.push(stripId(pp, { purchase_id: purchaseId }));
+    }
+
+    // Expenses: match by time, name, amount and employee.
+    const expenseKey = (e) => `${e.ts}|${String(e.name || '')}|${e.amount}|${String(e.employee || '')}|${e.branch_id || 1}`;
+    const expenseKeys = new Set(out.expenses.map(expenseKey));
+    let nextExpense = maxId(out.expenses);
+    for (const e of arr(incoming.expenses)) {
+      const key = expenseKey(e);
+      if (expenseKeys.has(key)) continue;
+      out.expenses.push(stripId(e, { id: ++nextExpense, session_id: null }));
+      expenseKeys.add(key); counts.expenses++;
+    }
+
+    // Store settings: merge known keys only. Never let an empty object wipe settings.
+    const settings = incoming.settings && typeof incoming.settings === 'object' && !Array.isArray(incoming.settings) ? incoming.settings : null;
+    if (settings) {
+      for (const key of ['seller', 'store', 'receipt', 'alerts']) {
+        if (settings[key] && typeof settings[key] === 'object' && !Array.isArray(settings[key])) {
+          const currentValue = out.settings[key] && typeof out.settings[key] === 'object' && !Array.isArray(out.settings[key]) ? out.settings[key] : {};
+          out.settings[key] = { ...currentValue, ...settings[key] };
+        }
+      }
+      if (typeof settings.prefix === 'string' && settings.prefix.trim()) out.settings.prefix = settings.prefix.trim().slice(0, 12);
+      const seq = Number(settings.sequence);
+      if (Number.isFinite(seq) && seq > 0) out.settings.sequence = Math.max(Number(out.settings.sequence) || 0, seq);
+    }
+    return { data: out, counts };
+  }
+
+  // Merge the shared online copy into this computer without deleting local rows.
+  // Sales already stored here are skipped, so a retry never duplicates an invoice.
+  // Foreign sale lines lose their local product id so a later void or refund can
+  // never change the stock of an unrelated product on this computer.
+  mergeBasicLocal(data) {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+    const arr = (key) => (Array.isArray(data[key]) ? data[key].filter((x) => x && typeof x === 'object' && !Array.isArray(x)) : []);
+    const cols = (table) => this.all(`PRAGMA table_info(${table})`).map((c) => c.name);
+    const counts = { sales: 0, sale_items: 0, payments: 0, returns: 0, customers: 0, suppliers: 0, employees: 0, purchases: 0, expenses: 0 };
+    this.ctx.storage.transactionSync(() => {
+      const pick = (row, allowed, extra = {}) => {
+        const out = {};
+        for (const c of allowed) {
+          if (Object.prototype.hasOwnProperty.call(extra, c)) { out[c] = extra[c]; continue; }
+          if (row[c] !== undefined && row[c] !== null) out[c] = row[c];
+        }
+        return out;
+      };
+      const insert = (table, row, allowed) => {
+        const keys = Object.keys(row).filter((k) => allowed.includes(k) && row[k] !== undefined);
+        if (!keys.length) return 0;
+        return this.run(`INSERT INTO ${table}(${keys.join(',')}) VALUES(${keys.map(() => '?').join(',')})`, ...keys.map((k) => row[k]));
+      };
+
+      // Customers and suppliers: add missing records only.
+      const customerCols = cols('customers');
+      const custKey = (c) => `${String(c.name || '').trim().toLowerCase()}|${String(c.phone || '').trim()}`;
+      const customerByKey = new Map(this.all('SELECT * FROM customers').map((c) => [custKey(c), c.id]));
+      const customerMap = new Map();
+      for (const c of arr('customers')) {
+        const key = custKey(c);
+        if (!String(c.name || '').trim()) continue;
+        if (customerByKey.has(key)) { customerMap.set(c.id, customerByKey.get(key)); continue; }
+        const row = pick(c, customerCols); delete row.id;
+        const id = insert('customers', row, customerCols);
+        if (id) { customerByKey.set(key, id); customerMap.set(c.id, id); counts.customers++; }
+      }
+      const supplierCols = cols('suppliers');
+      const supKey = (s) => `${String(s.name || '').trim().toLowerCase()}|${String(s.phone || '').trim()}`;
+      const supplierByKey = new Map(this.all('SELECT * FROM suppliers').map((s) => [supKey(s), s.id]));
+      const supplierMap = new Map();
+      for (const s of arr('suppliers')) {
+        const key = supKey(s);
+        if (!String(s.name || '').trim()) continue;
+        if (supplierByKey.has(key)) { supplierMap.set(s.id, supplierByKey.get(key)); continue; }
+        const row = pick(s, supplierCols); delete row.id;
+        const id = insert('suppliers', row, supplierCols);
+        if (id) { supplierByKey.set(key, id); supplierMap.set(s.id, id); counts.suppliers++; }
+      }
+
+      // Employees: add missing names so shared sales show the right cashier.
+      const employeeCols = cols('employees');
+      const employeeByName = new Map(this.all('SELECT id,name FROM employees').map((e) => [String(e.name || '').trim().toLowerCase(), e.id]));
+      for (const e of arr('employees')) {
+        const key = String(e.name || '').trim().toLowerCase();
+        if (!key || employeeByName.has(key)) continue;
+        const row = pick(e, employeeCols); delete row.id;
+        const id = insert('employees', row, employeeCols);
+        if (id) { employeeByName.set(key, id); counts.employees++; }
+      }
+
+      // Branches keep the shared ids.
+      for (const b of arr('branches')) {
+        if (b.id == null) continue;
+        this.sql.exec('INSERT INTO branches(id,name,phone,address,active,created_at) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, phone=excluded.phone, address=excluded.address, active=excluded.active',
+          Number(b.id), String(b.name || 'Branch'), String(b.phone || ''), String(b.address || ''), b.active === 0 ? 0 : 1, Number(b.created_at) || Date.now());
+      }
+
+      // Sales: skip invoices already here (by uuid or offline reference).
+      const saleCols = cols('sales');
+      const incomingSales = arr('sales');
+      const saleKey = (s) => (s.uuid ? `u:${s.uuid}` : (s.client_ref ? `r:${s.client_ref}` : `n:${s.number}|${s.ts}`));
+      const localSales = this.all('SELECT id,uuid,client_ref,number FROM sales');
+      const localByKey = new Map();
+      for (const s of localSales) {
+        if (s.uuid) localByKey.set(`u:${s.uuid}`, s.id);
+        if (s.client_ref) localByKey.set(`r:${s.client_ref}`, s.id);
+      }
+      let maxSeq = Number(this.getSetting('sequence')) || 0;
+      const saleMap = new Map();
+      const newSaleIds = new Set();
+      for (const s of incomingSales) {
+        const key = saleKey(s);
+        const existingId = localByKey.get(key) || (s.client_ref ? localByKey.get(`r:${s.client_ref}`) : null);
+        if (existingId) { saleMap.set(s.id, existingId); continue; }
+        if (!s.uuid && !s.number) continue;
+        let number = String(s.number || '').trim() || `SYNC-${Date.now()}`;
+        if (this.one('SELECT id FROM sales WHERE number=?', number)) {
+          const suffix = String(s.uuid || s.client_ref || Date.now()).replace(/[^A-Za-z0-9]/g, '').slice(0, 6) || 'sync';
+          const baseNumber = number;
+          number = `${baseNumber}-${suffix}`;
+          let n = 1;
+          while (this.one('SELECT id FROM sales WHERE number=?', number)) number = `${baseNumber}-${suffix}-${++n}`;
+        }
+        const row = pick(s, saleCols);
+        delete row.id;
+        row.number = number;
+        row.uuid = String(s.uuid || row.uuid || uuid());
+        row.ts = Number(row.ts) || Date.now();
+        row.status = row.status || 'completed';
+        row.kind = row.kind || 'sale';
+        row.branch_id = Number(row.branch_id) || 1;
+        row.session_id = null;
+        row.customer_id = s.customer_id != null ? (customerMap.get(s.customer_id) ?? null) : null;
+        for (const [field, fallback] of [['cashier', ''], ['employee', ''], ['payment', 'cash'], ['gross', 0], ['discount', 0], ['total', 0], ['net', 0], ['vat', 0], ['prev_hash', ''], ['hash', ''], ['qr', ''], ['iso', ''], ['hijri', ''], ['paid', 0], ['change_due', 0], ['note', '']]) {
+          if (row[field] === undefined) row[field] = fallback;
+        }
+        let id = 0;
+        try { id = insert('sales', row, saleCols); } catch { id = 0; }
+        if (!id) continue;
+        localByKey.set(`u:${row.uuid}`, id);
+        if (row.client_ref) localByKey.set(`r:${row.client_ref}`, id);
+        saleMap.set(s.id, id); newSaleIds.add(id); counts.sales++;
+        const digits = /(\d+)\s*$/.exec(number);
+        if (digits) maxSeq = Math.max(maxSeq, Number(digits[1]));
+      }
+      const itemCols = cols('sale_items');
+      for (const si of arr('sale_items')) {
+        const saleId = saleMap.get(si.sale_id);
+        if (!saleId || !newSaleIds.has(saleId)) continue;
+        const row = pick(si, itemCols, { sale_id: saleId, product_id: null });
+        delete row.id;
+        if (insert('sale_items', row, itemCols)) counts.sale_items++;
+      }
+      const paymentCols = cols('payments');
+      for (const p of arr('payments')) {
+        const saleId = saleMap.get(p.sale_id);
+        if (!saleId || !newSaleIds.has(saleId)) continue;
+        const row = pick(p, paymentCols, { sale_id: saleId });
+        delete row.id;
+        if (insert('payments', row, paymentCols)) counts.payments++;
+      }
+
+      // Returns and their items.
+      const returnCols = cols('returns');
+      const returnItemCols = cols('return_items');
+      const cloudSaleUuid = new Map(incomingSales.map((s) => [s.id, s.uuid || '']));
+      const localSaleUuid = new Map(this.all('SELECT id,uuid FROM sales').map((x) => [x.id, x.uuid || '']));
+      const returnKey = (r, saleUuid) => (r.uuid ? `u:${r.uuid}` : `s:${saleUuid || ''}|${r.number}|${r.ts}|${r.total}|${r.refund_method}`);
+      const localReturnByKey = new Map(this.all('SELECT * FROM returns').map((r) => [returnKey(r, localSaleUuid.get(r.sale_id)), r.id]));
+      const returnMap = new Map();
+      const newReturnIds = new Set();
+      for (const r of arr('returns')) {
+        const key = returnKey(r, cloudSaleUuid.get(r.sale_id));
+        if (localReturnByKey.has(key)) { returnMap.set(r.id, localReturnByKey.get(key)); continue; }
+        const saleId = r.sale_id != null ? saleMap.get(r.sale_id) : null;
+        const row = pick(r, returnCols, { sale_id: saleId ?? null, session_id: null, customer_id: r.customer_id != null ? (customerMap.get(r.customer_id) ?? null) : null });
+        delete row.id;
+        const id = insert('returns', row, returnCols);
+        if (!id) continue;
+        localReturnByKey.set(key, id); returnMap.set(r.id, id); newReturnIds.add(id); counts.returns++;
+      }
+      for (const ri of arr('return_items')) {
+        const returnId = returnMap.get(ri.return_id);
+        if (!returnId || !newReturnIds.has(returnId)) continue;
+        const row = pick(ri, returnItemCols, { return_id: returnId, product_id: null });
+        delete row.id;
+        insert('return_items', row, returnItemCols);
+      }
+
+      // Purchases and their rows.
+      const purchaseCols = cols('purchases');
+      const purchaseItemCols = cols('purchase_items');
+      const purchasePaymentCols = cols('purchase_payments');
+      const purchaseKey = (p) => `p:${String(p.number || '')}|${p.ts}|${p.total}|${p.supplier_id || ''}`;
+      const localPurchaseByKey = new Map(this.all('SELECT * FROM purchases').map((p) => [purchaseKey(p), p.id]));
+      const purchaseMap = new Map();
+      const newPurchaseIds = new Set();
+      for (const p of arr('purchases')) {
+        const key = purchaseKey(p);
+        if (localPurchaseByKey.has(key)) { purchaseMap.set(p.id, localPurchaseByKey.get(key)); continue; }
+        const row = pick(p, purchaseCols, { supplier_id: p.supplier_id != null ? (supplierMap.get(p.supplier_id) ?? null) : null });
+        delete row.id;
+        const id = insert('purchases', row, purchaseCols);
+        if (!id) continue;
+        localPurchaseByKey.set(key, id); purchaseMap.set(p.id, id); newPurchaseIds.add(id); counts.purchases++;
+      }
+      for (const pi of arr('purchase_items')) {
+        const purchaseId = purchaseMap.get(pi.purchase_id);
+        if (!purchaseId || !newPurchaseIds.has(purchaseId)) continue;
+        const row = pick(pi, purchaseItemCols, { purchase_id: purchaseId, product_id: null });
+        delete row.id;
+        insert('purchase_items', row, purchaseItemCols);
+      }
+      for (const pp of arr('purchase_payments')) {
+        const purchaseId = purchaseMap.get(pp.purchase_id);
+        if (!purchaseId || !newPurchaseIds.has(purchaseId)) continue;
+        const row = pick(pp, purchasePaymentCols, { purchase_id: purchaseId });
+        delete row.id;
+        insert('purchase_payments', row, purchasePaymentCols);
+      }
+
+      // Expenses: add missing rows only.
+      const expenseCols = cols('expenses');
+      const expenseKey = (e) => `${e.ts}|${String(e.name || '')}|${e.amount}|${String(e.employee || '')}|${e.branch_id || 1}`;
+      const expenseKeys = new Set(this.all('SELECT * FROM expenses').map(expenseKey));
+      for (const e of arr('expenses')) {
+        const key = expenseKey(e);
+        if (expenseKeys.has(key)) continue;
+        const row = pick(e, expenseCols, { session_id: null });
+        delete row.id;
+        if (insert('expenses', row, expenseCols)) { expenseKeys.add(key); counts.expenses++; }
+      }
+
+      // Store settings: cloud values win for keys present, and the invoice sequence
+      // moves forward so new local invoices never reuse an imported number.
+      const settings = data.settings && typeof data.settings === 'object' && !Array.isArray(data.settings) ? data.settings : null;
+      if (settings) {
+        for (const key of ['seller', 'store', 'receipt', 'alerts']) {
+          if (settings[key] && typeof settings[key] === 'object' && !Array.isArray(settings[key]))
+            this.setSetting(key, { ...(DEFAULT_SETTINGS[key] || {}), ...(this.getSetting(key) || {}), ...settings[key] });
+        }
+        if (typeof settings.prefix === 'string' && settings.prefix.trim()) this.setSetting('prefix', settings.prefix.trim().slice(0, 12));
+        const seq = Number(settings.sequence) || 0;
+        if (seq > maxSeq) maxSeq = seq;
+      }
+      if (maxSeq > (Number(this.getSetting('sequence')) || 0)) this.setSetting('sequence', maxSeq);
+    });
+    return counts;
+  }
   adminDecide(id, approve) {
     const req = this.one("SELECT * FROM change_requests WHERE id=? AND status='pending'", Number(id));
     if (!req) throw { status: 404, code: 'not_found', message: 'Request not found or already decided.' };
@@ -1241,8 +1649,11 @@ export class Pos extends DurableObject {
       if (!Array.isArray(body.products) || !body.products.length || body.products.length > maxImport)
         throw { status: this.env.LOCAL_POS === '1' ? 400 : 413, code: this.env.LOCAL_POS === '1' ? 'invalid' : 'busy', message: this.env.LOCAL_POS === '1' ? 'Send between 1 and 25000 products.' : 'This catalogue is large for the online version. Use the SnS PoS Windows app for large imports.' };
       const branch = this.branchFor(importer, body.branch_id);
+      // Stock numbers in the file apply to new products only. Existing products
+      // keep the stock already counted unless the caller confirms replacement.
+      const replaceStock = body.replace_stock === true;
       const result = this.ctx.storage.transactionSync(() => {
-        let inserted = 0, updated = 0;
+        let inserted = 0, updated = 0, stockKept = 0, stockReplaced = 0;
         for (const [index, raw] of body.products.entries()) {
           const row = index + 1;
           const nameAr = this.vStr(raw.name_ar ?? raw.nameAr ?? '', `row ${row} name_ar`, { max: 120 });
@@ -1270,11 +1681,17 @@ export class Pos extends DurableObject {
           };
           const existing = barcode ? this.one('SELECT * FROM products WHERE barcode=?', barcode) : null;
           if (existing) {
+            const stock = replaceStock ? product.stock : existing.stock;
             this.sql.exec(`UPDATE products SET name_ar=?,name_en=?,category=?,sku=?,barcode=?,unit=?,price=?,cost=?,stock=?,low_stock=?,
               expiry=?,stop_sale=?,note=?,description=?,discount=?,tax=?,active=?,sort=? WHERE id=?`,
-              product.name_ar, product.name_en, product.category, product.sku || existing.sku || '', product.barcode, product.unit, product.price, product.cost, product.stock, product.low_stock,
+              product.name_ar, product.name_en, product.category, product.sku || existing.sku || '', product.barcode, product.unit, product.price, product.cost, stock, product.low_stock,
               product.expiry, product.stop_sale, product.note, product.description || existing.description || '', product.discount, product.tax, product.active, product.sort, existing.id);
-            this.setStock(existing.id, branch.id, product.stock, { kind: 'import', employee: importer.name });
+            if (replaceStock) {
+              this.setStock(existing.id, branch.id, product.stock, { kind: 'import', employee: importer.name, note: 'import stock replace' });
+              stockReplaced++;
+            } else {
+              stockKept++;
+            }
             updated++;
           } else {
             const newId = this.run(`INSERT INTO products(name_ar,name_en,category,sku,barcode,unit,price,cost,stock,low_stock,expiry,stop_sale,note,description,discount,tax,active,sort)
@@ -1285,8 +1702,8 @@ export class Pos extends DurableObject {
             inserted++;
           }
         }
-        this.audit(importer, 'products.import', 'product', 0, { inserted, updated, branch: branch.id }, branch.id);
-        return { inserted, updated };
+        this.audit(importer, 'products.import', 'product', 0, { inserted, updated, stock_kept: stockKept, stock_replaced: stockReplaced, branch: branch.id }, branch.id);
+        return { inserted, updated, stock_kept: stockKept, stock_replaced: stockReplaced };
       });
       return json({ ok: true, ...result });
     }
@@ -2623,8 +3040,9 @@ export class Pos extends DurableObject {
 
     // Basic store data sync for the Windows app: sales, returns, customers,
     // suppliers, employees and settings. Products and stock are never included.
+    // Only the store owner (settings.manage) may read or write the shared copy.
     if (path === '/api/sync/data') {
-      const user = await this.requireUser(request, 'reports.view');
+      const user = await this.requireUser(request, 'settings.manage');
       if (method === 'GET') {
         const row = this.one("SELECT updated_at,payload FROM cloud_data WHERE key='basic'");
         let data = null;
@@ -2633,11 +3051,25 @@ export class Pos extends DurableObject {
       }
       if (method === 'POST') {
         const body = await this.readBody(request);
-        const payload = JSON.stringify(body?.data ?? body ?? {});
-        if (payload.length > 8_000_000) throw { status: 413, code: 'too_large', message: 'The store data is too large for the online copy.' };
-        this.sql.exec("INSERT INTO cloud_data(key,updated_at,payload) VALUES('basic',?,?) ON CONFLICT(key) DO UPDATE SET updated_at=excluded.updated_at,payload=excluded.payload",
-          Date.now(), payload);
-        return json({ ok: true, updatedAt: Date.now(), bytes: payload.length });
+        const incoming = body?.data ?? body ?? {};
+        if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming))
+          throw { status: 400, code: 'invalid', message: 'Send the store data to sync.' };
+        // Merge inside one transaction so two computers that sync at the same
+        // moment never replace each other's sales.
+        const merged = this.ctx.storage.transactionSync(() => {
+          const row = this.one("SELECT payload FROM cloud_data WHERE key='basic'");
+          let current = null;
+          try { current = row ? JSON.parse(row.payload) : null; } catch { current = null; }
+          const result = this.mergeBasicPayload(current, incoming);
+          const payload = JSON.stringify(result.data);
+          if (payload.length > 24_000_000) throw { status: 413, code: 'too_large', message: 'The store data is too large for the online copy.' };
+          const now = Date.now();
+          this.sql.exec("INSERT INTO cloud_data(key,updated_at,payload) VALUES('basic',?,?) ON CONFLICT(key) DO UPDATE SET updated_at=excluded.updated_at,payload=excluded.payload",
+            now, payload);
+          return { counts: result.counts, sales: result.data.sales.length, bytes: payload.length, updatedAt: now };
+        });
+        this.audit(user, 'sync.data', 'sync', 0, { added: merged.counts, sales: merged.sales }, this.branchFor(user).id);
+        return json({ ok: true, updatedAt: merged.updatedAt, bytes: merged.bytes, counts: merged.counts, sales: merged.sales });
       }
     }
     // Cloud summary sync. Only daily totals travel here, never product rows.
@@ -3338,7 +3770,9 @@ export class Pos extends DurableObject {
       throw { status: 403, code: 'permission', message: 'You cannot apply discounts.' };
     const appliedDiscount = Math.min(discount, gross);
     let total = Math.max(0, gross - appliedDiscount);
-    const cashier = this.vStr(body.cashier ?? user.name ?? '', 'cashier', { max: 60 });
+    // The cashier is always the signed-in employee. A client can never submit
+    // another person's name to hide who made the sale.
+    const cashier = String(user?.name || 'owner').slice(0, 60);
     const customerId = body.customer_id ? Number(body.customer_id) : null;
     const customer = customerId ? this.one('SELECT * FROM customers WHERE id=? AND active=1', customerId) : null;
     if (customerId && !customer) throw { status: 400, code: 'invalid', message: 'Customer not found.' };
