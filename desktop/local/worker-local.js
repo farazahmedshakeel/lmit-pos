@@ -2029,9 +2029,15 @@ export class Pos extends DurableObject {
     }
     const saleMatch = /^\/api\/sales\/(\d+)$/.exec(path);
     if (saleMatch && method === 'GET') {
-      await this.requireUser(request, 'reports.view');
+      const user = await this.requireUser(request, 'reports.view');
       const sale = this.one('SELECT * FROM sales WHERE id=?', Number(saleMatch[1]));
       if (!sale) throw { status: 404, code: 'not_found', message: 'Sale not found.' };
+      // A branch employee can only open a sale from their own branch.
+      if (user.branchId) {
+        const saleSession = sale.session_id ? this.one('SELECT branch_id FROM cash_sessions WHERE id=?', sale.session_id) : null;
+        const saleBranch = saleSession?.branch_id || sale.branch_id || 1;
+        if (Number(saleBranch) !== Number(user.branchId)) throw { status: 404, code: 'not_found', message: 'Sale not found.' };
+      }
       return json({
         sale, items: this.all('SELECT * FROM sale_items WHERE sale_id=?', sale.id),
         payments: this.all('SELECT * FROM payments WHERE sale_id=?', sale.id),
@@ -2432,8 +2438,9 @@ export class Pos extends DurableObject {
       const body = await this.readBody(request);
       const amount = this.vInt(body.amount, 'amount', { min: 1, max: 100_000_000 });
       const method2 = ['cash', 'card', 'mada', 'transfer'].includes(body.method) ? body.method : 'cash';
+      const branch = this.branchFor(user, body.branch_id);
       this.sql.exec('UPDATE customers SET balance=balance-? WHERE id=?', amount, id);
-      if (method2 === 'cash') this.cashMove(null, 'customer_payment', amount, `Customer payment ${customer.name}`, user, user.branchId || 1);
+      if (method2 === 'cash') this.cashMove(null, 'customer_payment', amount, `Customer payment ${customer.name}`, user, branch.id);
       this.audit(user, 'customer.payment', 'customer', id, { amount, method: method2 });
       return json({ customer: this.one('SELECT * FROM customers WHERE id=?', id) });
     }
@@ -2483,8 +2490,9 @@ export class Pos extends DurableObject {
       const body = await this.readBody(request);
       const amount = this.vInt(body.amount, 'amount', { min: 1, max: 100_000_000 });
       const payMethod = ['cash', 'card', 'mada', 'transfer'].includes(body.method) ? body.method : 'cash';
+      const branch = this.branchFor(user, body.branch_id);
       this.sql.exec('UPDATE suppliers SET balance=balance-? WHERE id=?', amount, id);
-      if (payMethod === 'cash') this.cashMove(null, 'supplier_payment', -amount, `Supplier payment ${supplier.name}`, user, user.branchId || 1);
+      if (payMethod === 'cash') this.cashMove(null, 'supplier_payment', -amount, `Supplier payment ${supplier.name}`, user, branch.id);
       this.audit(user, 'supplier.payment', 'supplier', id, { amount, method: payMethod });
       return json({ supplier: this.one('SELECT * FROM suppliers WHERE id=?', id) });
     }
@@ -2720,8 +2728,9 @@ export class Pos extends DurableObject {
     if (path === '/api/returns') {
       const user = await this.requireUser(request, 'sales.return');
       if (method === 'GET') {
+        const branch = this.branchFor(user, url.searchParams.get('branch'));
         const limit = Math.min(Number(url.searchParams.get('limit')) || 50, 200);
-        return json({ returns: this.all('SELECT * FROM returns ORDER BY id DESC LIMIT ?', limit) });
+        return json({ returns: this.all('SELECT * FROM returns WHERE branch_id=? ORDER BY id DESC LIMIT ?', branch.id, limit) });
       }
       if (method === 'POST') return await this.createReturn(request, user);
     }
@@ -3015,9 +3024,10 @@ export class Pos extends DurableObject {
     }
     const jobMatch = /^\/api\/print-jobs\/(\d+)$/.exec(path);
     if (jobMatch && method === 'PATCH') {
-      await this.requireUser(request, 'pos.use');
+      const user = await this.requireUser(request, 'pos.use');
       const job = this.one('SELECT * FROM print_jobs WHERE id=?', Number(jobMatch[1]));
       if (!job) throw { status: 404, code: 'not_found', message: 'Print job not found.' };
+      if (user.branchId && Number(job.branch_id || 1) !== Number(user.branchId)) throw { status: 404, code: 'not_found', message: 'Print job not found.' };
       const body = await this.readBody(request);
       if (!['pending', 'processing', 'completed', 'failed'].includes(body.status))
         throw { status: 400, code: 'invalid', message: 'Unknown job status.' };
@@ -3036,9 +3046,10 @@ export class Pos extends DurableObject {
     }
     const jobRetryMatch = /^\/api\/print-jobs\/(\d+)\/retry$/.exec(path);
     if (jobRetryMatch && method === 'POST') {
-      await this.requireUser(request, 'pos.use');
+      const user = await this.requireUser(request, 'pos.use');
       const job = this.one('SELECT * FROM print_jobs WHERE id=?', Number(jobRetryMatch[1]));
       if (!job) throw { status: 404, code: 'not_found', message: 'Print job not found.' };
+      if (user.branchId && Number(job.branch_id || 1) !== Number(user.branchId)) throw { status: 404, code: 'not_found', message: 'Print job not found.' };
       if (job.status === 'completed') throw { status: 409, code: 'already_printed', message: 'This job is already completed.' };
       this.sql.exec("UPDATE print_jobs SET status='pending', error='', attempts=attempts+1, updated_at=? WHERE id=?", Date.now(), job.id);
       return json({ job: { ...job, status: 'pending', error: '', attempts: job.attempts + 1, payload: this.parseJson(job.payload, {}) } });
@@ -3259,6 +3270,8 @@ export class Pos extends DurableObject {
       const branch = this.branchFor(user, body.branch_id);
       const sale = body.sale_id ? this.one('SELECT * FROM sales WHERE id=?', Number(body.sale_id)) : null;
       if (body.sale_id && !sale) throw { status: 404, code: 'not_found', message: 'Sale not found.' };
+      // A return for another branch's sale is not possible from this branch.
+      if (sale && Number(sale.branch_id || 1) !== Number(branch.id)) throw { status: 404, code: 'not_found', message: 'Sale not found.' };
       if (sale && sale.status !== 'completed') throw { status: 409, code: 'invalid_sale', message: 'That sale is not completed.' };
       const session = this.openSession(branch.id);
       const lines = [];
