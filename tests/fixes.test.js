@@ -368,3 +368,77 @@ test('returns keep the VAT that was charged on the sold items', async () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('branches keep stock, purchases, expenses and the legacy report separate', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-fix-branch-stock-'));
+  let sqlite;
+  try {
+    const made = await makePos(dir);
+    const { pos } = made; sqlite = made.sqlite;
+    const ownerLogin = await callPos(pos, 'POST', '/api/login', { identifier: 'owner@store.local', secret: 'secret123' });
+    const owner = { cookie: ownerLogin.cookie, csrf: ownerLogin.data.csrf };
+    let r = await callPos(pos, 'PUT', '/api/settings', { seller: { name: 'Test Market', vat: '300000000000003' }, store: { vat_enabled: true } }, owner);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    r = await callPos(pos, 'POST', '/api/branches', { name: 'Branch Two' }, owner);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const branchTwo = r.data.branch.id;
+    sqlite.exec("INSERT INTO employees(name,role,pin_hash,permissions,branch_id,active,created_at) VALUES('Mona','manager',?,'',?,1,?)",
+      await pos.hashPassword('1234'), branchTwo, Date.now());
+    const empLogin = await callPos(pos, 'POST', '/api/login', { identifier: 'Mona', secret: '1234' });
+    const emp = { cookie: empLogin.cookie, csrf: empLogin.data.csrf };
+    assert.ok(emp.cookie, 'branch manager signed in');
+
+    // Stock created in branch 1 is not visible or sellable in branch 2.
+    r = await callPos(pos, 'POST', '/api/products', { name_ar: 'ماء', name_en: 'Water', price: 100, stock: 5, branch_id: 1 }, owner);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const productId = r.data.product.id;
+    r = await callPos(pos, 'GET', '/api/products?branch=1', undefined, owner);
+    assert.equal(r.data.products[0].stock, 5);
+    r = await callPos(pos, 'GET', `/api/products?branch=${branchTwo}`, undefined, owner);
+    assert.equal(r.data.products[0].stock, 0, 'branch 2 starts with zero stock');
+    r = await callPos(pos, 'POST', '/api/sales', {
+      items: [{ id: productId, qty: 1 }], payments: [{ method: 'cash', amount: 100 }], branch_id: branchTwo, client_ref: 'branch2-sale-1',
+    }, owner);
+    assert.equal(r.status, 400, 'branch 2 cannot sell branch 1 stock');
+    r = await callPos(pos, 'POST', '/api/sales', {
+      items: [{ id: productId, qty: 1 }], payments: [{ method: 'cash', amount: 100 }], branch_id: 1, client_ref: 'branch1-sale-1',
+    }, owner);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+
+    // Purchases and the legacy report are scoped by branch.
+    r = await callPos(pos, 'POST', '/api/purchases', { branch_id: 1, items: [{ product_id: productId, qty: 2, cost: 50 }], paid: 0 }, owner);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const purchaseId = r.data.purchase.id;
+    r = await callPos(pos, 'GET', `/api/purchases?branch=${branchTwo}`, undefined, owner);
+    assert.equal(r.status, 200);
+    assert.equal(r.data.purchases.length, 0, 'branch 2 sees no branch 1 purchases');
+    r = await callPos(pos, 'GET', '/api/purchases?branch=1', undefined, owner);
+    assert.equal(r.data.purchases.length, 1);
+    r = await callPos(pos, 'GET', `/api/purchases/${purchaseId}`, undefined, emp);
+    assert.equal(r.status, 404, 'another branch purchase is hidden');
+    r = await callPos(pos, 'POST', `/api/purchases/${purchaseId}/payments`, { amount: 50, method: 'cash' }, emp);
+    assert.equal(r.status, 404, 'another branch purchase cannot be paid');
+    r = await callPos(pos, 'GET', `/api/products?branch=${branchTwo}`, undefined, owner);
+    assert.equal(r.data.products[0].stock, 0, 'a branch 1 purchase does not add stock to branch 2');
+    r = await callPos(pos, 'GET', `/api/report?branch=${branchTwo}`, undefined, owner);
+    assert.equal(r.status, 200);
+    assert.equal(r.data.totals.total, 0, 'branch 2 report is empty');
+    r = await callPos(pos, 'GET', '/api/report?branch=1', undefined, owner);
+    assert.equal(r.data.totals.total, 100);
+    r = await callPos(pos, 'GET', '/api/report', undefined, emp);
+    assert.equal(r.data.totals.total, 0, 'a branch employee report stays in their branch');
+
+    // An expense in branch 1 cannot be deleted from branch 2.
+    r = await callPos(pos, 'POST', '/api/expenses', { name: 'Rent', amount: 100, payment: 'card', branch_id: 1 }, owner);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const expenseId = r.data.expense.id;
+    r = await callPos(pos, 'DELETE', `/api/expenses/${expenseId}`, undefined, emp);
+    assert.equal(r.status, 404, 'another branch expense cannot be deleted');
+    assert.equal(sqlite.exec('SELECT COUNT(*) AS n FROM expenses WHERE id=?', expenseId).toArray()[0].n, 1);
+    r = await callPos(pos, 'DELETE', `/api/expenses/${expenseId}`, undefined, owner);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+  } finally {
+    if (sqlite) sqlite.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

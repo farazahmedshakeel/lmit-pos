@@ -3797,7 +3797,7 @@ function wireInventory() {
   }));
   $app.querySelectorAll('[data-stock]').forEach((b) => b.addEventListener('click', async () => {
     const [id, delta] = b.dataset.stock.split(':').map(Number);
-    try { await api('POST', `/api/products/${id}/stock`, { delta }); await loadData(); render(); }
+    try { await api('POST', `/api/products/${id}/stock`, { delta, branch_id: state.branchId }); await loadData(); render(); }
     catch (e) { alert(e.message); }
   }));
   $app.querySelectorAll('[data-set]').forEach((b) => b.addEventListener('click', async () => {
@@ -3805,7 +3805,7 @@ function wireInventory() {
     if (value === null) return;
     const p = state.products.find((x) => x.id === Number(b.dataset.set));
     const delta = Number(value) - p.stock;
-    try { await api('POST', `/api/products/${b.dataset.set}/stock`, { delta }); await loadData(); render(); }
+    try { await api('POST', `/api/products/${b.dataset.set}/stock`, { delta, branch_id: state.branchId }); await loadData(); render(); }
     catch (e) { alert(e.message); }
   }));
 }
@@ -4104,6 +4104,7 @@ function productForm(product) {
     let price = toHalalas(document.getElementById('pf-price').value);
     if (vatEnabled && !vatIncluded && taxChecked) price = Math.round(price * 1.15);
     const body = {
+      branch_id: state.branchId,
       name_ar: document.getElementById('pf-ar').value,
       name_en: document.getElementById('pf-en').value,
       category: document.getElementById('pf-cat').value,
@@ -4340,14 +4341,14 @@ function viewReports() {
 function wireReports() {
   if (!state.reportLoaded) {
     state.reportLoaded = true;
-    api('GET', `/api/report?from=${dayStart(state.range.from)}&to=${dayEnd(state.range.to)}`)
+    api('GET', `/api/report?from=${dayStart(state.range.from)}&to=${dayEnd(state.range.to)}&branch=${state.branchId}`)
       .then((r) => { state.report = r; render(); }).catch(() => {});
   }
   document.getElementById('dash-sell')?.addEventListener('click', () => { state.view = 'pos'; render(); });
   document.getElementById('rep-apply')?.addEventListener('click', async () => {
     state.range.from = document.getElementById('rep-from').value || todayStr();
     state.range.to = document.getElementById('rep-to').value || todayStr();
-    state.report = await api('GET', `/api/report?from=${dayStart(state.range.from)}&to=${dayEnd(state.range.to)}`);
+    state.report = await api('GET', `/api/report?from=${dayStart(state.range.from)}&to=${dayEnd(state.range.to)}&branch=${state.branchId}`);
     render();
   });
 }
@@ -5326,7 +5327,7 @@ const viewSuppliers = () => partyView('suppliers');
 
 // ---------- purchases ----------
 async function loadPurchases() {
-  const [res, sup] = await Promise.all([api('GET', '/api/purchases?limit=100'), api('GET', '/api/suppliers')]);
+  const [res, sup] = await Promise.all([api('GET', `/api/purchases?limit=100&branch=${state.branchId}`), api('GET', '/api/suppliers')]);
   state.purchases = res.purchases;
   state.suppliers = sup.suppliers;
   state.loaded.purchases = true;
@@ -5685,17 +5686,8 @@ async function handoverForm(done) {
   });
 }
 
-function printClosing(session) {
+async function printClosing(session) {
   if (!session) return;
-  // A network printer configured for this branch receives a structured register report.
-  if (printing) {
-    const printer = printing.defaultPrinter(state.branchId);
-    if (printer && printer.transport !== 'browser') {
-      printing.printDocument(printer, printing.buildReportDoc(session), { type: 'register_report' })
-        .then((res) => { if (res.ok) toast(state.lang === 'ar' ? 'تمت طباعة تقرير الصندوق' : 'Register report printed'); });
-      return;
-    }
-  }
   const settings = state.settings.seller || {};
   const html = `<!doctype html><html dir="${state.lang === 'ar' ? 'rtl' : 'ltr'}"><head><meta charset="utf-8">
     <title>${t('closing_report')}</title><style>
@@ -5724,7 +5716,25 @@ function printClosing(session) {
     </table>
     <div class="sns-doc-foot">SnS POS · Every sale, clearly managed.</div>
     <script>window.onload=()=>window.print();</script></body></html>`;
-  openPaperPrint(html, false);
+  const previewOn = !!(printing && printing.getPreview && printing.getPreview('report'));
+  const fail = (e) => toast(e?.message || (state.lang === 'ar' ? 'تعذرت الطباعة' : 'The print did not start'), true);
+  // A network printer configured for this branch receives a structured register report.
+  if (printing) {
+    const printer = printing.defaultPrinter(state.branchId);
+    if (printer && printer.transport !== 'browser') {
+      const sendNet = async () => {
+        const res = await printing.printDocument(printer, printing.buildReportDoc(session), { type: 'register_report' });
+        if (res.ok) toast(state.lang === 'ar' ? 'تمت طباعة تقرير الصندوق' : 'Register report printed');
+      };
+      if (previewOn) {
+        showPrintPreview({ title: state.lang === 'ar' ? 'معاينة تقرير الصندوق' : 'Register report preview', html, lang: state.lang, onPrint: () => { sendNet().catch(fail); } });
+        return;
+      }
+      await sendNet().catch(fail);
+      return;
+    }
+  }
+  await openPaperPrint(html, false);
 }
 
 // ---------- employees ----------
@@ -6479,6 +6489,8 @@ wireSettings = function () {
 
 // ---------- router wiring ----------
 document.addEventListener('keydown', (event) => {
+  // The preview overlay handles its own Escape key. Do not close a form under it.
+  if (document.querySelector('.print-preview-back')) return;
   const orig = event.target;
   const inField = orig instanceof HTMLElement && (orig.matches('input,textarea,select') || orig.isContentEditable);
   if (inField && $modal.innerHTML) {
