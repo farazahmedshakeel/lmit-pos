@@ -174,7 +174,7 @@ table.list tr.voided td { opacity: .55; text-decoration: line-through; }
 .receipt.w80 { width: 80mm; max-width: 100%; font-size: 12.5px;
   padding: calc(14px + var(--rm-t, 0mm)) calc(17px + var(--rm-r, 0mm)) calc(14px + var(--rm-b, 0mm)) calc(17px + var(--rm-l, 0mm)); }
 .receipt.w58 { width: 58mm; max-width: 100%; font-size: 11.5px;
-  padding: calc(10px + var(--rm-t, 0mm)) calc(17px + var(--rm-r, 0mm)) calc(10px + var(--rm-b, 0mm)) calc(17px + var(--rm-l, 0mm)); }
+  padding: calc(10px + var(--rm-t, 0mm)) calc(13px + var(--rm-r, 0mm)) calc(10px + var(--rm-b, 0mm)) calc(13px + var(--rm-l, 0mm)); }
 .receipt.wa4 { width: 210mm; max-width: 100%; min-height: 297mm; font-size: 12px; border-style: solid;
   padding: calc(12mm + var(--rm-t, 0mm)) calc(12mm + var(--rm-r, 0mm)) calc(12mm + var(--rm-b, 0mm)) calc(12mm + var(--rm-l, 0mm)); }
 .receipt.f-s { font-size: 10.5px; } .receipt.f-l { font-size: 15px; }
@@ -185,79 +185,98 @@ table.list tr.voided td { opacity: .55; text-decoration: line-through; }
 .receipt table { width: 100%; border-collapse: collapse; margin: 8px 0; }
 .receipt th { border-block: 1px solid #000; padding: 3px 2px; text-align: start; font-size: .92em; }
 .receipt td { padding: 3px 2px; vertical-align: top; }
-.receipt .r-tot td { padding: 2px; font-weight: 700; }
-.receipt .r-tot .grand td { border-top: 1px solid #000; font-weight: 800; padding-top: 5px; }
-.receipt .r-meta-row span { font-weight: 600; }
-.receipt .r-party, .receipt .r-note { font-weight: 600; }
-.receipt .r-items th { font-weight: 700; }
-.receipt .r-payment span, .receipt .r-payment b { font-weight: 700; }
-.receipt .r-qr { text-align: center; margin: 10px 0 4px; }
-.receipt .r-qr svg { width: 180px; height: 180px; }
-.receipt .r-hash { word-break: break-all; font-size: .8em; color: #333; }
-.receipt .r-note { margin-top: 6px; }
-.receipt .r-doc-title { text-align: center; font-weight: 800; font-size: 1.02em; margin: 0 0 8px; letter-spacing: .2px; }
-.receipt .r-name { font-size: 1.45em; line-height: 1.25; }
-.receipt .r-tag { font-size: .9em; color: #333; margin-top: 2px; }
+/* Thermal receipt hierarchy: strong store name and title, quiet labels, bold
+   values, and full-width rows that waste no paper. */
+.receipt .r-head { text-align: center; }
+.receipt .r-name { font-size: 1.5em; font-weight: 800; line-height: 1.2; margin-top: 2px; text-wrap: balance; }
+.receipt .r-tag { font-size: .88em; font-weight: 500; color: #222; margin-top: 2px; }
+.receipt .r-contact { text-align: center; font-size: .82em; line-height: 1.42; margin: 2px 0; color: #222; }
+.receipt .r-legal { display: flex; flex-direction: column; align-items: center; gap: 1px; margin-top: 3px; font-size: .8em; font-weight: 500; color: #111; }
+.receipt .r-legal i { display: none; }
+.receipt .r-legal bdi { font-weight: 700; }
+.receipt .r-doc { border-top: 1.2px solid #000; margin-top: 6px; padding-top: 6px; }
+.receipt .r-doc-title { text-align: center; font-weight: 800; font-size: 1.12em; margin: 0 0 5px; letter-spacing: .2px; }
 .receipt .r-invoice { display: flex; align-items: center; justify-content: center; gap: 6px; width: max-content; max-width: 100%; flex-wrap: nowrap; white-space: nowrap;
-  margin: 8px auto; padding: 3px 10px; border: 1px solid #000; border-radius: 6px; font-size: .95em; }
+  margin: 0 auto 2px; padding: 3px 12px; border: 1.4px solid #000; border-radius: 6px; font-size: .95em; font-weight: 600; }
 .receipt .r-invoice b { font-weight: 800; }
-.receipt .r-meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px; border-block: 1px solid #000;
-  padding: 6px 0; margin: 6px 0 4px; font-size: .9em; }
+.receipt .r-meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 10px; border-block: 1px solid #000;
+  padding: 5px 0; margin: 1px 0 3px; font-size: .86em; }
 .receipt .r-meta-row.r-span-2 { grid-column: 1 / -1; }
-.receipt .r-meta-row { display: flex; flex-direction: column; gap: 1px; line-height: 1.35; min-width: 0; }
-.receipt .r-meta-row span { color: #444; font-size: .86em; }
-.receipt .r-meta-row b { font-weight: 700; overflow-wrap: anywhere; }
-.receipt .r-contact, .receipt .r-party { text-align: center; font-size: .88em; line-height: 1.45; margin: 3px 0; }
-.receipt .r-party span { font-weight: 700; }
+.receipt .r-meta-row { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; line-height: 1.35; min-width: 0; }
+.receipt .r-meta-row span { flex: 0 0 auto; color: #222; font-size: .88em; font-weight: 500; white-space: nowrap; }
+.receipt .r-meta-row b { min-width: 0; font-weight: 700; text-align: end; overflow-wrap: anywhere; }
+.receipt .r-party { text-align: center; font-size: .86em; font-weight: 500; line-height: 1.42; margin: 2px 0; }
+.receipt .r-party span { font-weight: 600; color: #222; }
 .receipt .r-party .r-cashier-left { text-align: left; }
 .receipt .r-party .r-cashier-right { text-align: right; }
 .receipt .r-party .r-cashier-center { text-align: center; }
 .a4-parties .a4-cashier-left { text-align: left; }
 .a4-parties .a4-cashier-right { text-align: right; }
 .a4-parties .a4-cashier-center { text-align: center; }
-.receipt .r-legal { display: flex; flex-direction: column; align-items: center; gap: 1px; margin-top: 3px; font-size: .8em; color: #222; }
-.receipt .r-legal i { display: none; }
-.receipt .r-doc { border-top: 1px solid #000; margin-top: 6px; padding-top: 6px; }
-.receipt .r-doc-title { margin: 0 0 5px; }
-.receipt .r-invoice { margin: 0 auto 5px; }
-.receipt .r-items th.r-qty, .receipt .r-items td.r-qty { text-align: center; white-space: nowrap; }
+.receipt .r-note { margin-top: 6px; font-weight: 600; color: #111; letter-spacing: .1px; }
+/* Items: the product name gets the free width, numbers stay on one line, and
+   names wrap between words (not inside a word). */
+.receipt .r-items { width: 100%; table-layout: fixed; margin: 5px 0 4px; }
+.receipt .r-items th { font-size: .72em; font-weight: 700; color: #000; border-block: 1.2px solid #000; white-space: nowrap; padding: 3px 1px; }
+.receipt .r-items th:nth-child(2) { width: 11%; }
+.receipt .r-items th:nth-child(3) { width: 18%; }
+.receipt .r-items th:nth-child(4) { width: 19%; }
+.receipt .r-items th.r-cur, .receipt .r-items td.r-cur { width: 4mm; padding-inline: 2px 0; }
+.receipt .r-items td { padding: 3px 1px; font-size: .92em; line-height: 1.32; vertical-align: top; }
+.receipt .r-items td.r-prod { font-size: 1em; font-weight: 500; padding-inline-end: 4px; white-space: normal; word-break: normal; overflow-wrap: break-word; }
+.receipt .r-items th.r-qty, .receipt .r-items td.r-qty { text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .receipt .r-items th.r-unit, .receipt .r-items td.r-unit,
 .receipt .r-items th.r-line, .receipt .r-items td.r-line { text-align: end; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.receipt .r-items td.r-line { font-weight: 600; }
+/* Totals: same 4mm currency slot as the item rows, so amounts align. */
+.receipt .r-tot { table-layout: fixed; border-top: 1.2px solid #000; margin-top: 4px; }
+.receipt .r-tot td { padding: 2px 1px; font-weight: 600; }
 .receipt .r-amount { text-align: end; white-space: nowrap; font-variant-numeric: tabular-nums; }
-/* Currency symbol slot: every total row reserves the same width, so the amount
-   digits stay aligned and the symbol sits only on the grand total. */
-.receipt .r-tot td.r-cur { width: 1.1em; padding-inline: 2px 0; text-align: start; white-space: nowrap; }
+.receipt .r-tot td.r-amount { width: 25%; }
+.receipt .r-tot td.r-cur { width: 4mm; padding-inline: 2px 0; text-align: start; white-space: nowrap; }
 .receipt .r-tot td.r-cur .riyal-icon { width: .72em; height: .9em; vertical-align: -.1em; margin: 0; }
-.receipt .r-items th.r-cur, .receipt .r-items td.r-cur { width: 1.1em; padding-inline: 2px 0; }
-.receipt .r-tot { border-top: 1px solid #000; margin-top: 5px; }
-.receipt .r-payment { display: grid; gap: 2px; border-top: 1px solid #000; margin-top: 5px; padding-top: 4px; font-size: .92em; }
+.receipt .r-tot .grand td { border-top: 1.5px solid #000; font-weight: 800; font-size: 1.08em; padding-top: 5px; }
+.receipt .r-payment { display: grid; gap: 2px; border-top: 1px solid #000; margin-top: 4px; padding-top: 4px; font-size: .9em; }
 .receipt .r-payment div { display: flex; justify-content: space-between; gap: 10px; }
-.receipt .r-payment span { color: #333; }
+.receipt .r-payment span { color: #222; font-weight: 500; }
 .receipt .r-payment b { font-weight: 700; white-space: nowrap; }
 .receipt .r-credit { border-top-style: solid; }
-.receipt.r-dense .r-items td { padding-block: 1.5px; line-height: 1.22; }
+.receipt.r-dense .r-items td { padding-block: 1.5px; line-height: 1.24; }
 .receipt.r-dense .r-items th { padding-block: 2px; }
 .receipt.r-dense .r-contact, .receipt.r-dense .r-party { line-height: 1.3; }
-/* Auto layout: the quantity, price and total columns take the width their text
-   needs (الكمية stays on one line at every text size and paper width), and the
-   product name wraps in the remaining space. */
-.receipt .r-items { width: 100%; table-layout: auto; }
-.receipt .r-items th { font-size: .8em; white-space: nowrap; padding: 3px 1px; }
-.receipt .r-items td.r-prod { white-space: normal; }
-/* On 58mm paper the item columns get smaller text so the product name still has room. */
-.receipt.w58.f-l { font-size: 12px; }
-.receipt.w58 .r-items th { font-size: 8.5px; }
-.receipt.w58 .r-items td { font-size: 9.5px; }
-.receipt.w58 .r-tot td.r-cur, .receipt.w58 .r-items th.r-cur, .receipt.w58 .r-items td.r-cur { width: .95em; padding-inline-start: 1px; }
-.receipt.w58 .r-tot td.r-cur .riyal-icon { width: .62em; height: .8em; }
-.receipt .r-items td { padding: 3px 1px; font-size: .95em; line-height: 1.3; }
-.receipt .r-items td.r-prod { padding-inline-end: 3px; word-break: break-word; overflow-wrap: anywhere; }
+.receipt .r-qr { text-align: center; margin: 8px 0 2px; }
+.receipt .r-qr svg { width: 44mm; height: 44mm; }
+.receipt .r-hash { word-break: break-all; font-size: .8em; color: #333; }
+.receipt .r-head, .receipt .r-doc, .receipt .r-note { overflow-wrap: break-word; }
+.receipt .r-items th.r-cur, .receipt .r-tot td.r-cur { white-space: nowrap; }
 .receipt .r-meta-row b, .receipt .r-contact, .receipt .r-party { overflow-wrap: anywhere; }
 .receipt .r-pay { display: flex; justify-content: space-between; gap: 8px; border-top: 1px solid #000; margin-top: 6px; padding-top: 4px; font-size: .95em; }
 .receipt .r-pay b { font-weight: 700; }
 .receipt .r-barcode-wrap { text-align: center; margin: 4px 0 2px; }
 .receipt .r-barcode { display: block; width: 100%; height: 10mm; }
 .receipt .r-barcode-wrap small { display: block; margin-top: 1px; font-size: .78em; letter-spacing: .08em; direction: ltr; }
+/* Large receipt type: keep table headers inside their columns and widen the
+   unit price column by the same amount. */
+.receipt.f-l .r-items th { font-size: .64em; }
+.receipt.f-l .r-items th:nth-child(3) { width: 20%; }
+/* 58mm paper: smaller type and a tighter table so the product name still has room. */
+.receipt.w58.f-l { font-size: 12px; }
+.receipt.w58 .r-name { font-size: 1.3em; }
+.receipt.w58 .r-doc-title { font-size: 1.06em; }
+.receipt.w58 .r-invoice { padding: 3px 10px; }
+.receipt.w58 .r-meta-grid { font-size: .8em; grid-template-columns: 1fr; }
+.receipt.w58 .r-items th { font-size: 7px; white-space: normal; line-height: 1.15; padding: 2px 0; }
+.receipt.w58 .r-items td { font-size: .82em; }
+.receipt.w58 .r-items td.r-prod { font-size: .9em; }
+.receipt.w58 .r-items th:nth-child(2) { width: 15%; }
+.receipt.w58 .r-items th:nth-child(3) { width: 17%; }
+.receipt.w58 .r-items th:nth-child(4) { width: 18%; }
+.receipt.w58 .r-items th.r-cur, .receipt.w58 .r-items td.r-cur,
+.receipt.w58 .r-tot td.r-cur { width: 3.2mm; padding-inline: 1px 0; }
+.receipt.w58 .r-tot td.r-cur .riyal-icon { width: .62em; height: .8em; }
+.receipt.w58 .r-tot td.r-amount { width: 27%; }
+.receipt.w58 .r-tot .grand td { font-size: 1.04em; }
+.receipt.w58 .r-qr svg { width: 32mm; height: 32mm; }
 .receipt.a4-sheet { font-size: 12px; text-align: start; }
 .receipt.a4-sheet[dir="rtl"] { text-align: right; }
 .a4-head { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(64mm, .8fr); gap: 10mm; align-items: start; padding-bottom: 5mm; border-bottom: 2px solid #111; }
@@ -330,7 +349,14 @@ table.list tr.voided td { opacity: .55; text-decoration: line-through; }
   .modal { border: 0; padding: 0; max-width: none; overflow: visible; }
   .no-print { display: none !important; }
   .receipt { border: 0; }
-  .receipt.w80 { width: 80mm !important; }
+  /* The thermal page is the printable width of the roll (72mm on an 80mm roll,
+     48mm on a 58mm roll). Use nearly all of it (2mm / 1.5mm side padding) so
+     the receipt does not look like 58mm and the right edge stays printable.
+     User side margins add to this padding. */
+  .receipt.w80 { width: 72mm !important; max-width: 72mm !important; margin: 0 auto !important; box-sizing: border-box !important;
+    padding: calc(14px + var(--rm-t, 0mm)) calc(2mm + var(--rm-r, 0mm)) calc(6mm + var(--rm-b, 0mm)) calc(2mm + var(--rm-l, 0mm)) !important; }
+  .receipt.w58 { width: 48mm !important; max-width: 48mm !important; margin: 0 auto !important; box-sizing: border-box !important;
+    padding: calc(10px + var(--rm-t, 0mm)) calc(1.5mm + var(--rm-r, 0mm)) calc(6mm + var(--rm-b, 0mm)) calc(1.5mm + var(--rm-l, 0mm)) !important; }
   .receipt.wa4 { width: auto !important; max-width: none !important; min-height: 0 !important; padding: 0 !important; border: 0 !important; }
 }
 
@@ -424,14 +450,19 @@ html[dir="rtl"] body { text-align: right; }
 .qp-empty { margin: 0; padding: 14px 12px; text-align: center; }
 .qp-hint { margin: 8px 2px 0; font-size: 11.5px; color: var(--muted); }
 /* receipt designer and receipt variants */
-.receipt .r-head { text-align: center; }
-.receipt .r-name { font-weight: 800; font-size: 1.08em; margin-top: 2px; }
+.receipt .r-name { font-weight: 800; }
 .receipt.r-align-start .r-head, .receipt.r-align-start .r-note, .receipt.r-align-start .r-hash { text-align: start; }
 .receipt.r-align-end .r-head, .receipt.r-align-end .r-note, .receipt.r-align-end .r-hash { text-align: end; }
 .receipt.r-logo-start .r-logo img { margin-inline: 0 auto; }
 .receipt.r-logo-end .r-logo img { margin-inline: auto 0; }
 .receipt.r-space-tight td, .receipt.r-space-tight th { padding: 1px; }
 .receipt.r-space-wide td, .receipt.r-space-wide th { padding: 6px 3px; }
+/* On thermal paper, wide spacing adds vertical air only so numeric columns do
+   not lose width and nowrap amounts keep fitting. */
+.receipt.w80.r-space-wide .r-items td, .receipt.w80.r-space-wide .r-items th,
+.receipt.w58.r-space-wide .r-items td, .receipt.w58.r-space-wide .r-items th,
+.receipt.w80.r-space-wide .r-tot td, .receipt.w58.r-space-wide .r-tot td { padding-inline: 1px; }
+.receipt.w80.r-space-wide .r-items td.r-prod, .receipt.w58.r-space-wide .r-items td.r-prod { padding-inline: 1px 4px; }
 .receipt.r-layout-modern .r-items th { border-block: 2px solid #000; background: #f6f5f1; }
 .receipt.r-layout-modern .r-tot .grand td { border-top: 2px double #000; }
 .printer-setup { margin-bottom: 10px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px; background: #fbfaf5; font-size: 12px; color: var(--muted); }

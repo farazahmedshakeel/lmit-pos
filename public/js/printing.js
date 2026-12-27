@@ -76,8 +76,18 @@ export async function listWindowsPrinters() {
 }
 export async function printWithWindowsPrinter(html, { deviceName, widthMm = 80, heightMm = 0, pageSize = null, jobKind = '' } = {}) {
   if (!isDesktopPOS()) return { ok: false, error: 'System printing is available in the Windows app.' };
-  try { return await window.snsDesktop.printHtml({ html, deviceName: deviceName === undefined ? getWindowsPrinter() : deviceName, widthMm, heightMm, pageSize, jobKind }); }
-  catch (e) { return { ok: false, error: e?.message || 'The printer did not accept the job.' }; }
+  try {
+    // Tell the desktop app which printer is used for labels, so a generic label
+    // printer can never receive a receipt or report, even as the Windows default.
+    let labelPrinterName = '';
+    if (jobKind && jobKind !== 'label') {
+      try { labelPrinterName = String(JSON.parse(localStorage.getItem('label_cfg') || '{}').printer || '').trim(); } catch { /* none */ }
+    }
+    return await window.snsDesktop.printHtml({
+      html, deviceName: deviceName === undefined ? getWindowsPrinter() : deviceName,
+      widthMm, heightMm, pageSize, jobKind, labelPrinterName,
+    });
+  } catch (e) { return { ok: false, error: e?.message || 'The printer did not accept the job.' }; }
 }
 
 // Print an HTML document from a hidden frame. This opens the normal print dialog
@@ -291,7 +301,7 @@ export function initPrinting(ctx) {
           { label: label('الفرق', 'Difference'), value: money(session.difference || 0), bold: true },
         ]),
       ],
-      footer: state.settings.receipt?.footer_ar && lang === 'ar' ? state.settings.receipt.footer_ar : '',
+      footer: lang === 'ar' ? (state.settings.receipt?.footer_ar || '') : (state.settings.receipt?.footer_en || ''),
     };
   }
   function buildTestDoc() {
@@ -366,17 +376,15 @@ export function initPrinting(ctx) {
     if (doc.footer) text(doc.footer, { align: 'center' });
     if (doc.footer2) text(doc.footer2, { align: 'center' });
     const copies = Math.max(1, Math.min(5, Number(printer.copies) || 1));
-    let body = out.join('');
-    // ePOS printers support a native QR symbol; the TLV code is printed as a QR.
-    if (doc.qr) body += `<symbol type="qrcode_model_2" level="level_m" width="6" align="center">${xmlEsc(doc.qr)}</symbol>`;
-    body += '<feed line="3"/>';
-    if (doc.openDrawer) body += '<pulse drawer="drawer_1" time="200"/>';
-    if (printer.autocut) body += '<cut type="partial"/>';
-    while (copies-- > 1) {
-      body += out.join('');
-      if (doc.openDrawer) body += '<pulse drawer="drawer_1" time="200"/>';
-      if (printer.autocut) body += '<cut type="partial"/>';
-    }
+    const base = out.join('');
+    // Every copy gets its own QR, feed, drawer pulse and cut.
+    const one = () => base
+      + (doc.qr ? `<symbol type="qrcode_model_2" level="level_m" width="6" align="center">${xmlEsc(doc.qr)}</symbol>` : '')
+      + '<feed line="3"/>'
+      + (doc.openDrawer ? '<pulse drawer="drawer_1" time="200"/>' : '')
+      + (printer.autocut ? '<cut type="partial"/>' : '');
+    let body = '';
+    for (let n = 0; n < copies; n++) body += one();
     return `<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><epos-print xmlns="http://www.epson-pos.com/schemas/2011/03/epos-print">${body}</epos-print></s:Body></s:Envelope>`;
   }
 
@@ -397,8 +405,10 @@ export function initPrinting(ctx) {
     if (s.address) text(s.address, { align: 'center' });
     if (s.phone) text(`${ar ? 'هاتف' : 'Tel'}: ${s.phone}`, { align: 'center' });
     if (s.vat) text(`${ar ? 'الرقم الضريبي' : 'VAT'}: ${s.vat}`, { align: 'center' });
+    if (s.crn) text(`${ar ? 'السجل التجاري' : 'CR'}: ${s.crn}`, { align: 'center' });
     text('------------------------------------------------');
     if (doc.title) text(doc.title, { align: 'center', bold: true });
+    if (doc.header) text(doc.header, { align: 'center' });
     if (doc.copy_label) text(doc.copy_label, { align: 'center', bold: true });
     if (doc.invoice?.number) text(`# ${doc.invoice.number}  ${String(doc.invoice.iso || '').slice(0, 16).replace('T', ' ')}`);
     for (const row of doc.meta || []) if (row?.label) text(`${row.label}: ${row.value ?? ''}`);
@@ -410,17 +420,19 @@ export function initPrinting(ctx) {
     text('------------------------------------------------');
     for (const row of doc.totals || []) if (row?.label !== undefined) text(`${row.label}: ${row.value ?? ''}`, { bold: !!row.bold });
     if (doc.payment) text(`${doc.lang === 'ar' ? 'الدفع' : 'Payment'}: ${doc.payment}`, { bold: true });
+    if (doc.note) text(doc.note);
     if (doc.footer) text(doc.footer, { align: 'center' });
+    if (doc.footer2) text(doc.footer2, { align: 'center' });
     const copies = Math.max(1, Math.min(5, Number(printer.copies) || 1));
-    let body = `<initialize/>${out.join('')}`;
-    if (doc.qr) body += `<barcode type="qrcode" level="m" align="center">${xmlEsc(doc.qr)}</barcode>`;
-    body += '<feed lines="3"/>';
-    if (doc.openDrawer) body += '<pulse drawer="drawer1" time="200"/>';
-    if (printer.autocut) body += '<cutpaper linefeed="1" type="partial"/>';
-    while (copies-- > 1) {
-      body += out.join('');
-      if (printer.autocut) body += '<cutpaper linefeed="1" type="partial"/>';
-    }
+    const base = out.join('');
+    // Every copy gets its own QR, feed, drawer pulse and cut.
+    const one = () => base
+      + (doc.qr ? `<barcode type="qrcode" level="m" align="center">${xmlEsc(doc.qr)}</barcode>` : '')
+      + '<feed lines="3"/>'
+      + (doc.openDrawer ? '<pulse drawer="drawer1" time="200"/>' : '')
+      + (printer.autocut ? '<cutpaper linefeed="1" type="partial"/>' : '');
+    let body = '<initialize/>';
+    for (let n = 0; n < copies; n++) body += one();
     return `<?xml version="1.0" encoding="utf-8"?><document xmlns="http://www.star-m.jp/starwebprnt/document">${body}</document>`;
   }
 

@@ -136,13 +136,25 @@ function wrap(text, width) {
   const words = value.split(/\s+/);
   const lines = [];
   let line = '';
+  // Break a word that is longer than the paper into full lines. Do not drop the rest.
+  const addWord = (word) => {
+    if (word.length <= width) { line = word; return; }
+    for (let i = 0; i < word.length; i += width) {
+      const part = word.slice(i, i + width);
+      if (part.length === width) lines.push(part);
+      else line = part;
+    }
+  };
   for (const word of words) {
-    if (!line) line = word.slice(0, width);
-    else if (line.length + 1 + word.length <= width) line += ` ${word}`;
-    else { lines.push(line); line = word.slice(0, width); }
+    if (!word) continue;
+    if (!line) { addWord(word); continue; }
+    if (line.length + 1 + word.length <= width) { line += ` ${word}`; continue; }
+    lines.push(line);
+    line = '';
+    addWord(word);
   }
   if (line) lines.push(line);
-  return lines;
+  return lines.length ? lines : [''];
 }
 
 function twoSides(left, right, width) {
@@ -242,6 +254,7 @@ export function receiptText(doc = {}, width = 48) {
   const money = (h) => (Number(h || 0) / 100).toFixed(2);
   if (doc.store?.name) out.push(doc.store.name);
   if (doc.title) out.push(doc.title);
+  if (doc.header) out.push(doc.header);
   if (doc.copy_label) out.push(doc.copy_label);
   if (doc.invoice?.number) out.push(`# ${doc.invoice.number}`);
   for (const row of doc.meta || []) if (row?.label) out.push(twoSides(row.label, row.value ?? '', width));
@@ -251,5 +264,6 @@ export function receiptText(doc = {}, width = 48) {
   }
   for (const row of doc.totals || []) if (row?.label !== undefined) out.push(twoSides(row.label, row.value ?? '', width));
   if (doc.footer) out.push(doc.footer);
+  if (doc.footer2) out.push(doc.footer2);
   return out.join('\n');
 }

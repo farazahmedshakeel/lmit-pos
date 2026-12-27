@@ -240,7 +240,9 @@ export function initSmart(ctx) {
         });
         const err = res?.code === 'receipt_needs_receipt_printer'
           ? L('الطابعة المختارة طابعة ملصقات ولا تُستخدم للإيصالات. اختر طابعة إيصالات من الإعدادات ← الأجهزة والطابعات.', 'The selected printer is a label printer and is not used for receipts. Choose a receipt printer in Settings > Devices & printers.')
-          : (res?.error || L('تعذرت الطباعة', 'The print did not start'));
+          : res?.code === 'choose_receipt_printer'
+            ? L('لم يتم اكتشاف طابعة إيصالات. اختر طابعة إيصالات من الإعدادات ← الأجهزة والطابعات.', 'No receipt printer was detected. Choose a receipt printer in Settings > Devices & printers.')
+            : (res?.error || L('تعذرت الطباعة', 'The print did not start'));
         toast(res?.ok ? L('تم إرسال المستند للطباعة', 'Document sent to the printer') : err, !res?.ok);
         return;
       }

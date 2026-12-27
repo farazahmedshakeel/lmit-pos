@@ -1,5 +1,5 @@
 import { code128Svg } from './code128.js';
-import { isDesktopPOS, listWindowsPrinters, printWithWindowsPrinter, printHtmlInFrame, getPreview } from './printing.js';
+import { isDesktopPOS, listWindowsPrinters, printWithWindowsPrinter, printHtmlInFrame, getPreview, getWindowsPrinter } from './printing.js';
 import { showPrintPreview } from './print-preview.js';
 
 const MAX_COPIES = 100;
@@ -50,8 +50,42 @@ export function resolveLabelConfig(raw = {}) {
     store: source.store === true,
     both: source.both === true,
     copies: Math.max(1, Math.min(MAX_COPIES, Math.round(Number(source.copies)) || 1)),
-    printer: typeof source.printer === 'string' ? source.printer : '',
+    printer: typeof source.printer === 'string' ? source.printer.trim() : '',
   };
+}
+
+// Pick the label printer list for the desktop designer. Detected label printers
+// come first. Other non-receipt printers are offered too, so the user can choose
+// any generic label printer when automatic detection does not find it.
+export function labelPrinterChoices(printers, saved = '', receiptPrinterName = '') {
+  const list = (Array.isArray(printers) ? printers : []).filter((p) => p && typeof p.name === 'string' && p.name);
+  const savedName = String(saved || '').trim();
+  const receiptName = String(receiptPrinterName || '').trim();
+  const usable = list.filter((p) => p.kind !== '80' && p.kind !== '58' && !(receiptName && p.name === receiptName));
+  const label = usable.filter((p) => p.kind === 'label');
+  const other = usable.filter((p) => p.kind !== 'label');
+  const savedPrinter = list.find((p) => p.name === savedName) || null;
+  const savedWasReceipt = !!(savedPrinter && (savedPrinter.kind === '80' || savedPrinter.kind === '58' || (receiptName && savedPrinter.name === receiptName)));
+  const savedUsable = !!(savedPrinter && !savedWasReceipt);
+  const savedMissing = !!savedName && !savedPrinter && list.length > 0;
+  let chosen = savedUsable ? savedPrinter.name : '';
+  let reason;
+  if (savedUsable) {
+    if (savedPrinter.kind === 'label') reason = savedPrinter.active === false ? 'saved-label-offline' : 'saved-label';
+    else reason = 'saved-other';
+  } else if (savedWasReceipt) {
+    reason = 'saved-receipt';
+  } else if (savedMissing) {
+    reason = 'saved-missing';
+  } else {
+    const activeLabels = label.filter((p) => p.active !== false);
+    if (activeLabels.length === 1) { chosen = activeLabels[0].name; reason = 'auto-single'; }
+    else if (label.length > 1) reason = 'multiple-labels';
+    else if (label.length === 1) reason = 'offline-label';
+    else if (other.length) reason = 'no-label-found';
+    else reason = 'no-printers';
+  }
+  return { label, other, chosen, reason, savedMissing, savedWasReceipt };
 }
 
 const alignPx = (align) => (align === 'left' ? 'flex-start' : align === 'right' ? 'flex-end' : 'center');
@@ -79,7 +113,7 @@ export function labelCss(rawCfg) {
   const cfg = resolveLabelConfig(rawCfg);
   return `
     .lb{box-sizing:border-box;padding:1.2mm 1.6mm;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;font-family:system-ui,sans-serif;color:#000;background:#fff;page-break-inside:avoid;text-align:${cfg.align}}
-    .lb-store{font-size:6pt;opacity:.7;width:100%}.lb-name{font-size:8pt;font-weight:700;line-height:1.1;max-height:2.4em;overflow:hidden;width:100%}
+    .lb-store{font-size:6pt;opacity:.7;width:100%}.lb-name{font-size:8pt;font-weight:700;line-height:1.1;max-height:2.4em;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;width:100%}
     .lb-bars{flex:1;min-height:0;margin:.5mm 0;width:100%}.lb-bars svg{width:100%;height:100%}.lb-code{font-size:6.5pt;letter-spacing:.08em;direction:ltr}
     .lb-price{font-size:12pt;font-weight:800;width:100%}.lb-price small{font-size:7pt;font-weight:600}`;
 }
@@ -150,13 +184,90 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
   let cfg = resolveLabelConfig(saved);
   const pick = new Set();
   let query = '';
+  const desktop = isDesktopPOS();
+  let sysPrinters = [];
+  let sysLoaded = false;
+  let sysLoading = false;
+  let sysError = '';
 
   const labelHtml = (p) => buildLabelHtml(p, cfg, {
     esc, money, sellerName: seller.name || '', currency: state.settings?.store?.currency || 'SAR', ar,
   });
+  const persist = () => {
+    try { localStorage.setItem('label_cfg', JSON.stringify(cfg)); } catch { /* keep in memory */ }
+  };
+  const printerHint = (choice) => {
+    if (choice.savedWasReceipt) return L('الطابعة المحفوظة طابعة إيصالات ولا تُستخدم للملصقات. اختر طابعة أخرى من القائمة.', 'The saved printer is a receipt printer and is not used for labels. Choose another printer from the list.');
+    if (choice.savedMissing) return L('الطابعة المحفوظة غير مثبتة الآن. اختر طابعة من القائمة.', 'The saved printer is not installed now. Choose a printer from the list.');
+    switch (choice.reason) {
+      case 'multiple-labels': return L('تم العثور على أكثر من طابعة ملصقات. اختر الطابعة التي تريدها من القائمة.', 'More than one label printer was found. Choose the printer to use from the list.');
+      case 'saved-label-offline':
+      case 'offline-label': return L('طابعة الملصقات غير جاهزة. شغّلها أو اختر طابعة أخرى من القائمة.', 'The label printer is not ready. Turn it on or choose another printer from the list.');
+      case 'no-label-found': return L('لم يتم اكتشاف طابعة ملصقات تلقائياً. اختر طابعتك من «طابعات أخرى» في القائمة.', 'No label printer was detected automatically. Choose your printer from Other printers in the list.');
+      case 'no-printers': return L('لا توجد طابعات مثبتة. ثبّت تعريف الطابعة ثم اضغط تحديث الطابعات.', 'No printers are installed. Install the printer driver, then tap Refresh printers.');
+      case 'saved-other': return L('تستخدم الطابعة التي اخترتها. طابعات الإيصالات (58/80 مم) لا تظهر هنا.', 'Using your chosen printer. Receipt printers (58/80 mm) are not shown here.');
+      case 'auto-single':
+      case 'saved-label': return L('طابعة الملصقات جاهزة. يمكنك تغييرها من القائمة. طابعات الإيصالات لا تظهر هنا.', 'Label printer is ready. You can change it from the list. Receipt printers are not shown here.');
+      default: return L('اختر طابعة الملصقات من القائمة. طابعات الإيصالات لا تظهر هنا.', 'Choose the label printer from the list. Receipt printers are not shown here.');
+    }
+  };
+  const fillPrinterSelect = () => {
+    if (!desktop) return;
+    const sel = document.getElementById('lb-printer');
+    const hint = document.getElementById('lb-printer-hint');
+    if (!sel) return;
+    if (!sysLoaded) {
+      sel.innerHTML = `<option value="">${sysLoading ? L('جار قراءة الطابعات...', 'Reading printers...') : L('اختر طابعة الملصقات', 'Choose label printer')}</option>`;
+      sel.value = '';
+      if (hint) hint.textContent = sysError
+        ? L('تعذر قراءة قائمة الطابعات. اضغط تحديث الطابعات.', 'Could not read the printer list. Tap Refresh printers.')
+        : (sysLoading ? L('جار قراءة طابعات Windows...', 'Reading Windows printers...') : L('جار تحميل قائمة الطابعات...', 'Loading the printer list...'));
+      return;
+    }
+    const choice = labelPrinterChoices(sysPrinters, cfg.printer, getWindowsPrinter?.() || '');
+    if (choice.chosen !== cfg.printer) { cfg.printer = choice.chosen; persist(); }
+    const options = [`<option value="">${L('اختر طابعة الملصقات', 'Choose label printer')}</option>`];
+    if (choice.label.length) {
+      options.push(`<optgroup label="${esc(L('طابعات الملصقات', 'Label printers'))}">`);
+      for (const p of choice.label) {
+        options.push(`<option value="${esc(p.name)}">${esc(p.displayName || p.name)}${p.active === false ? ` (${L('غير جاهزة', 'not ready')})` : ''}</option>`);
+      }
+      options.push('</optgroup>');
+    }
+    if (choice.other.length) {
+      options.push(`<optgroup label="${esc(L('طابعات أخرى — اختر طابعتك إذا لم تُكتشف', 'Other printers — choose yours if not detected'))}">`);
+      for (const p of choice.other) {
+        const tag = p.kind === 'a4' ? ` (${L('A4', 'A4')})` : '';
+        options.push(`<option value="${esc(p.name)}">${esc(p.displayName || p.name)}${tag}</option>`);
+      }
+      options.push('</optgroup>');
+    }
+    sel.innerHTML = options.join('');
+    sel.value = cfg.printer || '';
+    if (hint) hint.textContent = printerHint(choice);
+  };
+  const loadSystemPrinters = async (force = false) => {
+    if (!desktop || sysLoading || (sysLoaded && !force)) { fillPrinterSelect(); return; }
+    sysLoading = true; sysError = '';
+    fillPrinterSelect();
+    try {
+      const res = await listWindowsPrinters();
+      if (!res?.ok) throw new Error(res?.error || L('تعذر قراءة قائمة الطابعات.', 'Could not read the printer list.'));
+      sysPrinters = Array.isArray(res.printers) ? res.printers : [];
+      sysLoaded = true;
+    } catch (e) {
+      sysPrinters = [];
+      sysLoaded = false;
+      sysError = e?.message || L('تعذر قراءة قائمة الطابعات.', 'Could not read the printer list.');
+    }
+    sysLoading = false;
+    fillPrinterSelect();
+  };
 
+  const shownProducts = () => products.filter((p) => !query || `${p.name_ar} ${p.name_en} ${p.barcode}`.toLowerCase().includes(query.toLowerCase()));
+  const listRowsHtml = (list) => list.slice(0, 200).map((p) => `<label class="row"><input type="checkbox" data-lb-id="${p.id}" ${pick.has(p.id) ? 'checked' : ''}>\n            <span>${esc(ar ? p.name_ar : p.name_en || p.name_ar)} ${p.barcode ? '' : `<small class="muted">${L('بلا باركود', 'no barcode')}</small>`}</span></label>`).join('');
   const render = () => {
-    const shown = products.filter((p) => !query || `${p.name_ar} ${p.name_en} ${p.barcode}`.toLowerCase().includes(query.toLowerCase()));
+    const shown = shownProducts();
     const first = products.find((p) => pick.has(p.id)) || products[0];
     const presetOptions = [
       ...Object.keys(LABEL_PRESETS).map((k) => `<option value="${k}" ${cfg.preset === k ? 'selected' : ''}>${k.replace('x', ' × ')} mm</option>`),
@@ -178,8 +289,11 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
             <label class="field"><span>${L('المسافة بين الملصقات (مم) - A4', 'Space between labels (mm) - A4')}</span><input id="lb-gap" type="number" min="0" max="30" step="0.5" value="${cfg.gap}"></label>
             <label class="field"><span>${L('الطباعة', 'Output')}</span><select id="lb-layout"><option value="roll" ${cfg.layout === 'roll' ? 'selected' : ''}>${L('رول ملصقات', 'Label roll')}</option><option value="sheet" ${cfg.layout === 'sheet' ? 'selected' : ''}>${L('ورقة A4', 'A4 sheet')}</option></select></label>
             <label class="field"><span>${L('عدد النسخ لكل صنف', 'Copies per item')}</span><input id="lb-copies" type="number" min="1" max="${MAX_COPIES}" value="${cfg.copies}"></label>
-            ${isDesktopPOS() ? `<label class="field"><span>${L('طابعة الملصقات', 'Label printer')}</span><select id="lb-printer"><option value="">${L('اختر طابعة الملصقات', 'Choose label printer')}</option></select></label>
-            <p class="muted" id="lb-printer-hint" style="font-size:11.5px;margin:-6px 0 8px">${L('طابعات الملصقات فقط تظهر هنا. لا تُستخدم طابعة الإيصالات للملصقات.', 'Only label printers are listed here. A receipt printer is not used for labels.')}</p>` : ''}
+            ${desktop ? `<div style="grid-column:1/-1">
+              <label class="field"><span>${L('طابعة الملصقات', 'Label printer')}</span><select id="lb-printer"><option value="">${L('اختر طابعة الملصقات', 'Choose label printer')}</option></select></label>
+              <p class="muted" id="lb-printer-hint" style="font-size:11.5px;margin:-4px 0 6px">${L('جار تحميل قائمة الطابعات...', 'Loading the printer list...')}</p>
+              <button type="button" class="btn line sm" id="lb-printer-refresh">${L('تحديث الطابعات', 'Refresh printers')}</button>
+            </div>` : ''}
           </div>
           <label class="row"><input type="checkbox" id="lb-name" ${cfg.name ? 'checked' : ''}> <span>${L('اسم الصنف', 'Item name')}</span></label>
           <label class="row"><input type="checkbox" id="lb-both" ${cfg.both ? 'checked' : ''}> <span>${L('عربي وإنجليزي معاً', 'Arabic and English together')}</span></label>
@@ -195,7 +309,7 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
         <div>
           <input id="lb-search" placeholder="${L('بحث عن صنف', 'Search items')}" value="${esc(query)}" style="width:100%;margin-bottom:8px">
           <div class="row" style="margin-bottom:6px"><button class="btn line sm" id="lb-all">${L('تحديد الظاهر', 'Select shown')}</button><button class="btn line sm" id="lb-none">${L('إلغاء التحديد', 'Clear')}</button><b id="lb-count">${pick.size}</b></div>
-          <div class="lb-list">${shown.slice(0, 200).map((p) => `<label class="row"><input type="checkbox" data-lb-id="${p.id}" ${pick.has(p.id) ? 'checked' : ''}>\n            <span>${esc(ar ? p.name_ar : p.name_en || p.name_ar)} ${p.barcode ? '' : `<small class="muted">${L('بلا باركود', 'no barcode')}</small>`}</span></label>`).join('')}</div>
+          <div class="lb-list" id="lb-list">${listRowsHtml(shown)}</div>
         </div>
       </div>
       <div class="row" style="margin-top:14px">
@@ -204,26 +318,7 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
         <button class="btn line" id="lb-close">${L('إغلاق', 'Close')}</button>
       </div>`, 'wide');
     bind();
-    const printerSelect = document.getElementById('lb-printer');
-    if (printerSelect) {
-      listWindowsPrinters().then((res) => {
-        const sel = document.getElementById('lb-printer');
-        if (!sel || !res?.ok) return;
-        const labelsOnly = (res.printers || []).filter((p) => p.kind === 'label');
-        for (const p of labelsOnly) {
-          const option = document.createElement('option');
-          option.value = p.name;
-          option.textContent = p.displayName || p.name;
-          sel.appendChild(option);
-        }
-        // An old saved receipt printer must not be used for labels.
-        if (cfg.printer && !labelsOnly.some((p) => p.name === cfg.printer)) cfg.printer = '';
-        if (!cfg.printer && labelsOnly.length === 1) cfg.printer = labelsOnly[0].name;
-        sel.value = cfg.printer || '';
-        const hint = document.getElementById('lb-printer-hint');
-        if (hint && !labelsOnly.length) hint.textContent = L('لم يتم العثور على طابعة ملصقات. ثبّت تعريف طابعة الملصقات في Windows ثم أعد فتح هذه النافذة.', 'No label printer was found. Install the label printer driver in Windows, then open this window again.');
-      }).catch(() => {});
-    }
+    fillPrinterSelect();
   };
   const read = () => {
     const presetEl = document.getElementById('lb-preset');
@@ -244,17 +339,34 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
     cfg.copies = Math.max(1, Math.min(MAX_COPIES, Math.round(Number(document.getElementById('lb-copies').value)) || 1));
     for (const k of ['name', 'both', 'price', 'barcode', 'store']) cfg[k] = document.getElementById(`lb-${k}`).checked;
     const printerEl = document.getElementById('lb-printer');
-    if (printerEl) cfg.printer = printerEl.value;
-    try { localStorage.setItem('label_cfg', JSON.stringify(cfg)); } catch { /* keep in memory */ }
+    // Keep the saved printer while the Windows list is still loading.
+    if (printerEl && sysLoaded) cfg.printer = String(printerEl.value || '').trim();
+    persist();
   };
   const labelError = (res) => {
     const byCode = {
-      choose_label_printer: L('اختر طابعة الملصقات من خانة طابعة الملصقات.', 'Choose a label printer in the Label printer box.'),
-      no_label_printer: L('لم يتم العثور على طابعة ملصقات. ثبّت تعريف طابعة الملصقات في Windows.', 'No label printer found. Install the label printer driver in Windows.'),
+      choose_label_printer: L('اختر طابعة الملصقات من قائمة طابعة الملصقات.', 'Choose your label printer in the Label printer list.'),
+      no_label_printer: L('لم يتم اكتشاف طابعة ملصقات. اختر طابعتك من قائمة طابعة الملصقات.', 'No label printer was detected. Choose your printer in the Label printer list.'),
+      label_printer_offline: L('طابعة الملصقات غير جاهزة. شغّلها أو اختر طابعة أخرى من القائمة.', 'The label printer is not ready. Turn it on or choose another printer from the list.'),
       label_needs_label_printer: L('الطابعة المختارة طابعة إيصالات ولا تُستخدم للملصقات. اختر طابعة ملصقات.', 'The selected printer is a receipt printer and is not used for labels. Choose a label printer.'),
       receipt_needs_receipt_printer: L('الطابعة المختارة طابعة ملصقات ولا تُستخدم للإيصالات. اختر طابعة إيصالات.', 'The selected printer is a label printer and is not used for receipts. Choose a receipt printer.'),
     };
     return byCode[res?.code] || res?.error || L('تعذرت الطباعة. راجع الطابعة في إعدادات Windows.', 'The print did not start. Check the printer in Windows settings.');
+  };
+  const printerErrorCodes = ['choose_label_printer', 'no_label_printer', 'label_printer_offline'];
+  const focusPrinterSelect = () => {
+    const sel = document.getElementById('lb-printer');
+    if (!sel) return;
+    sel.focus();
+    sel.scrollIntoView?.({ block: 'center' });
+  };
+  const requireLabelPrinter = () => {
+    if (!desktop || cfg.printer || !sysLoaded) return true;
+    const choice = labelPrinterChoices(sysPrinters, cfg.printer, getWindowsPrinter?.() || '');
+    if (choice.chosen) { cfg.printer = choice.chosen; persist(); fillPrinterSelect(); return true; }
+    toast(printerHint(choice), true);
+    focusPrinterSelect();
+    return false;
   };
   const sendToPrinter = async (labelsHtml, single = false) => {
     const sheet = cfg.layout === 'sheet' && !single;
@@ -269,7 +381,10 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
           jobKind: 'label',
         });
         if (res?.ok) toast(single ? L('تم إرسال الملصق التجريبي للطباعة', 'Test label sent to the printer') : L('تم إرسال الملصقات للطباعة', 'Labels sent to the printer'));
-        else toast(labelError(res), true);
+        else {
+          toast(labelError(res), true);
+          if (printerErrorCodes.includes(res?.code)) focusPrinterSelect();
+        }
         return;
       }
       // Plain web page: print in a hidden frame, so pop-up blockers never stop it.
@@ -286,6 +401,7 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
     read();
     const chosen = products.filter((p) => pick.has(p.id));
     if (!chosen.length) { toast(L('اختر صنفاً واحداً على الأقل', 'Select at least one item'), true); return; }
+    if (!requireLabelPrinter()) return;
     const total = chosen.length * cfg.copies;
     if (total > MAX_JOB_LABELS) {
       toast(L(`عدد الملصقات ${total} أكبر من الحد الأقصى (${MAX_JOB_LABELS}). قلل النسخ أو الأصناف.`, `This job has ${total} labels, over the limit of ${MAX_JOB_LABELS}. Reduce copies or items.`), true);
@@ -299,11 +415,18 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
     read();
     const testProduct = products.find((p) => pick.has(p.id)) || products[0];
     if (!testProduct) { toast(L('أضف صنفاً أولاً', 'Add an item first'), true); return; }
+    if (!requireLabelPrinter()) return;
     render();
     await sendToPrinter(labelHtml(testProduct), true);
   };
   const bind = () => {
-    document.querySelectorAll('.lb-grid select, .lb-grid input[type=checkbox]:not([data-lb-id]), #lb-copies').forEach((el) => el.addEventListener('change', () => {
+    document.getElementById('lb-printer')?.addEventListener('change', (e) => {
+      cfg.printer = String(e.target.value || '').trim();
+      persist();
+      fillPrinterSelect();
+    });
+    document.getElementById('lb-printer-refresh')?.addEventListener('click', () => loadSystemPrinters(true));
+    document.querySelectorAll('.lb-grid select:not(#lb-printer), .lb-grid input[type=checkbox]:not([data-lb-id]), #lb-copies').forEach((el) => el.addEventListener('change', () => {
       if (el.id === 'lb-w' || el.id === 'lb-h') {
         const presetEl = document.getElementById('lb-preset');
         if (presetEl) presetEl.value = 'custom';
@@ -317,15 +440,21 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
       }
       read(); render();
     }));
-    document.querySelectorAll('[data-lb-id]').forEach((el) => el.addEventListener('change', () => {
+    const wireList = () => document.querySelectorAll('[data-lb-id]').forEach((el) => el.addEventListener('change', () => {
       const id = Number(el.dataset.lbId); if (el.checked) pick.add(id); else pick.delete(id);
       document.getElementById('lb-count').textContent = pick.size;
       const first = products.find((p) => pick.has(p.id));
       if (first) document.getElementById('lb-preview').innerHTML = labelHtml(first);
     }));
-    document.getElementById('lb-search').addEventListener('change', (e) => { read(); query = e.target.value; render(); });
+    wireList();
+    document.getElementById('lb-search').addEventListener('input', (e) => {
+      query = e.target.value;
+      const list = document.getElementById('lb-list');
+      if (list) list.innerHTML = listRowsHtml(shownProducts());
+      wireList();
+    });
     document.getElementById('lb-all').addEventListener('click', () => {
-      products.filter((p) => !query || `${p.name_ar} ${p.name_en} ${p.barcode}`.toLowerCase().includes(query.toLowerCase())).forEach((p) => pick.add(p.id)); read(); render();
+      shownProducts().forEach((p) => pick.add(p.id)); read(); render();
     });
     document.getElementById('lb-none').addEventListener('click', () => { pick.clear(); read(); render(); });
     document.getElementById('lb-close').addEventListener('click', closeModal);
@@ -340,4 +469,5 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
     @media(max-width:720px){.lb-grid{grid-template-columns:1fr}}`;
   document.head.appendChild(style);
   render();
+  if (desktop) loadSystemPrinters();
 }
