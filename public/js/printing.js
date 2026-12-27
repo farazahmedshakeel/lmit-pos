@@ -84,6 +84,29 @@ export async function printWithWindowsPrinter(html, { deviceName, widthMm = 80, 
   } catch (e) { return { ok: false, error: e?.message || 'The printer did not accept the job.' }; }
 }
 
+// Chrome drops @page { size: 72mm auto } because a length followed by "auto"
+// is not valid CSS. Measure the finished document and use a real height so
+// thermal receipts and reports print on the roll width, not on A4.
+export function fitAutoPageHeight(doc) {
+  if (!doc) return;
+  const styles = Array.from(doc.querySelectorAll('style'));
+  const test = /@page\s*\{[^}]*?size:\s*[\d.]+mm\s+auto\b/i;
+  if (!styles.some((s) => test.test(s.textContent || ''))) return;
+  const body = doc.body;
+  const root = doc.documentElement;
+  if (!body || !root) return;
+  const rect = body.getBoundingClientRect ? body.getBoundingClientRect() : { height: 0 };
+  const px = Math.max(root.scrollHeight || 0, body.scrollHeight || 0, body.offsetHeight || 0, rect.height || 0);
+  if (!(px > 0)) return;
+  const heightMm = Math.max(20, Math.ceil((px * 25.4) / 96) + 2);
+  const replace = /(@page\s*\{[^}]*?size:\s*)([\d.]+)mm\s+auto\b/gi;
+  for (const s of styles) {
+    const css = s.textContent || '';
+    if (!test.test(css)) continue;
+    s.textContent = css.replace(replace, `$1$2mm ${heightMm}mm`);
+  }
+}
+
 // Print an HTML document from a hidden frame. This opens the normal print dialog
 // in web browsers without a pop-up window, so pop-up blockers cannot stop it.
 export function printHtmlInFrame(html) {
@@ -108,14 +131,16 @@ export function printHtmlInFrame(html) {
     if (!doc) { cleanup(); return; }
     doc.open(); doc.write(clean); doc.close();
     const fw = frame.contentWindow;
-    const run = () => {
+    const run = async () => {
       // Wait briefly for styles and fonts to lay out, then print once.
+      try { await Promise.race([doc.fonts?.ready || Promise.resolve(), new Promise((r) => setTimeout(r, 1200))]); } catch { /* ignore */ }
+      try { fitAutoPageHeight(doc); } catch { /* ignore */ }
       setTimeout(() => {
         try { fw.addEventListener('afterprint', cleanup, { once: true }); } catch { /* ignore */ }
         try { fw.focus(); fw.print(); } catch { /* ignore */ }
         // Some browsers do not fire afterprint. Remove the hidden frame later.
         timer = setTimeout(cleanup, 60000);
-      }, 250);
+      }, 150);
     };
     if (doc.readyState === 'complete') run();
     else frame.addEventListener('load', run, { once: true });
