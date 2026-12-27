@@ -225,11 +225,13 @@ export function initPrinting(ctx) {
     const branch = (state.branches || []).find((b) => b.id === state.branchId);
     const years = (name) => String(name || '');
     void years;
+    const receipt = state.settings.receipt || {};
     return {
       name: seller.name || 'SnS POS',
       branch: seller.branch_name || branch?.name || '',
-      address: seller.address || '',
-      phone: store.phone || '',
+      address: seller.address || [seller.street, seller.district, seller.city].filter(Boolean).join('، '),
+      phone: receipt.phone || seller.phone || store.phone || '',
+      email: seller.email || store.email || '',
       vat: seller.vat || '',
       crn: seller.crn || '',
     };
@@ -281,7 +283,17 @@ export function initPrinting(ctx) {
       footer: showThanks ? thanksText : '',
       footer2: '',
       footer_align: ['left', 'right'].includes(receipt.thank_you_pos) ? receipt.thank_you_pos : 'center',
-      store: storeBlock(),
+      store: (() => {
+        const s = storeBlock();
+        return {
+          ...s,
+          address: receipt.show_address === false ? '' : s.address,
+          phone: receipt.show_phone === false ? '' : s.phone,
+          email: receipt.show_email === false ? '' : s.email,
+          vat: receipt.show_vat_no === false ? '' : s.vat,
+          crn: receipt.show_crn === false ? '' : s.crn,
+        };
+      })(),
       invoice: { number: sale.number || '', iso: sale.iso || '' },
       hijri: receipt.show_hijri !== false ? sale.hijri || '' : '',
       meta,
@@ -353,7 +365,7 @@ export function initPrinting(ctx) {
       kind: 'kitchen_ticket',
       lang,
       title: ticket?.title || (lang === 'ar' ? 'تذكرة المطبخ' : 'KITCHEN TICKET'),
-      store: { ...storeBlock(), address: '', phone: '', vat: '', crn: '' },
+      store: { ...storeBlock(), address: '', phone: '', email: '', vat: '', crn: '' },
       invoice: { number: ticket?.number || '', iso: new Date().toISOString() },
       meta: ticket?.meta || [],
       items: ticket?.items || [],
@@ -381,6 +393,7 @@ export function initPrinting(ctx) {
     if (s.branch) text(s.branch, { align: 'center' });
     if (s.address) text(s.address, { align: 'center' });
     if (s.phone) text(`${ar ? 'هاتف' : 'Tel'}: ${s.phone}`, { align: 'center' });
+    if (s.email) text(s.email, { align: 'center' });
     if (s.vat) text(`${ar ? 'الرقم الضريبي' : 'VAT'}: ${s.vat}`, { align: 'center' });
     if (s.crn) text(`${ar ? 'السجل التجاري' : 'CR'}: ${s.crn}`, { align: 'center' });
     text('------------------------------------------------');
@@ -429,6 +442,7 @@ export function initPrinting(ctx) {
     if (s.branch) text(s.branch, { align: 'center' });
     if (s.address) text(s.address, { align: 'center' });
     if (s.phone) text(`${ar ? 'هاتف' : 'Tel'}: ${s.phone}`, { align: 'center' });
+    if (s.email) text(s.email, { align: 'center' });
     if (s.vat) text(`${ar ? 'الرقم الضريبي' : 'VAT'}: ${s.vat}`, { align: 'center' });
     if (s.crn) text(`${ar ? 'السجل التجاري' : 'CR'}: ${s.crn}`, { align: 'center' });
     text('------------------------------------------------');

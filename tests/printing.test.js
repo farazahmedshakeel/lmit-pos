@@ -203,6 +203,37 @@ test('sale receipt respects the thank-you toggle and alignment', () => {
   assert.match(epos, /<alignment align="right"\/><text >شكراً لزيارتكم/);
 });
 
+test('network receipts use receipt contact, composed address and display toggles', () => {
+  const state = {
+    lang: 'en',
+    settings: {
+      seller: { name: 'Shop', street: 'King St', district: 'Olaya', city: 'Riyadh', vat: '300000000000003' },
+      store: { phone: '0110000000', email: 'store@example.com' },
+      receipt: { phone: '0501112222', show_phone: true, show_address: true, show_email: true },
+    },
+    branches: [],
+  };
+  const svc = initPrinting({ state, api: async () => ({}), toast() {} });
+  const sale = { number: 'S-1', iso: '', gross: 115, discount: 0, net: 100, vat: 15, total: 115, payment: 'cash' };
+  let doc = svc.buildSaleDoc(sale, []);
+  assert.equal(doc.store.phone, '0501112222');
+  assert.equal(doc.store.address, 'King St، Olaya، Riyadh');
+  assert.equal(doc.store.email, 'store@example.com');
+  for (const xml of [svc.eposXml(doc, { copies: 1 }), svc.starXml(doc, { copies: 1 })]) {
+    assert.ok(xml.includes('0501112222'));
+    assert.ok(xml.includes('store@example.com'));
+  }
+  state.settings.receipt.show_phone = false;
+  state.settings.receipt.show_address = false;
+  state.settings.receipt.show_email = false;
+  state.settings.receipt.show_vat_no = false;
+  doc = svc.buildSaleDoc(sale, []);
+  assert.equal(doc.store.phone, '');
+  assert.equal(doc.store.address, '');
+  assert.equal(doc.store.email, '');
+  assert.equal(doc.store.vat, '');
+});
+
 test('register reports use the footer for the report language', () => {
   const state = {
     lang: 'en',

@@ -3259,6 +3259,7 @@ function receiptHtml(sale, items, settings) {
   const customer = sale.customer_id ? (state.customers || []).find((c) => c.id === sale.customer_id) : null;
   const branch = (state.branches || []).find((b) => b.id === sale.branch_id);
   const logo = seller.logo;
+  const email = seller.email || settings.store?.email || '';
   const invoiceNo = sale.draft ? rt('pos_draft') : sale.number;
   const nameOf = (i) => lang === 'ar' ? i.name_ar : i.name_en || i.name_ar;
   const align = ['start', 'end'].includes(r.align) ? r.align : 'center';
@@ -3294,7 +3295,7 @@ function receiptHtml(sale, items, settings) {
     const contact = [
       r.show_address && address ? `<div>${esc(address)}</div>` : '',
       r.show_phone && phone ? `<div dir="ltr">${esc(phone)}</div>` : '',
-      r.show_email && seller.email ? `<div dir="ltr">${esc(seller.email)}</div>` : '',
+      r.show_email && email ? `<div dir="ltr">${esc(email)}</div>` : '',
     ].filter(Boolean).join('');
     const legalA4 = [
       r.show_vat_no && seller.vat ? `<span>${esc(rt('vat_no'))}: <bdi dir="ltr">${esc(seller.vat)}</bdi></span>` : '',
@@ -3367,10 +3368,10 @@ function receiptHtml(sale, items, settings) {
       ${r.show_logo && logo ? `<div class="r-logo"><img src="${esc(logo)}" alt="${esc(seller.name || '')}"></div>` : ''}
       <div class="r-name">${esc(seller.name || '')}</div>
       ${(lang === 'ar' ? r.header_ar : r.header_en) ? `<div class="r-tag">${esc(lang === 'ar' ? r.header_ar : r.header_en)}</div>` : ''}
-      ${(r.show_address && address) || (r.show_phone && phone) || (r.show_email && seller.email) ? `<div class="r-contact">
+      ${(r.show_address && address) || (r.show_phone && phone) || (r.show_email && email) ? `<div class="r-contact">
         ${r.show_address && address ? `<div>${esc(address)}</div>` : ''}
         ${r.show_phone && phone ? `<div dir="ltr">${esc(phone)}</div>` : ''}
-        ${r.show_email && seller.email ? `<div dir="ltr">${esc(seller.email)}</div>` : ''}
+        ${r.show_email && email ? `<div dir="ltr">${esc(email)}</div>` : ''}
       </div>` : ''}
       ${legal ? `<div class="r-legal">${legal}</div>` : ''}
     </div>
@@ -4244,8 +4245,6 @@ async function returnForm(saleId) {
   const items = res.items || [];
   const nameOf = (i) => (state.lang === 'ar' ? i.name_ar : i.name_en || i.name_ar);
   // A sale-level discount lowers the paid amount, so show and refund the paid price.
-  const saleRatio = res.sale?.gross > 0 ? res.sale.total / res.sale.gross : 1;
-  const refundUnit = (i) => Math.round((Number(i.price) || 0) * saleRatio);
   const isCreditSale = res.sale?.payment === 'credit';
   // Quantities already returned per product, so the form never offers more than is left.
   const soldByProduct = new Map();
@@ -4256,6 +4255,32 @@ async function returnForm(saleId) {
     cur.value += Math.round(Number(it.line_total ?? (Number(it.price) || 0) * (Number(it.qty) || 0))) || 0;
     soldByProduct.set(key, cur);
   }
+  // Share the exact sale total across products, the same way the server does,
+  // so a discounted sale with several products never shows a total off by one halala.
+  const paidByProduct = (() => {
+    const target = Number(res.sale?.total) || 0;
+    const list = [...soldByProduct.entries()].sort((a, b) => a[0] - b[0])
+      .map(([id, v]) => ({ id, weight: Number(v.value) || 0 }));
+    const out = new Map();
+    if (!list.length) return out;
+    const totalWeight = list.reduce((sum, g) => sum + g.weight, 0);
+    if (totalWeight <= 0) { for (const g of list) out.set(g.id, 0); out.set(list[0].id, target); return out; }
+    const parts = list.map((g) => {
+      const exact = (target * g.weight) / totalWeight;
+      const base = Math.floor(exact);
+      return { id: g.id, base, frac: exact - base };
+    });
+    let left = target - parts.reduce((sum, p) => sum + p.base, 0);
+    parts.sort((a, b) => b.frac - a.frac || a.id - b.id);
+    for (let i = 0; i < parts.length && left > 0; i++, left--) parts[i].base += 1;
+    for (const p of parts) out.set(p.id, p.base);
+    return out;
+  })();
+  const refundUnit = (i) => {
+    const key = Number(i.product_id);
+    const sold = soldByProduct.get(key);
+    return sold && sold.qty > 0 ? Math.round((paidByProduct.get(key) || 0) / sold.qty) : 0;
+  };
   const returnedByProduct = new Map();
   for (const ri of res.return_items || []) {
     const key = Number(ri.product_id);
@@ -4324,7 +4349,7 @@ async function returnForm(saleId) {
       const returned = returnedByProduct.get(pid) || { qty: 0, value: 0 };
       const done = Math.min(sold.qty, returned.qty + qty);
       // Same cumulative calculation as the server, so the shown total is exact.
-      sum += Math.max(0, Math.round((sold.value * saleRatio * done) / sold.qty) - returned.value);
+      sum += Math.max(0, Math.round(((paidByProduct.get(pid) || 0) * done) / sold.qty) - returned.value);
     }
     return sum;
   };
@@ -5335,7 +5360,7 @@ function partyView(kind) {
   const q = state.partyQuery || '';
   const list = rows.filter((r) => !q || `${r.name} ${r.phone || ''}`.toLowerCase().includes(q.toLowerCase()));
   return `
-    ${pageHead(t(kind), can(credit ? 'customers.balance' : 'purchases.manage') || can('products.manage')
+    ${pageHead(t(kind), (credit ? (can('customers.balance') || can('products.manage')) : can('purchases.manage'))
       ? `<button class="btn sm" id="party-add">${t(credit ? 'add_customer' : 'add_supplier')}</button>` : '')}
     <div class="card">
       <div class="row" style="margin-bottom:12px">
@@ -5354,7 +5379,7 @@ function partyView(kind) {
           <td class="row" style="justify-content:flex-end">
             <button class="btn line sm" data-st="${r.id}">${t('statement')}</button>
             ${can(credit ? 'customers.balance' : 'purchases.manage') ? `<button class="btn line sm" data-pay="${r.id}">${t('pay')}</button>` : ''}
-            <button class="btn line sm" data-edit="${r.id}">${t('edit')}</button>
+            ${(credit ? (can('customers.balance') || can('products.manage')) : can('purchases.manage')) ? `<button class="btn line sm" data-edit="${r.id}">${t('edit')}</button>` : ''}
           </td></tr>`; }).join('') : emptyRow(credit ? 5 : 4)}</tbody>
       </table>
     </div>`;
@@ -5729,7 +5754,11 @@ async function handoverForm(done) {
   const ar = state.lang === 'ar';
   if (!s) { toast(ar ? 'افتح الصندوق أولاً.' : 'Open the register first.', true); return; }
   let employees = [];
-  try { const info = await api('GET', '/api/state'); employees = (info.employees || []).filter((e) => e.name !== s.employee); } catch { /* ignore */ }
+  try {
+    const info = await api('GET', '/api/state');
+    const sessionBranch = Number(s.branch_id || state.branchId);
+    employees = (info.employees || []).filter((e) => e.name !== s.employee && Number(e.branch_id) === sessionBranch);
+  } catch { /* ignore */ }
   openModal(`<h2>${ar ? 'تسليم الصندوق لموظف آخر' : 'Cashier handover'}</h2>
     <p class="muted" style="font-size:12.5px">${ar ? 'ينتقل الصندوق المفتوح إلى الموظف المختار مع توثيق عدّ النقد. تستمر الفواتير في نفس جلسة الصندوق.' : 'The open register moves to the chosen employee with a documented cash count. Sales continue in the same register session.'}</p>
     <div class="err" id="ho-err" hidden></div>
@@ -5892,7 +5921,7 @@ function viewBranches() {
   const rows = state.branches || [];
   return `
     ${pageHead(t('branches'), `<div class="row">
-      ${can('inventory.transfer') ? `<button class="btn line sm" id="br-transfer">${t('transfer')}</button>` : ''}
+      ${can('inventory.transfer') && !state.user?.branchId ? `<button class="btn line sm" id="br-transfer">${t('transfer')}</button>` : ''}
       ${can('settings.manage') ? `<button class="btn sm" id="br-add">${t('new_branch')}</button>` : ''}
     </div>`)}
     <div class="card"><table class="list">
