@@ -2,9 +2,13 @@
 // Kept separate from main.js (which loads Electron) so tests can import it.
 
 // Label printers of any brand, including generic and no-name drivers.
-const LABEL_RE = /(label|sticker|barcode|waybill|shipping|courier|parcel|postage|price\s*tag|\btag\s*printer\b|zebra|zdesigner|zd[0-9]{2,3}|gk420|gt800|gx[0-9]{3}|zt[0-9]{3}|lp[-\s]?2844|godex|argox|datamax|oneil|printronix|intermec|pc43|pc61|pd43|\bsato\b|cl4nx|dymo|brother\s*(?:ql|td)|ql[-\s]?[0-9]{3,4}|td[-\s]?(?:2|4)[0-9]{3}|\btsc\b|ttp[-\s]?[0-9]{3,4}|\bte[-\s]?[0-9]{3}\b|slp[-\s]?[a-z0-9]|bixolon\s*(?:xd|xt|xl)|xp[-\s]?(?:dt|tt)[0-9]{2,3}|xp[-\s]?(?:235|237|247|303|323|350|365|370|410|420|427|460|470|490)[a-z]?|gp[-\s]?(?:1[0-9]{3}|2[0-9]{3}|3[0-9]{3})|rongta\s*rp[-\s]?4[0-9]{2}|hprt\s*(?:sl[-\s]?42|n41)|sl[-\s]?42[a-z]*|\b(?:idprt|idp[-\s]?[0-9]{3})\b|munbyn|rollo|phomemo|niimbot|makeid|gainscha|zjiang|beeprt|netum|polono|jadens|nelko|arkscan|honeywell|citizen\s*cl[-\s]?s|cl[-\s]?s[0-9]{3}|toshiba\s*b[-\s]?(?:ex|sx|fv)|\bb[-\s](?:ex|sx|fv)[0-9]|epson\s*tm[-\s]?[lc][0-9]{2,4}|tm[-\s]?[lc][0-9]{2,4}|labelworks|\blw[-\s]?[0-9]{3,4}|4\s*[x×]\s*6|6\s*[x×]\s*4|100\s*[x×]\s*(?:100|120|150|180)|38\s*[x×]\s*25|40\s*[x×]\s*30|50\s*[x×]\s*(?:25|30|40)|58\s*[x×]\s*40|60\s*[x×]\s*40|70\s*[x×]\s*40)/i;
-const RECEIPT58_RE = /(58\s*mm|58mm|rp58|xp-?58|tm-?m10|tm[-\s]?p(?:20|60)|hprt\s*tp[-\s]?58|mobile\s*printer|portable)/i;
-const RECEIPT80_RE = /(80\s*mm|80mm|receipt|thermal|\bpos\b|epson|tm[- ]?[a-z]|xprinter|xp-?|rongta|rp80|gprinter|gp-?80|bixolon|srp-?|sunmi|\bstar\b|tsp\d|citizen|ct-?s|zebra|godex|hprt|tp[-\s]?80)/i;
+const LABEL_RE = /(label|sticker|barcode|waybill|shipping|courier|parcel|postage|price\s*tag|\btag\s*printer\b|zebra|zdesigner|zd[0-9]{2,3}|gk420|gt800|gx[0-9]{3}|zt[0-9]{3}|lp[-\s]?2844|godex|argox|datamax|oneil|printronix|intermec|pc43|pc61|pd43|\bsato\b|cl4nx|dymo|brother\s*(?:ql|td)|ql[-\s]?[0-9]{3,4}|td[-\s]?(?:2|4)[0-9]{3}|\btsc\b|ttp[-\s]?[0-9]{3,4}|\bte[-\s]?[0-9]{3}\b|slp[-\s]?[a-z0-9]|bixolon\s*(?:xd|xt|xl)|xp[-\s]?(?:dt|tt)[0-9]{2,3}|xp[-\s]?(?:2|3|4|7)[0-9]{2,3}[a-z]?|gp[-\s]?(?:1[0-9]{3}|2[0-9]{3}|3[0-9]{3})|rongta\s*rp[-\s]?4[0-9]{2}|hprt\s*(?:sl[-\s]?42|n41)|sl[-\s]?42[a-z]*|\b(?:idprt|idp[-\s]?[0-9]{3})\b|munbyn|rollo|phomemo|niimbot|makeid|gainscha|zjiang|beeprt|netum|polono|jadens|nelko|arkscan|honeywell|citizen\s*cl[-\s]?s|cl[-\s]?s[0-9]{3}|toshiba\s*b[-\s]?(?:ex|sx|fv)|\bb[-\s](?:ex|sx|fv)[0-9]|epson\s*tm[-\s]?[lc][0-9]{2,4}|tm[-\s]?[lc][0-9]{2,4}|labelworks|\blw[-\s]?[0-9]{3,4}|4\s*[x×]\s*6|6\s*[x×]\s*4|100\s*[x×]\s*(?:100|120|150|180)|38\s*[x×]\s*25|40\s*[x×]\s*30|50\s*[x×]\s*(?:25|30|40)|58\s*[x×]\s*40|60\s*[x×]\s*40|70\s*[x×]\s*40)/i;
+// Use explicit receipt names and sizes only. Generic words like "thermal",
+// "POS", "portable" or "mobile printer" can belong to an unknown label
+// printer. Keep those printers as "other" so the user can choose them
+// manually in the Label designer.
+const RECEIPT58_RE = /(58\s*mm|58mm|rp58|xp-?58|tm-?m10|tm[-\s]?p(?:20|60)|hprt\s*tp[-\s]?58)/i;
+const RECEIPT80_RE = /(80\s*mm|80mm|receipt|epson|tm[- ]?[a-z]|xprinter|xp-?|rongta|rp80|gprinter|gp-?80|bixolon|srp-?|sunmi|\bstar\b|tsp\d|citizen|ct-?s|zebra|godex|hprt|tp[-\s]?80)/i;
 const A4_RE = /(a4|laser|office|pdf|inkjet|deskjet|pixma|laserjet|officejet|onenote|xps|fax)/i;
 
 function rankPrinter(p = {}) {

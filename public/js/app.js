@@ -596,11 +596,21 @@ function restorePosDraft() {
     const d = JSON.parse(raw);
     if (!d || !Array.isArray(d.cart) || !d.cart.length) return false;
     const lines = d.cart
-      .filter((l) => l && state.products.some((p) => p.id === Number(l.id)))
-      .map((l) => ({
-        ...l, id: Number(l.id), price: Number(l.price) || 0, qty: normalizeQty(l, l.qty),
-        discount: Math.max(0, Math.min(100, Number(l.discount) || 0)),
-      }));
+      .map((l) => {
+        if (!l) return null;
+        const product = state.products.find((p) => p.id === Number(l.id) && p.active !== 0 && !p.stop_sale);
+        if (!product) return null;
+        const priceCustom = !!l.priceCustom;
+        return {
+          ...l, id: Number(l.id), priceCustom, qty: normalizeQty(l, l.qty),
+          name_ar: product.name_ar, name_en: product.name_en, barcode: product.barcode || '',
+          sku: product.sku || '', unit: product.unit || '', image: product.image || '',
+          // Keep a manual price override; other lines use the current shelf price.
+          price: priceCustom ? Number(l.price) || 0 : product.price,
+          discount: Math.max(0, Math.min(100, Number(l.discount) || 0)),
+        };
+      })
+      .filter(Boolean);
     if (!lines.length) { localStorage.removeItem(draftKey); return false; }
     state.cart = lines;
     state.cartDiscount = Math.max(0, Number(d.cartDiscount) || 0);
@@ -637,7 +647,7 @@ async function api(method, path, body, _retried = false) {
   // account switch. Read the current token from /api/state and try once more.
   if (res.status === 403 && data.error?.code === 'csrf' && !_retried) {
     try {
-      const fresh = await fetch('/api/state', { headers: { 'content-type': 'application/json' } });
+      const fresh = await fetch(`${apiRoot}/state`, { headers: { 'content-type': 'application/json' } });
       const info = await fresh.json().catch(() => ({}));
       if (info.csrf) { state.csrf = info.csrf; try { localStorage.setItem(csrfKey, info.csrf); } catch { /* ignore */ } }
     } catch { /* ignore */ }
