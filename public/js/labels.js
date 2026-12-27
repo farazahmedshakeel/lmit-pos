@@ -287,7 +287,14 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
 
   const shownProducts = () => products.filter((p) => !query || `${p.name_ar} ${p.name_en} ${p.barcode}`.toLowerCase().includes(query.toLowerCase()));
   const listRowsHtml = (list) => list.slice(0, 200).map((p) => `<label class="row"><input type="checkbox" data-lb-id="${p.id}" ${pick.has(p.id) ? 'checked' : ''}>\n            <span>${esc(ar ? p.name_ar : p.name_en || p.name_ar)} ${p.barcode ? '' : `<small class="muted">${L('بلا باركود', 'no barcode')}</small>`}</span></label>`).join('');
+  const designerCss = () => `${labelCss(cfg)}.lb-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.lb-list{max-height:300px;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:6px;display:grid;gap:4px}
+    .lb-preview{margin-top:10px;padding:12px;background:#f1efe8;border-radius:10px;display:flex;justify-content:center;overflow:auto}.lb-preview .lb{border:1px solid #bbb;transform-origin:top center}
+    .lb-guide summary{cursor:pointer;font-weight:600}.lb-guide-body p{margin:8px 0}.lb-guide-figs{display:flex;flex-wrap:wrap;gap:10px;margin:8px 0}.lb-guide-body ol{margin:6px 0;padding-inline-start:20px;font-size:13px;line-height:1.5}.lb-guide-body li{margin:3px 0}
+    @media(max-width:720px){.lb-grid{grid-template-columns:1fr}}`;
   const render = () => {
+    // Keep the live preview CSS in step with the current size and options.
+    const styleEl = document.getElementById('lb-style');
+    if (styleEl) styleEl.textContent = designerCss();
     const shown = shownProducts();
     const first = products.find((p) => pick.has(p.id)) || products[0];
     const presetOptions = [
@@ -494,10 +501,7 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
   };
   document.head.querySelector('#lb-style')?.remove();
   const style = document.createElement('style'); style.id = 'lb-style';
-  style.textContent = `${labelCss(cfg)}.lb-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.lb-list{max-height:300px;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:6px;display:grid;gap:4px}
-    .lb-preview{margin-top:10px;padding:12px;background:#f1efe8;border-radius:10px;display:flex;justify-content:center;overflow:auto}.lb-preview .lb{border:1px solid #bbb;transform-origin:top center}
-    .lb-guide summary{cursor:pointer;font-weight:600}.lb-guide-body p{margin:8px 0}.lb-guide-figs{display:flex;flex-wrap:wrap;gap:10px;margin:8px 0}.lb-guide-body ol{margin:6px 0;padding-inline-start:20px;font-size:13px;line-height:1.5}.lb-guide-body li{margin:3px 0}
-    @media(max-width:720px){.lb-grid{grid-template-columns:1fr}}`;
+  style.textContent = designerCss();
   document.head.appendChild(style);
   render();
   if (desktop) loadSystemPrinters();
