@@ -3406,9 +3406,12 @@ function applyPrintPage(width, heightMm, settings = state.settings) {
   // The on-screen receipt is as wide as the paper, but printing uses the narrower
   // printable width, so text wraps more. Grow the thermal page height to match.
   const rawH = Math.max(60, Math.ceil(Number(heightMm) || 160));
+  // Screen side padding vs print side padding (see print rules for .receipt.w80/.w58).
   const paperW = width === '58' ? 58 : 80;
-  const screenContent = Math.max(1, paperW - 9 - m.l - m.r);
-  const printContent = Math.max(1, printable - 9 - m.l - m.r);
+  const screenSide = width === '58' ? 2 * (13 * 25.4 / 96) : 8;
+  const printSide = width === '58' ? 3 : 4;
+  const screenContent = Math.max(1, paperW - screenSide - m.l - m.r);
+  const printContent = Math.max(1, printable - printSide - m.l - m.r);
   const bodyMm = Math.max(0, rawH - m.t - m.b);
   const fittedH = width === 'a4' ? rawH : Math.ceil(m.t + m.b + bodyMm * (screenContent / printContent));
   style.textContent = width === 'a4'
@@ -3465,17 +3468,22 @@ async function standaloneReceiptHtml(settings, root) {
   // The receipt keeps its 14px 17px padding and the 6mm bottom padding that keeps
   // the thank-you line above the printer's unprintable bottom edge.
   const width = receiptPageWidth(raw);
+  // Use nearly the full printable width: 2mm side padding on 80mm, 1.5mm on
+  // 58mm. The old 17px padding inside the 72mm page left only 63mm of content.
+  const sidePad = raw === '58' ? '1.5mm' : '2mm';
+  const padTop = raw === '58' ? '10px' : '14px';
+  const thermalPad = `padding:calc(${padTop} + var(--rm-t, 0mm)) calc(${sidePad} + var(--rm-r, 0mm)) calc(6mm + var(--rm-b, 0mm)) calc(${sidePad} + var(--rm-l, 0mm))!important`;
   const pageCss = width === 210 ? '@page{size:A4;margin:0}' : `@page{size:${width}mm auto;margin:0}`;
   // #modal-root raises the specificity above the app's .receipt.w80 print rule.
   const receiptSel = '#modal-root .receipt';
   const bodyCss = width === 210
     ? `html,body{margin:0;padding:0;background:#fff}body{box-sizing:border-box}${receiptSel}{width:100%!important;max-width:100%!important;min-height:0!important;margin:0!important;padding:calc(10mm + var(--rm-t, 0mm)) calc(10mm + var(--rm-r, 0mm)) calc(10mm + var(--rm-b, 0mm)) calc(10mm + var(--rm-l, 0mm))!important;border:0!important;box-shadow:none!important;box-sizing:border-box!important}`
-    : `html,body{width:${width}mm;margin:0;padding:0;background:#fff}body{box-sizing:border-box}${receiptSel}{width:${width}mm!important;max-width:${width}mm!important;margin:0 auto!important;padding:calc(14px + var(--rm-t, 0mm)) calc(17px + var(--rm-r, 0mm)) calc(6mm + var(--rm-b, 0mm)) calc(17px + var(--rm-l, 0mm))!important;border:0!important;box-shadow:none!important;box-sizing:border-box!important;overflow-wrap:anywhere}`;
+    : `html,body{width:${width}mm;margin:0;padding:0;background:#fff}body{box-sizing:border-box}${receiptSel}{width:${width}mm!important;max-width:${width}mm!important;margin:0 auto!important;${thermalPad};border:0!important;box-shadow:none!important;box-sizing:border-box!important}`;
   // The app print CSS hides every body child except #modal-root, so keep the
   // standalone receipt inside that wrapper and force it visible for printing.
   const fixCss = `@media print{html,body{margin:0!important;padding:0!important;height:auto!important;overflow:visible!important}body>*{display:block!important}${receiptSel}{${width === 210
     ? 'width:100%!important;max-width:100%!important;min-height:0!important;margin:0!important;padding:calc(10mm + var(--rm-t, 0mm)) calc(10mm + var(--rm-r, 0mm)) calc(10mm + var(--rm-b, 0mm)) calc(10mm + var(--rm-l, 0mm))!important;border:0!important;box-shadow:none!important'
-    : `width:${width}mm!important;max-width:${width}mm!important;margin:0 auto!important;padding:calc(14px + var(--rm-t, 0mm)) calc(17px + var(--rm-r, 0mm)) calc(6mm + var(--rm-b, 0mm)) calc(17px + var(--rm-l, 0mm))!important;border:0!important;box-shadow:none!important`}}}`;
+    : `width:${width}mm!important;max-width:${width}mm!important;margin:0 auto!important;${thermalPad};border:0!important;box-shadow:none!important`}}}`;
   return `<!doctype html><html><head><meta charset="utf-8"><style>${receiptCssCache}\n${pageCss}\n${bodyCss}\n${fixCss}</style></head><body><div id="modal-root">${root.outerHTML}</div></body></html>`;
 }
 
@@ -3491,8 +3499,10 @@ function printFailureText() {
 function printerJobError(res) {
   const byCode = {
     receipt_needs_receipt_printer: setupText('الطابعة المختارة طابعة ملصقات ولا تُستخدم للإيصالات. اختر طابعة إيصالات من الإعدادات ← الأجهزة والطابعات.', 'The selected printer is a label printer and is not used for receipts. Choose a receipt printer in Settings > Devices & printers.'),
-    choose_label_printer: setupText('اختر طابعة الملصقات من خانة طابعة الملصقات في مصمم الملصقات.', 'Choose a label printer in the Label printer box in the Label designer.'),
-    no_label_printer: setupText('لم يتم العثور على طابعة ملصقات. ثبّت تعريف طابعة الملصقات في Windows.', 'No label printer found. Install the label printer driver in Windows.'),
+    choose_receipt_printer: setupText('لم يتم اكتشاف طابعة إيصالات. اختر طابعة إيصالات من الإعدادات ← الأجهزة والطابعات.', 'No receipt printer was detected. Choose a receipt printer in Settings > Devices & printers.'),
+    choose_label_printer: setupText('اختر طابعة الملصقات من قائمة طابعة الملصقات في مصمم الملصقات.', 'Choose your label printer in the Label printer list in the Label designer.'),
+    no_label_printer: setupText('لم يتم اكتشاف طابعة ملصقات. اختر طابعتك من قائمة طابعة الملصقات في مصمم الملصقات.', 'No label printer was detected. Choose your printer in the Label printer list in the Label designer.'),
+    label_printer_offline: setupText('طابعة الملصقات غير جاهزة. شغّلها أو اختر طابعة أخرى من مصمم الملصقات.', 'The label printer is not ready. Turn it on or choose another printer in the Label designer.'),
     label_needs_label_printer: setupText('الطابعة المختارة طابعة إيصالات ولا تُستخدم للملصقات. اختر طابعة ملصقات.', 'The selected printer is a receipt printer and is not used for labels. Choose a label printer.'),
   };
   return byCode[res?.code] || res?.error || printFailureText();
@@ -6301,8 +6311,8 @@ function taxReportHtml(report) {
       <div>${arT ? 'الإجمالي مع الضريبة' : 'Gross total'}: <b>${money(tot.total)}</b></div>
     </div>
     <table><thead><tr><th>${arT ? 'اليوم' : 'Day'}</th><th>${arT ? 'قبل الضريبة' : 'Net'}</th><th>${arT ? 'الضريبة' : 'VAT'}</th><th>${arT ? 'الإجمالي' : 'Total'}</th></tr></thead>
-    <tbody>${rows.map((r) => `<tr><td>${esc(r.day || '')}</td><td>${money(r.net || 0)}</td><td>${money(r.vat || 0)}</td><td>${money(r.total || 0)}</td></tr>`).join('')}</tbody>
-    <tfoot><tr><td>${arT ? 'الإجمالي' : 'Total'}</td><td>${money(tot.net)}</td><td>${money(tot.vat)}</td><td>${money(tot.total)}</td></tr></tfoot></table>
+    <tbody>${rows.map((r) => `<tr><td data-l="${arT ? 'اليوم' : 'Day'}">${esc(r.day || '')}</td><td data-l="${arT ? 'قبل الضريبة' : 'Net'}">${money(r.net || 0)}</td><td data-l="${arT ? 'الضريبة' : 'VAT'}">${money(r.vat || 0)}</td><td data-l="${arT ? 'الإجمالي' : 'Total'}">${money(r.total || 0)}</td></tr>`).join('')}</tbody>
+    <tfoot><tr><td>${arT ? 'الإجمالي' : 'Total'}</td><td data-l="${arT ? 'قبل الضريبة' : 'Net'}">${money(tot.net)}</td><td data-l="${arT ? 'الضريبة' : 'VAT'}">${money(tot.vat)}</td><td data-l="${arT ? 'الإجمالي' : 'Total'}">${money(tot.total)}</td></tr></tfoot></table>
     <div class="sns-doc-foot">SnS POS · Every sale, clearly managed.</div>
     </body></html>`;
 }

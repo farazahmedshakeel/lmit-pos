@@ -1,6 +1,6 @@
 // Paper size choice for every printed report: A4, 80mm or 58mm receipt rolls.
 const KEY = 'pos_report_paper';
-export const lastPaper = () => { const v = localStorage.getItem(KEY); return ['a4', '80', '58'].includes(v) ? v : 'a4'; };
+export const lastPaper = () => { try { const v = localStorage.getItem(KEY); return ['a4', '80', '58'].includes(v) ? v : 'a4'; } catch { return 'a4'; } };
 
 // Extra CSS for thermal rolls. A4 keeps each report's own styles untouched.
 // stack=true turns wide tables into one block per row so nothing is cut off.
@@ -49,7 +49,7 @@ export function pickPaper(lang) {
         <button type="button" data-p="a4" class="btn ${last === 'a4' ? '' : 'line'}">A4<small>${ar ? 'ورقة كاملة' : 'Full page'}</small></button>
       </div>
       <button type="button" class="btn line sm" data-p="">${ar ? 'إلغاء' : 'Cancel'}</button></div>`;
-    const done = (v) => { back.remove(); if (v) localStorage.setItem(KEY, v); resolve(v || null); };
+    const done = (v) => { back.remove(); if (v) { try { localStorage.setItem(KEY, v); } catch { /* ignore */ } } resolve(v || null); };
     back.addEventListener('click', (e) => {
       const b = e.target.closest('[data-p]');
       if (b) done(b.dataset.p); else if (e.target === back) done('');

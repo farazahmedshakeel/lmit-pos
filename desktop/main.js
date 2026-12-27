@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startLocalServer } from './local/server.js';
+import { rankPrinters, routePrintJob } from './printer-rules.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -102,50 +103,17 @@ function buildMenu() {
 }
 
 // ---------- Windows printers ----------
-// Electron reads the printers installed in Windows Control Panel. We rank them
-// so the receipt printer is offered first and its state is shown in the list.
-const LABEL_RE = /(label|zebra|zdesigner|zd[0-9]{2,3}|gk420|gt800|gx[0-9]{3}|godex|argox|datamax|dymo|brother\s*ql|ql-?[0-9]{3}|tsc\b|barcode|sticker|slp[-\s]?[a-z0-9])/i;
-const RECEIPT58_RE = /(58\s*mm|58mm|rp58|xp-?58|tm-?m10|mobile\s*printer|portable)/i;
-const RECEIPT80_RE = /(80\s*mm|80mm|receipt|thermal|\bpos\b|epson|tm[- ]?[a-z]|xprinter|xp-?|rongta|rp80|gprinter|gp-?80|bixolon|srp-?|sunmi|\bstar\b|tsp\d|citizen|ct-?s|zebra|godex)/i;
-const A4_RE = /(a4|laser|office|pdf|inkjet|deskjet|pixma|laserjet|officejet|onenote|xps|fax)/i;
-
-function rankPrinter(p) {
-  const text = `${p.name || ''} ${p.displayName || ''} ${p.description || ''}`;
-  const opts = p.options || {};
-  const accepting = String(opts['printer-is-accepting-jobs'] ?? 'true').toLowerCase() !== 'false';
-  const state = String(opts['printer-state'] ?? '').toLowerCase();
-  const stopped = state === 'stopped' || state === '5';
-  const active = accepting && !stopped;
-  let kind = 'other';
-  if (LABEL_RE.test(text)) kind = 'label';
-  else if (RECEIPT58_RE.test(text)) kind = '58';
-  else if (RECEIPT80_RE.test(text)) kind = '80';
-  else if (A4_RE.test(text)) kind = 'a4';
-  let score = kind === 'label' ? 55 : kind === '80' ? 60 : kind === '58' ? 40 : kind === 'a4' ? 10 : 0;
-  if (/receipt|thermal|\bpos\b/i.test(text)) score += 20;
-  if (/epson|xprinter|rongta|gprinter|bixolon|sunmi|star/i.test(text)) score += 10;
-  if (p.isDefault) score += 15;
-  score += active ? 20 : -30;
-  return {
-    name: p.name,
-    displayName: p.displayName || p.name,
-    description: p.description || '',
-    isDefault: !!p.isDefault,
-    active,
-    kind,
-    score,
-  };
-}
+// Electron reads the printers installed in Windows Control Panel. Ranking and
+// routing live in printer-rules.js so they can be tested without Electron.
 
 function registerDesktopIpc() {
   ipcMain.handle('sns:printers', async () => {
     if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, printers: [], error: 'The POS window is not ready.' };
     try {
-      const raw = await mainWindow.webContents.getPrintersAsync();
-      const printers = raw.map(rankPrinter).sort((a, b) => b.score - a.score || a.displayName.localeCompare(b.displayName));
+      const printers = rankPrinters(await mainWindow.webContents.getPrintersAsync());
       let recommended = '';
       const bestReceipt = printers.find((p) => p.active && (p.kind === '80' || p.kind === '58'));
-      const bestAny = printers.find((p) => p.active && p.kind !== 'a4') || printers.find((p) => p.active);
+      const bestAny = printers.find((p) => p.active && p.kind !== 'a4' && p.kind !== 'label');
       recommended = (bestReceipt || bestAny || {}).name || '';
       return { ok: true, printers: printers.map((p) => ({ ...p, recommended: p.name === recommended })) };
     } catch (error) {
@@ -163,39 +131,23 @@ function registerDesktopIpc() {
     const contentPx = Math.max(120, Math.round((widthMm * 96) / 25.4));
     let deviceName = String(payload.deviceName || '');
     // Keep label jobs and receipt/report jobs on separate printers. Never send a
-    // label roll to the receipt printer, and never send a receipt to a label printer.
+    // label job to the receipt printer, and never send a receipt to a label printer.
     let ranked = [];
     if (jobKind && mainWindow && !mainWindow.isDestroyed()) {
-      try {
-        const raw = await mainWindow.webContents.getPrintersAsync();
-        ranked = raw.map(rankPrinter).sort((a, b) => b.score - a.score || a.displayName.localeCompare(b.displayName));
-      } catch { /* keep the explicit printer name */ }
+      try { ranked = rankPrinters(await mainWindow.webContents.getPrintersAsync()); }
+      catch { /* keep the explicit printer name */ }
     }
-    if (jobKind === 'label') {
-      const chosen = ranked.find((p) => p.name === deviceName);
-      if (!deviceName) {
-        const labels = ranked.filter((p) => p.active && p.kind === 'label');
-        if (labels.length === 1) deviceName = labels[0].name;
-        else return labels.length
-          ? { ok: false, code: 'choose_label_printer', error: 'Choose a label printer in the Label designer.' }
-          : { ok: false, code: 'no_label_printer', error: 'No label printer found. Install the label printer driver in Windows.' };
-      } else if (chosen && (chosen.kind === '80' || chosen.kind === '58')) {
-        return { ok: false, code: 'label_needs_label_printer', error: 'The selected printer is a receipt printer. Choose a label printer in the Label designer.' };
-      }
-    } else if (jobKind) {
-      const chosen = ranked.find((p) => p.name === deviceName);
-      if (chosen && chosen.kind === 'label') {
-        return { ok: false, code: 'receipt_needs_receipt_printer', error: 'The selected printer is a label printer. Choose a receipt printer in Settings > Printers.' };
-      }
-      if (!deviceName) {
-        // Pick a receipt printer, not a label printer, PDF printer or random Windows default.
-        const best = ranked.find((p) => p.active && (p.kind === '80' || p.kind === '58'));
-        if (best) deviceName = best.name;
-      }
+    if (jobKind) {
+      // The renderer passes the printer chosen in the Label designer, so a
+      // generic-label printer is never used for receipts, even as the Windows
+      // default printer.
+      const labelPrinterName = String(payload.labelPrinterName || '');
+      const route = routePrintJob(jobKind, ranked, deviceName, labelPrinterName);
+      if (!route.ok) return route;
+      deviceName = route.deviceName || '';
     } else if (!deviceName && mainWindow && !mainWindow.isDestroyed()) {
       try {
-        const raw = await mainWindow.webContents.getPrintersAsync();
-        ranked = raw.map(rankPrinter).sort((a, b) => b.score - a.score);
+        ranked = rankPrinters(await mainWindow.webContents.getPrintersAsync());
         const best = ranked.find((p) => p.active && (p.kind === '80' || p.kind === '58'));
         if (best) deviceName = best.name;
       } catch { /* use the Windows default printer */ }
@@ -318,12 +270,15 @@ function createWindow(baseUrl) {
   win.on('session-end', () => {
     try { localServer?.createBackup('shutdown'); } catch { /* never block shutdown */ }
   });
+  const sameOrigin = (url) => {
+    try { return new URL(url).origin === new URL(baseUrl).origin; } catch { return false; }
+  };
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^(https?:\/\/|mailto:)/i.test(url) && !url.startsWith(baseUrl)) shell.openExternal(url);
+    if (/^(https?:\/\/|mailto:)/i.test(url) && !sameOrigin(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (event, url) => {
-    if (!url.startsWith(baseUrl)) {
+    if (!sameOrigin(url)) {
       event.preventDefault();
       if (/^(https?:\/\/|mailto:)/i.test(url)) shell.openExternal(url);
     }

@@ -4,6 +4,7 @@ import {
   buildReceiptBytes, receiptText, shapeArabic, visualArabic, encodeText, PAPER_COLUMNS, isArabic,
 } from '../public/js/escpos.js';
 import { thermalCss } from '../public/js/paper.js';
+import { initPrinting } from '../public/js/printing.js';
 
 const doc = {
   kind: 'receipt',
@@ -120,4 +121,56 @@ test('receiptText mirrors the structured document without recalculating', () => 
   assert.match(text, /TOTAL/);
   assert.match(text, /20\.00/);
   assert.match(text, /Arabic coffee/);
+});
+
+test('ePOS and Star printer copies repeat the QR code and cut on every copy', () => {
+  const svc = initPrinting({ state: { lang: 'en', settings: {}, branches: [] }, api: async () => ({}), toast() {} });
+  const printer = { copies: 2, autocut: true };
+  const epos = svc.eposXml({ ...doc, qr: 'AQVTU25T' }, printer);
+  assert.equal((epos.match(/<symbol type="qrcode_model_2"/g) || []).length, 2);
+  assert.equal((epos.match(/<cut type="partial"\/>/g) || []).length, 2);
+  const star = svc.starXml({ ...doc, qr: 'AQVTU25T' }, printer);
+  assert.equal((star.match(/<barcode type="qrcode"/g) || []).length, 2);
+  assert.equal((star.match(/<cutpaper /g) || []).length, 2);
+  assert.equal((star.match(/<initialize\/>/g) || []).length, 1);
+});
+
+test('Star and ePOS receipts print the header, CRN, note and second footer', () => {
+  const svc = initPrinting({ state: { lang: 'en', settings: {}, branches: [] }, api: async () => ({}), toast() {} });
+  const full = {
+    ...doc,
+    header: 'Welcome',
+    note: 'Keep cold',
+    footer: 'First footer',
+    footer2: 'Thank you',
+    store: { ...doc.store, crn: '1010101010' },
+  };
+  const printer = { copies: 1, autocut: true };
+  const star = svc.starXml(full, printer);
+  const epos = svc.eposXml(full, printer);
+  for (const value of ['Welcome', '1010101010', 'Keep cold', 'First footer', 'Thank you']) {
+    assert.ok(star.includes(value), `Star receipt has ${value}`);
+    assert.ok(epos.includes(value), `ePOS receipt has ${value}`);
+  }
+});
+
+test('register reports use the footer for the report language', () => {
+  const state = {
+    lang: 'en',
+    settings: { receipt: { lang: 'en', footer_ar: 'شكراً لزيارتكم', footer_en: 'Thank you for your visit' } },
+    branches: [],
+  };
+  const svc = initPrinting({ state, api: async () => ({}), toast() {} });
+  const session = { register: 1, closed_at: Date.now(), opening: 0, status: 'closed' };
+  assert.equal(svc.buildReportDoc(session).footer, 'Thank you for your visit');
+  state.settings.receipt.lang = 'ar';
+  assert.equal(svc.buildReportDoc(session).footer, 'شكراً لزيارتكم');
+});
+
+test('long words in ESC/POS receipts wrap and are not cut off', () => {
+  const longDoc = { ...doc, items: [{ name: `${'A'.repeat(50)}END`, qty: 1, price: 100, total: 100 }] };
+  const wide = new TextDecoder().decode(buildReceiptBytes(longDoc, { encoding: 'utf8', paperWidth: '80' }));
+  assert.match(wide, /A{48}\nA{2}END/);
+  const narrow = new TextDecoder().decode(buildReceiptBytes(longDoc, { encoding: 'utf8', paperWidth: '58' }));
+  assert.match(narrow, /A{32}\nA{18}END/);
 });

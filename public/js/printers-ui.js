@@ -19,6 +19,9 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
   let sysLoaded = false;
   let sysError = '';
   const isDesktop = () => !!(printing.isDesktop && printing.isDesktop());
+  const savedLabelPrinter = () => {
+    try { return String(JSON.parse(localStorage.getItem('label_cfg') || '{}').printer || '').trim(); } catch { return ''; }
+  };
   const chevronSvg = `<svg class="chev-svg" viewBox="0 0 56 56" aria-hidden="true"><circle class="chev-ring" cx="28" cy="28" r="25"/><path class="chev-mark" d="M15 22 L28 35 L41 22"/></svg>`;
   function kindLabel(kind) {
     if (kind === '80') return ar() ? 'إيصال 80 مم' : '80mm receipt';
@@ -29,21 +32,23 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
   }
   function winListHtml() {
     const chosen = printing.getWindowsPrinter?.() || '';
+    const labelName = savedLabelPrinter();
     if (sysLoading) return `<p class="muted">${L('جار قراءة طابعات Windows...', 'Reading Windows printers...')}</p>`;
     if (sysError) return `<p class="err">${esc(sysError)}</p>`;
     if (!sysPrinters.length) return `<p class="muted">${L('لا توجد طابعات. ثبّت تعريف الطابعة في Windows ثم اضغط تحديث.', 'No printers found. Install the printer driver in Windows, then tap Refresh.')}</p>`;
     return sysPrinters.map((p) => {
       const selected = chosen ? chosen === p.name : false;
+      const labelLike = p.kind === 'label' || (!!labelName && p.name === labelName);
       return `<div class="wpr-row${selected ? ' is-selected' : ''}">
         <div class="wpr-info">
           <b>${esc(p.displayName || p.name)}</b>
-          <span class="wpr-kind">${esc(kindLabel(p.kind))}</span>
+          <span class="wpr-kind">${esc(kindLabel(labelLike ? 'label' : p.kind))}</span>
           ${p.recommended ? `<span class="wpr-badge">${L('مقترحة', 'Recommended')}</span>` : ''}
           ${p.isDefault ? `<span class="wpr-badge soft">${L('افتراضية في Windows', 'Windows default')}</span>` : ''}
           ${p.description ? `<small class="muted">${esc(p.description)}</small>` : ''}
         </div>
         <span class="pill ${p.active ? '' : 'no'}">${p.active ? L('جاهزة', 'Ready') : L('غير متاحة', 'Inactive')}</span>
-        ${p.kind === 'label'
+        ${labelLike
           ? `<small class="muted" style="font-size:11px;max-width:210px;text-align:end">${L('طابعة ملصقات — تُختار من مصمم الملصقات، ولا تُستخدم للإيصالات.', 'Label printer — choose it in Label designer. It is not used for receipts.')}</small>`
           : `<div class="row" style="gap:6px">
           <button class="btn sm ${selected ? '' : 'line'}" data-wp-pick="${esc(p.name)}">${selected ? L('مختارة', 'Selected') : L('استخدام', 'Use')}</button>
@@ -64,8 +69,8 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
         ? ['صل الجهاز بنفس شبكة الواي فاي للطابعة.', 'اضغط طباعة على أي إيصال.', 'اختر طابعة AirPrint في النافذة التي تفتح.']
         : ['Connect the device to the same Wi-Fi as the printer.', 'Tap Print on any receipt.', 'Pick the AirPrint printer in the window that opens.'],
       label: ar()
-        ? ['ثبّت تعريف Zebra ZDesigner أو تعريف Bixolon في Windows.', 'في تفضيلات الطباعة اجعل حجم الورق نفس مقاس الملصق، والاتجاه عمودي، والمقياس 100%.', 'اجعل نوع الوسيط Gap أو Black mark، وطريقة الطباعة Direct Thermal للملصقات الحرارية.', 'شغّل معايرة الوسيط مرة واحدة حتى تقف الطابعة عند الفجوة.', 'في مصمم الملصقات اختر طابعة الملصقات في خانة طابعة الملصقات. اطبع نسخة واحدة كتجربة: صنف واحد يجب أن يعطي ملصقاً واحداً فقط.']
-        : ['Install the Zebra ZDesigner driver or the Bixolon Windows driver.', 'In Printing preferences set the paper (stock) size to your label size, orientation to Portrait, and scale to 100%.', 'Set Media type to Gap or Black mark, and Print method to Direct Thermal for thermal labels.', 'Run media calibration once so the printer stops at the label gap.', 'In the Label designer, choose your label printer in the Label printer box. Print 1 copy as a test: one item must give one label only.'],
+        ? ['ثبّت تعريف طابعة الملصقات في Windows لأي ماركة (Zebra، Bixolon، TSC، Godex، Xprinter، HPRT، أو طابعة ملصقات عامة).', 'في تفضيلات الطباعة اجعل حجم الورق نفس مقاس الملصق، والاتجاه عمودي، والمقياس 100%.', 'اجعل نوع الوسيط Gap أو Black mark، وطريقة الطباعة Direct Thermal للملصقات الحرارية.', 'شغّل معايرة الوسيط مرة واحدة حتى تقف الطابعة عند الفجوة.', 'افتح مصمم الملصقات واختر طابعتك من خانة طابعة الملصقات. إن لم تُكتشف تلقائياً فاخترها من «طابعات أخرى». اطبع ملصقاً تجريبياً واحداً: صنف واحد يجب أن يعطي ملصقاً واحداً فقط.']
+        : ['Install the Windows driver for your label printer, any brand (Zebra, Bixolon, TSC, Godex, Xprinter, HPRT, or a generic label printer).', 'In Printing preferences set the paper (stock) size to your label size, orientation to Portrait, and scale to 100%.', 'Set Media type to Gap or Black mark, and Print method to Direct Thermal for thermal labels.', 'Run media calibration once so the printer stops at the label gap.', 'Open the Label designer and choose your printer in the Label printer box. If auto detection misses it, choose it from Other printers. Print 1 copy as a test: one item must give one label only.'],
     };
     return rows[kind] || [];
   }
@@ -82,11 +87,16 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
       if (res.ok) {
         const chosen = printing.getWindowsPrinter?.() || '';
         const chosenInfo = sysPrinters.find((p) => p.name === chosen);
+        const labelName = savedLabelPrinter();
         const pick = sysPrinters.find((p) => p.active && p.recommended && (p.kind === '80' || p.kind === '58'))
           || sysPrinters.find((p) => p.active && (p.kind === '80' || p.kind === '58'));
         if (!chosen && pick) printing.setWindowsPrinter(pick.name);
-        // An old saved choice may be a label printer. Move receipts to a receipt printer.
-        else if (chosenInfo && chosenInfo.kind === 'label' && pick) printing.setWindowsPrinter(pick.name);
+        // An old saved choice may be a label printer (by name or chosen in the
+        // Label designer). Move receipts to a receipt printer, or clear it.
+        else if ((chosenInfo?.kind === 'label' || (!!chosen && chosen === labelName))) {
+          if (pick) printing.setWindowsPrinter(pick.name);
+          else if (chosenInfo?.kind === 'label' || chosen === labelName) printing.setWindowsPrinter('');
+        }
       }
     } catch (e) { sysError = e?.message || L('تعذر قراءة قائمة الطابعات.', 'Could not read the printer list.'); }
     sysLoading = false; sysLoaded = true;
@@ -132,6 +142,13 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
     if (!can('settings.manage')) return '';
     const list = state.printers || [];
     const desktop = isDesktop();
+    const chosenWin = printing.getWindowsPrinter?.() || '';
+    const labelWin = savedLabelPrinter();
+    const chosenMissing = desktop && sysLoaded && sysPrinters.length > 0 && !!chosenWin && !sysPrinters.some((p) => p.name === chosenWin);
+    const chosenIsLabel = !!chosenWin && !!labelWin && chosenWin === labelWin;
+    const needsReceiptChoice = desktop && sysLoaded && sysPrinters.length > 0
+      && !sysPrinters.some((p) => p.active && (p.kind === '80' || p.kind === '58'))
+      && (!chosenWin || chosenMissing || chosenIsLabel);
     const pv = (kind, label) => `<label><input type="checkbox" data-print-preview="${kind}" ${printing.getPreview?.(kind) ? 'checked' : ''}> ${label}</label>`;
     const winCard = desktop ? `<div class="card" id="win-printers-card">
       <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
@@ -146,7 +163,9 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
         ${pv('label', L('الملصقات', 'Labels'))}
         ${pv('report', L('التقارير', 'Reports'))}
       </div>
-      <p class="muted" style="font-size:12px;margin:6px 0 0">${L('الطابعة المختارة: ', 'Selected printer: ')}<b id="wp-chosen">${esc(printing.getWindowsPrinter?.() || L('الطابعة الافتراضية في Windows', 'Windows default printer'))}</b></p>
+      <p class="muted" style="font-size:12px;margin:6px 0 0">${L('الطابعة المختارة: ', 'Selected printer: ')}<b id="wp-chosen">${esc(chosenWin || L('الطابعة الافتراضية في Windows', 'Windows default printer'))}</b></p>
+      ${chosenMissing ? `<p class="muted" style="font-size:12px;margin:4px 0 0">${L('الطابعة المختارة غير موجودة في قائمة Windows الآن. اختر طابعة أخرى من القائمة.', 'The selected printer is not in the Windows list now. Choose another printer from the list.')}</p>` : ''}
+      ${needsReceiptChoice ? `<p class="muted" style="font-size:12px;margin:4px 0 0">${L('لم يتم اكتشاف طابعة إيصالات تلقائياً. اختر طابعتك من القائمة، أو ستمر الإيصالات إلى الطابعة الافتراضية في Windows.', 'No receipt printer was detected automatically. Choose your printer from the list, or receipts go to the Windows default printer.')}</p>` : ''}
     </div>` : '';
     const quickCard = `<div class="card print-quick" id="quick-setup">
       <h2>${L('توصيل طابعة', 'Connect a printer')}</h2>
@@ -154,7 +173,7 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
         <button class="pq-opt" data-pq="device">${L('هذا الجهاز (USB / Bluetooth)', 'This device (USB / Bluetooth)')}</button>
         <button class="pq-opt" data-pq="network">${L('طابعة شبكة (IP)', 'Network printer (IP)')}</button>
         <button class="pq-opt" data-pq="airprint">${L('iPad / iPhone (AirPrint)', 'iPad / iPhone (AirPrint)')}</button>
-        <button class="pq-opt" data-pq="label">${L('طابعة ملصقات (Zebra / Bixolon)', 'Label printer (Zebra / Bixolon)')}</button>
+        <button class="pq-opt" data-pq="label">${L('طابعة ملصقات (أي ماركة)', 'Label printer (any brand)')}</button>
       </div>
       <div class="chev-hint" id="pq-hint" hidden></div>
     </div>`;
@@ -339,8 +358,8 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
         const ctrl = new AbortController(); const timer = setTimeout(() => ctrl.abort(), 5000);
         let res;
         try { res = await fetch(url, { mode: 'cors', signal: ctrl.signal }); } finally { clearTimeout(timer); }
-        const ok = res.type !== 'opaque';
-        await printing.reportStatus(p.id, ok, ok ? '' : 'Opaque reply; send a test receipt to confirm.', 'test');
+        const ok = res.ok;
+        await printing.reportStatus(p.id, ok, ok ? '' : `HTTP ${res.status}`, 'test');
         toast(ok ? L('الطابعة تستجيب على الشبكة. أرسل إيصال اختبار للتأكيد.', 'Printer answers on the network. Send a test receipt to confirm.') : L('لا يمكن تأكيد رد الطابعة من المتصفح. أرسل إيصال اختبار.', 'The browser cannot confirm the device reply. Send a test receipt.'), !ok);
       } catch {
         await printing.reportStatus(p.id, false, 'Connection test failed or blocked by CORS', 'test');

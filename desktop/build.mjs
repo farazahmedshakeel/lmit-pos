@@ -39,6 +39,7 @@ try {
       },
       files: [
         'main.js',
+        'printer-rules.js',
         'preload.cjs',
         'package.json',
         'local/**/*',
