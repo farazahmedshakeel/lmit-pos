@@ -16,6 +16,7 @@ test('many label printer brands and generic drivers are detected as label printe
     'Honeywell PC42t', 'Intermec PC43d', 'Toshiba B-EX4T1', 'Citizen CL-S700',
     'Epson TM-L100', 'Epson TM-C3500', 'Epson Labelworks LW-600P',
     'Xprinter XP-420B', 'Xprinter XP-365B', 'Xprinter XP-DT427B', 'Xprinter XP-TT426B',
+    'Xprinter XP-4100', 'Xprinter XP-4200B',
     'Gprinter GP-3120TL', 'Gprinter GP-1324D', 'Rongta RP410', 'HPRT SL42', 'HPRT N41',
     'iDPRT SP410', 'Munbyn ITPP941', 'Rollo X1040', 'Phomemo PM-241-BT', 'NIIMBOT B21',
     'Gainscha GS-2408T', 'Generic Label Printer', 'Generic 4x6 Shipping Label Printer',
@@ -32,7 +33,9 @@ test('receipt, A4 and unknown printers keep their own kinds', () => {
     'Bixolon SRP-350plusIII': '80', 'HPRT TP80': '80', 'Star TSP143III': '80',
     'Generic ESC/POS 80mm': '80', 'Receipt Printer': '80',
     'HP LaserJet Pro': 'a4', 'Microsoft Print to PDF': 'a4', 'HP DeskJet 2700': 'a4',
-    'Front Counter': 'other', 'Shop Printer': 'other',
+    'Front Counter': 'other', 'Shop Printer': 'other', 'Generic ESC/POS': 'other',
+    'Thermal Printer': 'other', 'POS Printer': 'other', 'Portable Printer': 'other',
+    'Deli DL-888B': 'other', 'Unknown Maker 300': 'other',
   };
   for (const [name, kind] of Object.entries(cases)) assert.equal(rank(name).kind, kind, `${name} must be ${kind}`);
 });
@@ -150,12 +153,38 @@ test('label printer list keeps generic printers selectable and clears receipt pr
   assert.equal(none.chosen, '');
   assert.equal(none.reason, 'no-printers');
 
-  // A generic printer chosen as the receipt printer is not offered for labels.
-  const receiptTaken = labelPrinterChoices(printers, '', 'Front Counter');
-  assert.deepEqual(receiptTaken.other.map((p) => p.name), ['HP LaserJet']);
-  const receiptConflict = labelPrinterChoices(printers, 'Front Counter', 'Front Counter');
-  assert.equal(receiptConflict.chosen, '');
-  assert.equal(receiptConflict.savedWasReceipt, true);
+  // A temporary empty printer list must not erase a saved manual printer.
+  const keptWhenEmpty = labelPrinterChoices([], 'Front Counter');
+  assert.equal(keptWhenEmpty.chosen, 'Front Counter');
+  assert.equal(keptWhenEmpty.reason, 'no-printers');
+
+  // Generic and A4 printers stay available for labels. Known receipt printers do not.
+  const noLabelYet = labelPrinterChoices(printers.filter((p) => p.name !== 'Zebra ZD220'), '', 'Front Counter');
+  assert.deepEqual(noLabelYet.other.map((p) => p.name), ['Front Counter', 'HP LaserJet']);
+  assert.equal(noLabelYet.chosen, '');
+  assert.equal(noLabelYet.other.some((p) => p.name === 'Epson TM-T20'), false);
+  const savedGeneric = labelPrinterChoices(printers, 'Front Counter', 'Front Counter');
+  assert.equal(savedGeneric.chosen, 'Front Counter');
+  assert.equal(savedGeneric.reason, 'saved-other');
 
   assert.equal(resolveLabelConfig({ printer: '  Zebra ZD220  ' }).printer, 'Zebra ZD220');
+});
+
+test('an unknown-brand installed label printer is listed and can be chosen by hand', () => {
+  const ranked = rankPrinters([
+    { name: 'Thermal Printer', options: active },
+    { name: 'Deli DL-888B', options: active },
+    { name: 'Generic ESC/POS', options: active },
+    { name: 'HP LaserJet Pro', options: active },
+    { name: 'Epson TM-T20', options: active },
+  ]);
+  const choices = labelPrinterChoices(ranked, '');
+  assert.equal(choices.label.length, 0);
+  assert.equal(choices.reason, 'no-label-found');
+  const names = choices.other.map((p) => p.name).sort();
+  assert.deepEqual(names, ['Deli DL-888B', 'Generic ESC/POS', 'HP LaserJet Pro', 'Thermal Printer'].sort());
+  for (const name of ['Thermal Printer', 'Deli DL-888B', 'Generic ESC/POS']) {
+    assert.equal(labelPrinterChoices(ranked, name).chosen, name, `saved ${name} is kept`);
+    assert.deepEqual(routePrintJob('label', ranked, name), { ok: true, deviceName: name });
+  }
 });

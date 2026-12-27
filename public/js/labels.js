@@ -1,5 +1,5 @@
 import { code128Svg } from './code128.js';
-import { isDesktopPOS, listWindowsPrinters, printWithWindowsPrinter, printHtmlInFrame, getPreview, getWindowsPrinter } from './printing.js';
+import { isDesktopPOS, listWindowsPrinters, printWithWindowsPrinter, printHtmlInFrame, getPreview, getWindowsPrinter, setWindowsPrinter } from './printing.js';
 import { showPrintPreview } from './print-preview.js';
 
 const MAX_COPIES = 100;
@@ -55,17 +55,17 @@ export function resolveLabelConfig(raw = {}) {
 }
 
 // Pick the label printer list for the desktop designer. Detected label printers
-// come first. Other non-receipt printers are offered too, so the user can choose
-// any generic label printer when automatic detection does not find it.
-export function labelPrinterChoices(printers, saved = '', receiptPrinterName = '') {
+// come first. Every other printer that is not a known 58/80 mm receipt printer
+// is offered too, so the user can choose any installed label printer when
+// automatic detection does not find it (unknown brand, generic or A4 driver).
+export function labelPrinterChoices(printers, saved = '') {
   const list = (Array.isArray(printers) ? printers : []).filter((p) => p && typeof p.name === 'string' && p.name);
   const savedName = String(saved || '').trim();
-  const receiptName = String(receiptPrinterName || '').trim();
-  const usable = list.filter((p) => p.kind !== '80' && p.kind !== '58' && !(receiptName && p.name === receiptName));
+  const usable = list.filter((p) => p.kind !== '80' && p.kind !== '58');
   const label = usable.filter((p) => p.kind === 'label');
   const other = usable.filter((p) => p.kind !== 'label');
   const savedPrinter = list.find((p) => p.name === savedName) || null;
-  const savedWasReceipt = !!(savedPrinter && (savedPrinter.kind === '80' || savedPrinter.kind === '58' || (receiptName && savedPrinter.name === receiptName)));
+  const savedWasReceipt = !!(savedPrinter && (savedPrinter.kind === '80' || savedPrinter.kind === '58'));
   const savedUsable = !!(savedPrinter && !savedWasReceipt);
   const savedMissing = !!savedName && !savedPrinter && list.length > 0;
   let chosen = savedUsable ? savedPrinter.name : '';
@@ -83,7 +83,12 @@ export function labelPrinterChoices(printers, saved = '', receiptPrinterName = '
     else if (label.length > 1) reason = 'multiple-labels';
     else if (label.length === 1) reason = 'offline-label';
     else if (other.length) reason = 'no-label-found';
-    else reason = 'no-printers';
+    else {
+      // Do not clear a saved manual printer when the Windows list is empty or
+      // failed to load. Keep it so the same printer works after a refresh.
+      if (savedName) chosen = savedName;
+      reason = 'no-printers';
+    }
   }
   return { label, other, chosen, reason, savedMissing, savedWasReceipt };
 }
@@ -224,8 +229,10 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
         : (sysLoading ? L('جار قراءة طابعات Windows...', 'Reading Windows printers...') : L('جار تحميل قائمة الطابعات...', 'Loading the printer list...'));
       return;
     }
-    const choice = labelPrinterChoices(sysPrinters, cfg.printer, getWindowsPrinter?.() || '');
+    const choice = labelPrinterChoices(sysPrinters, cfg.printer);
     if (choice.chosen !== cfg.printer) { cfg.printer = choice.chosen; persist(); }
+    // A printer used for labels must not stay selected for receipts.
+    if (choice.chosen && choice.chosen === (getWindowsPrinter?.() || '')) setWindowsPrinter('');
     const options = [`<option value="">${L('اختر طابعة الملصقات', 'Choose label printer')}</option>`];
     if (choice.label.length) {
       options.push(`<optgroup label="${esc(L('طابعات الملصقات', 'Label printers'))}">`);
@@ -362,8 +369,12 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
   };
   const requireLabelPrinter = () => {
     if (!desktop || cfg.printer || !sysLoaded) return true;
-    const choice = labelPrinterChoices(sysPrinters, cfg.printer, getWindowsPrinter?.() || '');
-    if (choice.chosen) { cfg.printer = choice.chosen; persist(); fillPrinterSelect(); return true; }
+    const choice = labelPrinterChoices(sysPrinters, cfg.printer);
+    if (choice.chosen) {
+      cfg.printer = choice.chosen; persist();
+      if (cfg.printer === (getWindowsPrinter?.() || '')) setWindowsPrinter('');
+      fillPrinterSelect(); return true;
+    }
     toast(printerHint(choice), true);
     focusPrinterSelect();
     return false;
@@ -423,6 +434,8 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
     document.getElementById('lb-printer')?.addEventListener('change', (e) => {
       cfg.printer = String(e.target.value || '').trim();
       persist();
+      // The same printer cannot be the receipt printer and the label printer.
+      if (cfg.printer && cfg.printer === (getWindowsPrinter?.() || '')) setWindowsPrinter('');
       fillPrinterSelect();
     });
     document.getElementById('lb-printer-refresh')?.addEventListener('click', () => loadSystemPrinters(true));
