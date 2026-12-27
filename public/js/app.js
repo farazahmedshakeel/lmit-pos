@@ -3042,9 +3042,11 @@ async function submitSale(extra = {}, opts = {}) {
     if (opts.silentReceipt) toast(t('sale_completed'));
     else if (printing && printing.getPreview && printing.getPreview('receipt')) {
       showReceipt(res.sale, res.items, false);
-    } else {
+    } else if (state.settings.receipt?.auto_print !== false) {
       // Background print: no preview window during the sale.
       printReceiptOffscreen(res.sale, res.items).catch(() => {});
+    } else {
+      toast(t('sale_completed'));
     }
     // The completed bill is no longer an open draft.
     try { recovery?.clear(); } catch { /* ignore */ }
@@ -5602,9 +5604,11 @@ function wireCash() {
   document.getElementById('cash-deposit')?.addEventListener('click', () => cashMoveForm('deposit', reload));
   document.getElementById('cash-close')?.addEventListener('click', () => closeRegisterForm(reload));
   document.getElementById('cash-handover')?.addEventListener('click', () => handoverForm(reload));
-  $app.querySelectorAll('[data-closing]').forEach((b) => b.addEventListener('click', () => {
-    const row = state.cash.recent.find((r) => r.id === Number(b.dataset.closing));
-    printClosing(row);
+  $app.querySelectorAll('[data-closing]').forEach((b) => b.addEventListener('click', async () => {
+    try {
+      const res = await api('GET', `/api/cash/${b.dataset.closing}`);
+      printClosing(res.session);
+    } catch (e) { toast(e.message, true); }
   }));
 }
 
@@ -6123,7 +6127,7 @@ const RD_GROUPS = [
     ['show_branch', 'show_branch'], ['show_item_sku', 'show_item_sku']]],
   ['receipt_tax', [['show_vat_no', 'show_vat_no'], ['show_crn', 'show_crn'], ['show_address', 'show_address'],
     ['show_phone', 'show_phone'], ['show_email', 'show_email'], ['show_vat_lines', 'vat'], ['show_hijri', 'show_hijri']]],
-  ['receipt_output', [['show_payment', 'show_payment'], ['show_barcode', 'show_barcode']]],
+  ['receipt_output', [['show_payment', 'show_payment'], ['show_barcode', 'show_barcode'], ['auto_print', 'auto_print']]],
 ];
 function printerSetupSteps(d) {
   const a4 = d.width === 'a4';

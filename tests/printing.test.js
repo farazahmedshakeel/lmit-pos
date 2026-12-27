@@ -174,3 +174,27 @@ test('long words in ESC/POS receipts wrap and are not cut off', () => {
   const narrow = new TextDecoder().decode(buildReceiptBytes(longDoc, { encoding: 'utf8', paperWidth: '58' }));
   assert.match(narrow, /A{32}\nA{18}END/);
 });
+
+test('receipt QR supports long ZATCA payloads up to version 40', async () => {
+  const { qrEncode } = await import('../public/js/qr.js');
+  const qr = qrEncode('A'.repeat(496));
+  assert.equal(qr.size, 17 + qr.version * 4);
+  assert.ok(qr.version >= 15, 'long payload uses a version above 14');
+  assert.doesNotThrow(() => qrEncode('A'.repeat(2300)));
+  assert.throws(() => qrEncode('A'.repeat(2400)), /qr_payload_too_long/);
+});
+
+test('default network printer stays inside its own branch', () => {
+  const state = {
+    lang: 'en', settings: {}, branches: [], branchId: 2,
+    printers: [
+      { id: 1, branch_id: 1, enabled: true, transport: 'agent', is_default: true },
+      { id: 2, branch_id: 2, enabled: true, transport: 'agent', is_default: false },
+    ],
+  };
+  const svc = initPrinting({ state, api: async () => ({}), toast() {} });
+  assert.equal(svc.defaultPrinter(2), null, 'branch 2 does not use branch 1 printer');
+  state.printers[1].is_default = true;
+  assert.equal(svc.defaultPrinter(2).id, 2);
+  assert.equal(svc.defaultPrinter(3), null, 'a branch with no printer gets none');
+});
