@@ -4247,13 +4247,39 @@ async function returnForm(saleId) {
   const saleRatio = res.sale?.gross > 0 ? res.sale.total / res.sale.gross : 1;
   const refundUnit = (i) => Math.round((Number(i.price) || 0) * saleRatio);
   const isCreditSale = res.sale?.payment === 'credit';
-  const rows = items.map((i, idx) => `<tr>
-      <td><input type="checkbox" class="ret-pick" data-idx="${idx}" checked></td>
+  // Quantities already returned per product, so the form never offers more than is left.
+  const soldByProduct = new Map();
+  for (const it of items) {
+    const key = Number(it.product_id);
+    const cur = soldByProduct.get(key) || { qty: 0, value: 0 };
+    cur.qty = roundQty(cur.qty + (Number(it.qty) || 0));
+    cur.value += Math.round(Number(it.line_total ?? (Number(it.price) || 0) * (Number(it.qty) || 0))) || 0;
+    soldByProduct.set(key, cur);
+  }
+  const returnedByProduct = new Map();
+  for (const ri of res.return_items || []) {
+    const key = Number(ri.product_id);
+    const cur = returnedByProduct.get(key) || { qty: 0, value: 0 };
+    cur.qty = roundQty(cur.qty + (Number(ri.qty) || 0));
+    cur.value += Math.round(Number(ri.line_total) || 0);
+    returnedByProduct.set(key, cur);
+  }
+  const leftByProduct = new Map();
+  for (const [key, v] of soldByProduct) leftByProduct.set(key, Math.max(0, roundQty(v.qty - (returnedByProduct.get(key)?.qty || 0))));
+  const rows = items.map((i, idx) => {
+    const key = Number(i.product_id);
+    const left = leftByProduct.get(key) || 0;
+    const maxQty = roundQty(Math.min(Number(i.qty) || 0, left));
+    leftByProduct.set(key, roundQty(left - maxQty));
+    const disabled = maxQty <= 0;
+    return `<tr>
+      <td><input type="checkbox" class="ret-pick" data-idx="${idx}" ${disabled ? 'disabled' : 'checked'}></td>
       <td>${esc(nameOf(i))}</td>
       <td class="muted">${i.qty}</td>
-      <td><input class="ret-qty" data-idx="${idx}" type="number" min="1" max="${i.qty}" value="${i.qty}" style="width:74px"></td>
+      <td><input class="ret-qty" data-idx="${idx}" type="number" min="0.001" max="${maxQty}" step="any" value="${disabled ? 0 : maxQty}" style="width:74px" ${disabled ? 'disabled' : ''}></td>
       <td>${money(refundUnit(i))}</td>
-    </tr>`).join('');
+    </tr>`;
+  }).join('');
   openModal(`
     <h2>${t('refund')} · ${esc(res.sale.number)}</h2>
     <p class="muted" style="font-size:12.5px">${t('refund_hint')}</p>
@@ -4274,25 +4300,40 @@ async function returnForm(saleId) {
       <button class="btn line" id="ret-cancel">${t('cancel')}</button>
     </div>`);
   const qtyInput = (idx) => document.querySelector(`.ret-qty[data-idx="${idx}"]`);
-  const pickedLines = () => items.reduce((lines, item, idx) => {
-    const box = document.querySelector(`.ret-pick[data-idx="${idx}"]`);
-    if (!box || !box.checked) return lines;
-    const qty = Math.min(item.qty, Math.max(1, Number(qtyInput(idx).value) || 1));
-    lines.push({ product_id: Number(item.product_id), qty });
-    return lines;
-  }, []);
-  const totalOf = () => items.reduce((sum, item, idx) => {
-    const box = document.querySelector(`.ret-pick[data-idx="${idx}"]`);
-    if (!box || !box.checked) return sum;
-    const qty = Math.min(item.qty, Math.max(1, Number(qtyInput(idx).value) || 1));
-    return sum + refundUnit(item) * qty;
-  }, 0);
+  const pickedQtyByProduct = () => {
+    const wanted = new Map();
+    items.forEach((item, idx) => {
+      const box = document.querySelector(`.ret-pick[data-idx="${idx}"]`);
+      if (!box || !box.checked || box.disabled) return;
+      const input = qtyInput(idx);
+      const max = Number(input?.max) || 0;
+      const raw = Number(input?.value);
+      const qty = Number.isFinite(raw) && raw > 0 ? roundQty(Math.min(max, raw)) : 0;
+      if (qty <= 0) return;
+      const key = Number(item.product_id);
+      wanted.set(key, roundQty((wanted.get(key) || 0) + qty));
+    });
+    return wanted;
+  };
+  const pickedLines = () => [...pickedQtyByProduct()].map(([product_id, qty]) => ({ product_id, qty }));
+  const totalOf = () => {
+    let sum = 0;
+    for (const [pid, qty] of pickedQtyByProduct()) {
+      const sold = soldByProduct.get(pid);
+      if (!sold || sold.qty <= 0) continue;
+      const returned = returnedByProduct.get(pid) || { qty: 0, value: 0 };
+      const done = Math.min(sold.qty, returned.qty + qty);
+      // Same cumulative calculation as the server, so the shown total is exact.
+      sum += Math.max(0, Math.round((sold.value * saleRatio * done) / sold.qty) - returned.value);
+    }
+    return sum;
+  };
   const paint = () => {
     const total = totalOf();
     document.getElementById('ret-total').textContent = money(total);
     const save = document.getElementById('ret-save');
     save.textContent = `${t('refund')} ${money(total)}`;
-    save.disabled = total === 0;
+    save.disabled = !pickedLines().length;
   };
   document.querySelectorAll('.ret-pick, .ret-qty').forEach((el) => {
     el.addEventListener('change', paint);
