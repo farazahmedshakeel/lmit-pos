@@ -130,19 +130,15 @@ function registerDesktopIpc() {
     const jobKind = ['receipt', 'report', 'label'].includes(payload.jobKind) ? payload.jobKind : '';
     const contentPx = Math.max(120, Math.round((widthMm * 96) / 25.4));
     let deviceName = String(payload.deviceName || '');
-    // Keep label jobs and receipt/report jobs on separate printers. Never send a
-    // label job to the receipt printer, and never send a receipt to a label printer.
+    // Any selected printer is allowed. Only automatic choice prefers a printer
+    // that matches the job type.
     let ranked = [];
     if (jobKind && mainWindow && !mainWindow.isDestroyed()) {
       try { ranked = rankPrinters(await mainWindow.webContents.getPrintersAsync()); }
       catch { /* keep the explicit printer name */ }
     }
     if (jobKind) {
-      // The renderer passes the printer chosen in the Label designer, so a
-      // generic-label printer is never used for receipts, even as the Windows
-      // default printer.
-      const labelPrinterName = String(payload.labelPrinterName || '');
-      const route = routePrintJob(jobKind, ranked, deviceName, labelPrinterName);
+      const route = routePrintJob(jobKind, ranked, deviceName);
       if (!route.ok) return route;
       deviceName = route.deviceName || '';
     } else if (!deviceName && mainWindow && !mainWindow.isDestroyed()) {

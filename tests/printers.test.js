@@ -45,7 +45,7 @@ test('inactive printers are marked inactive', () => {
   assert.equal(rank('Zebra ZD220', inactive).active, false);
 });
 
-test('label routing chooses one detected label printer, and never a receipt printer', () => {
+test('label routing prefers a detected label printer and allows any chosen printer', () => {
   const ranked = rankPrinters([
     { name: 'Zebra ZD220', options: active },
     { name: 'Front Counter', options: active },
@@ -55,9 +55,7 @@ test('label routing chooses one detected label printer, and never a receipt prin
   assert.deepEqual(routePrintJob('label', ranked, ''), { ok: true, deviceName: 'Zebra ZD220' });
   assert.deepEqual(routePrintJob('label', ranked, 'Front Counter'), { ok: true, deviceName: 'Front Counter' });
   assert.deepEqual(routePrintJob('label', ranked, 'HP LaserJet'), { ok: true, deviceName: 'HP LaserJet' });
-  const blocked = routePrintJob('label', ranked, 'Epson TM-T20');
-  assert.equal(blocked.ok, false);
-  assert.equal(blocked.code, 'label_needs_label_printer');
+  assert.deepEqual(routePrintJob('label', ranked, 'Epson TM-T20'), { ok: true, deviceName: 'Epson TM-T20' });
 });
 
 test('label auto detection fails clearly so the user can choose a printer', () => {
@@ -81,7 +79,7 @@ test('label auto detection fails clearly so the user can choose a printer', () =
   assert.deepEqual(routePrintJob('label', twoWithOneOff, ''), { ok: true, deviceName: 'TSC TTP-244' });
 });
 
-test('receipt and report routing avoids label printers and keeps the manual choice', () => {
+test('receipt and report routing allows any chosen printer, including a label printer', () => {
   const ranked = rankPrinters([
     { name: 'Zebra ZD220', options: active },
     { name: 'Front Counter', options: active },
@@ -91,22 +89,16 @@ test('receipt and report routing avoids label printers and keeps the manual choi
   assert.deepEqual(routePrintJob('receipt', ranked, ''), { ok: true, deviceName: 'Epson TM-T20' });
   assert.deepEqual(routePrintJob('report', ranked, 'Epson TM-T20'), { ok: true, deviceName: 'Epson TM-T20' });
   assert.deepEqual(routePrintJob('receipt', ranked, 'Front Counter'), { ok: true, deviceName: 'Front Counter' });
-  assert.equal(routePrintJob('receipt', ranked, 'Zebra ZD220').code, 'receipt_needs_receipt_printer');
+  assert.deepEqual(routePrintJob('receipt', ranked, 'Zebra ZD220'), { ok: true, deviceName: 'Zebra ZD220' });
+  assert.deepEqual(routePrintJob('report', ranked, 'HP LaserJet'), { ok: true, deviceName: 'HP LaserJet' });
 
-  // If the Windows default is a label printer and no receipt printer was found,
-  // receipts must not print on the label roll silently.
+  // With no explicit choice, a label printer default is not blocked.
   const labelDefault = [mk('Zebra ZD220', 'label', { isDefault: true }), mk('Front Counter', 'other')];
-  assert.equal(routePrintJob('receipt', labelDefault, '').code, 'choose_receipt_printer');
-
-  // A generic printer chosen in the Label designer is also protected.
-  const genericDefault = [mk('Front Counter', 'other', { isDefault: true }), mk('HP LaserJet', 'a4')];
-  assert.equal(routePrintJob('receipt', genericDefault, '', 'Front Counter').code, 'choose_receipt_printer');
-  assert.equal(routePrintJob('report', genericDefault, '', 'Front Counter').code, 'choose_receipt_printer');
-  assert.equal(routePrintJob('receipt', genericDefault, 'Front Counter', 'Front Counter').code, 'receipt_needs_receipt_printer');
-  assert.equal(routePrintJob('receipt', genericDefault, 'HP LaserJet', 'Front Counter').ok, true);
+  assert.deepEqual(routePrintJob('receipt', labelDefault, ''), { ok: true, deviceName: '' });
+  assert.deepEqual(routePrintJob('label', labelDefault, 'Zebra ZD220'), { ok: true, deviceName: 'Zebra ZD220' });
 });
 
-test('label printer list keeps generic printers selectable and clears receipt printers', () => {
+test('label printer list offers every installed printer, including receipt printers', () => {
   const printers = [
     { name: 'Zebra ZD220', displayName: 'Zebra ZD220', kind: 'label', active: true },
     { name: 'Front Counter', displayName: 'Front Counter', kind: 'other', active: true },
@@ -117,20 +109,20 @@ test('label printer list keeps generic printers selectable and clears receipt pr
   assert.equal(auto.chosen, 'Zebra ZD220');
   assert.equal(auto.reason, 'auto-single');
   assert.deepEqual(auto.label.map((p) => p.name), ['Zebra ZD220']);
-  assert.deepEqual(auto.other.map((p) => p.name), ['Front Counter', 'HP LaserJet']);
+  assert.deepEqual(auto.other.map((p) => p.name), ['Front Counter', 'HP LaserJet', 'Epson TM-T20']);
 
   const manual = labelPrinterChoices(printers, 'Front Counter');
   assert.equal(manual.chosen, 'Front Counter');
   assert.equal(manual.reason, 'saved-other');
 
   const receipt = labelPrinterChoices(printers, 'Epson TM-T20');
-  assert.equal(receipt.chosen, '');
-  assert.equal(receipt.savedWasReceipt, true);
+  assert.equal(receipt.chosen, 'Epson TM-T20');
+  assert.equal(receipt.reason, 'saved-other');
 
   const noLabel = labelPrinterChoices(printers.filter((p) => p.name !== 'Zebra ZD220'), '');
   assert.equal(noLabel.chosen, '');
   assert.equal(noLabel.reason, 'no-label-found');
-  assert.equal(noLabel.other.length, 2);
+  assert.equal(noLabel.other.length, 3);
 
   const twoLabels = [...printers, { name: 'TSC TTP-244', displayName: 'TSC TTP-244', kind: 'label', active: true }];
   const multiple = labelPrinterChoices(twoLabels, '');
@@ -158,12 +150,12 @@ test('label printer list keeps generic printers selectable and clears receipt pr
   assert.equal(keptWhenEmpty.chosen, 'Front Counter');
   assert.equal(keptWhenEmpty.reason, 'no-printers');
 
-  // Generic and A4 printers stay available for labels. Known receipt printers do not.
-  const noLabelYet = labelPrinterChoices(printers.filter((p) => p.name !== 'Zebra ZD220'), '', 'Front Counter');
-  assert.deepEqual(noLabelYet.other.map((p) => p.name), ['Front Counter', 'HP LaserJet']);
+  // Generic, A4 and receipt printers are all available for labels.
+  const noLabelYet = labelPrinterChoices(printers.filter((p) => p.name !== 'Zebra ZD220'), '');
+  assert.deepEqual(noLabelYet.other.map((p) => p.name), ['Front Counter', 'HP LaserJet', 'Epson TM-T20']);
   assert.equal(noLabelYet.chosen, '');
-  assert.equal(noLabelYet.other.some((p) => p.name === 'Epson TM-T20'), false);
-  const savedGeneric = labelPrinterChoices(printers, 'Front Counter', 'Front Counter');
+  assert.equal(noLabelYet.other.some((p) => p.name === 'Epson TM-T20'), true);
+  const savedGeneric = labelPrinterChoices(printers, 'Front Counter');
   assert.equal(savedGeneric.chosen, 'Front Counter');
   assert.equal(savedGeneric.reason, 'saved-other');
 
@@ -182,7 +174,7 @@ test('an unknown-brand installed label printer is listed and can be chosen by ha
   assert.equal(choices.label.length, 0);
   assert.equal(choices.reason, 'no-label-found');
   const names = choices.other.map((p) => p.name).sort();
-  assert.deepEqual(names, ['Deli DL-888B', 'Generic ESC/POS', 'HP LaserJet Pro', 'Thermal Printer'].sort());
+  assert.deepEqual(names, ['Deli DL-888B', 'Generic ESC/POS', 'HP LaserJet Pro', 'Thermal Printer', 'Epson TM-T20'].sort());
   for (const name of ['Thermal Printer', 'Deli DL-888B', 'Generic ESC/POS']) {
     assert.equal(labelPrinterChoices(ranked, name).chosen, name, `saved ${name} is kept`);
     assert.deepEqual(routePrintJob('label', ranked, name), { ok: true, deviceName: name });

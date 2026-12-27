@@ -177,7 +177,7 @@ table.list tr.voided td { opacity: .55; text-decoration: line-through; }
   padding: calc(10px + var(--rm-t, 0mm)) calc(13px + var(--rm-r, 0mm)) calc(10px + var(--rm-b, 0mm)) calc(13px + var(--rm-l, 0mm)); }
 .receipt.wa4 { width: 210mm; max-width: 100%; min-height: 297mm; font-size: 12px; border-style: solid;
   padding: calc(12mm + var(--rm-t, 0mm)) calc(12mm + var(--rm-r, 0mm)) calc(12mm + var(--rm-b, 0mm)) calc(12mm + var(--rm-l, 0mm)); }
-.receipt.f-s { font-size: 10.5px; } .receipt.f-l { font-size: 15px; }
+.receipt.f-s { font-size: 10.5px; } .receipt.f-l { font-size: 15px; } .receipt.f-xl { font-size: 17px; } .receipt.f-xxl { font-size: 20px; }
 .receipt .r-center { text-align: center; }
 .receipt .r-title { font-weight: 800; margin: 6px 0 2px; }
 .receipt .r-logo { font-weight: 800; font-size: 1.35em; letter-spacing: 1px; }
@@ -214,6 +214,9 @@ table.list tr.voided td { opacity: .55; text-decoration: line-through; }
 .a4-parties .a4-cashier-right { text-align: right; }
 .a4-parties .a4-cashier-center { text-align: center; }
 .receipt .r-note { margin-top: 6px; font-weight: 600; color: #111; letter-spacing: .1px; }
+.receipt .r-note.r-note-left { text-align: left !important; }
+.receipt .r-note.r-note-center { text-align: center !important; }
+.receipt .r-note.r-note-right { text-align: right !important; }
 /* Items: the product name gets the free width, numbers stay on one line, and
    names wrap between words (not inside a word). */
 .receipt .r-items { width: 100%; table-layout: fixed; margin: 5px 0 4px; }
@@ -277,7 +280,14 @@ table.list tr.voided td { opacity: .55; text-decoration: line-through; }
 .receipt.w58 .r-tot td.r-amount { width: 27%; }
 .receipt.w58 .r-tot .grand td { font-size: 1.04em; }
 .receipt.w58 .r-qr svg { width: 32mm; height: 32mm; }
-.receipt.a4-sheet { font-size: 12px; text-align: start; }
+/* Extra large receipt type: let headers wrap and give numbers enough room. */
+.receipt.f-xl .r-items th, .receipt.f-xxl .r-items th { font-size: .6em; white-space: normal; line-height: 1.15; }
+.receipt.f-xl .r-items th:nth-child(3), .receipt.f-xxl .r-items th:nth-child(3) { width: 22%; }
+.receipt.f-xl .r-items th:nth-child(4), .receipt.f-xxl .r-items th:nth-child(4) { width: 23%; }
+.receipt.w58.f-xl { font-size: 13.5px; }
+.receipt.w58.f-xxl { font-size: 15px; }
+.receipt.w58.f-xl .r-items th, .receipt.w58.f-xxl .r-items th { font-size: 6.5px; }
+.receipt.a4-sheet { text-align: start; }
 .receipt.a4-sheet[dir="rtl"] { text-align: right; }
 .a4-head { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(64mm, .8fr); gap: 10mm; align-items: start; padding-bottom: 5mm; border-bottom: 2px solid #111; }
 .a4-brand, .a4-doc, .a4-contact, .a4-legal, .a4-parties > div, .a4-prod { min-width: 0; overflow-wrap: anywhere; }
@@ -326,7 +336,10 @@ table.list tr.voided td { opacity: .55; text-decoration: line-through; }
 .a4-totals td.a4-cur .riyal-icon { width: .72em; height: .9em; vertical-align: -.1em; margin: 0; }
 .a4-totals .grand td { padding-top: 2.6mm; border-top: 2px solid #111; font-size: 13.5px; font-weight: 800; }
 .a4-footer { display: flex; justify-content: space-between; gap: 8mm; margin-top: 8mm; padding-top: 3.5mm; border-top: 1px solid #111; font-size: 10.5px; }
-.a4-thanks { max-width: 120mm; }
+.a4-thanks { flex: 1; width: 100%; max-width: none; }
+.a4-thanks-center { text-align: center; }
+.a4-thanks-left { text-align: left; }
+.a4-thanks-right { text-align: right; }
 .a4-void { color: #b3362b; font-weight: 800; }
 @media print {
   .a4-head, .a4-parties, .a4-bottom, .a4-footer { break-inside: avoid; page-break-inside: avoid; }
@@ -519,6 +532,8 @@ html[dir="rtl"] body { text-align: right; }
 .designer-preview-head p { margin: 0; font-size: 11.5px; }
 .designer-preview { background: var(--cream-100, #f7f5ef); padding: 14px; border-radius: 12px; overflow: auto; max-height: min(620px, calc(100vh - 300px)); }
 .designer-preview .receipt { border: 1px solid #ccc; box-shadow: 0 6px 18px rgba(0, 0, 0, .08); }
+.receipt.wa4.a4-preview-fit { zoom: var(--a4-zoom, 1); width: 210mm !important; max-width: none !important; margin: 0 auto !important; }
+@media print { .receipt.wa4.a4-preview-fit { zoom: 1 !important; width: auto !important; max-width: none !important; margin: 0 !important; } }
 .designer-side .printer-setup { margin: 10px 0 0; }
 @media (max-width: 900px) {
   .designer { grid-template-columns: 1fr; }

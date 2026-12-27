@@ -1,4 +1,4 @@
-# SnS PoS — Network Receipt Printing
+# SnS PoS - Network Receipt Printing
 
 This document describes the printer management and printing system added to
 SnS PoS. It covers the architecture, the Windows print agent, iPad support, the
@@ -74,9 +74,9 @@ the printer and shown in the list.
 
 Folder: `agent/`
 
-- `sns-print-agent.mjs` — Node.js 18+, zero dependencies, HTTP server bound to
+- `sns-print-agent.mjs` - Node.js 18+, zero dependencies, HTTP server bound to
   `127.0.0.1:17890` only.
-- `install-windows.ps1` — copies files to `%LOCALAPPDATA%\SnSPrintAgent`,
+- `install-windows.ps1` - copies files to `%LOCALAPPDATA%\SnSPrintAgent`,
   generates a random token in `config.json`, registers a logon Scheduled Task,
   starts the agent, and prints the token once.
 - `config.example.json`, `README.md`.
@@ -150,7 +150,7 @@ Settings → Devices → Printers:
 - Printer list with name, transport, address, branch/terminal, paper, online /
   offline / not-tested status, last successful test time, last error.
 - Add/edit/remove printer: name, transport, IP + port, branch, terminal,
-  manufacturer, model, paper width 58/80, copies 1–5, auto cut, encoding,
+  manufacturer, model, paper width 58/80, copies 1-5, auto cut, encoding,
   Arabic support, cash drawer, default receipt printer, enabled.
 - Test connectivity: TCP probe through the agent; HTTP reachability check for
   ePOS/WebPRNT with a clear note when the browser cannot confirm the device.
@@ -175,11 +175,11 @@ existing paper/A4 report print is unchanged.
 Created automatically by `CREATE TABLE IF NOT EXISTS` in the existing schema;
 no manual migration is needed:
 
-- `printers` — printer configuration, defaults, status and last error.
-- `print_jobs` — job id, type, printer, sale, status, attempts, payload,
+- `printers` - printer configuration, defaults, status and last error.
+- `print_jobs` - job id, type, printer, sale, status, attempts, payload,
   error, user, branch, timestamps.
-- `alerts` — operational alert records.
-- `cash_handovers` — documented cash handovers between employees.
+- `alerts` - operational alert records.
+- `cash_handovers` - documented cash handovers between employees.
 - Unique partial index `idx_sales_client_ref` on `sales.client_ref` for offline
   duplicate protection.
 

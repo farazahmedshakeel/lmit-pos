@@ -239,8 +239,8 @@ export function buildReceiptBytes(doc = {}, opts = {}) {
       } catch { /* QR is optional */ }
     }
     divider('-');
-    if (doc.footer) for (const l of wrap(doc.footer, width)) text(l, { align: 'center' });
-    if (doc.footer2) text(doc.footer2, { align: 'center' });
+    if (doc.footer) for (const l of wrap(doc.footer, width)) text(l, { align: doc.footer_align || 'center' });
+    if (doc.footer2) text(doc.footer2, { align: doc.footer_align || 'center' });
     cmd(...CMD.feed(3));
     if (doc.openDrawer) cmd(...CMD.drawer);
     if (autocut) cmd(...CMD.cut);

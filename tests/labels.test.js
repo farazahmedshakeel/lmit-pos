@@ -28,6 +28,24 @@ test('label sizes accept presets, custom width and height, and keep old saved si
   assert.equal(clamped.align, 'center');
 });
 
+test('label price uses the new riyal symbol by default and SAR when chosen', () => {
+  const cfg = { preset: '60x40', price: true, name: true };
+  const sym = buildLabelHtml(product, cfg, { money, sellerName: 'Store', currency: 'SAR' });
+  assert.match(sym, /class="riyal-icon"/, 'default label shows the riyal symbol');
+  assert.match(sym, /aria-label="SAR"/);
+  assert.equal(/SAR<\/small>/.test(sym), false);
+  const sar = buildLabelHtml(product, { ...cfg, currency_mode: 'sar' }, { money, sellerName: 'Store', currency: 'SAR' });
+  assert.match(sar, /SAR<\/small>/);
+  assert.equal(/riyal-icon/.test(sar), false, 'SAR text mode has no symbol');
+  // Another currency keeps its code even in symbol mode.
+  const usd = buildLabelHtml(product, cfg, { money, sellerName: 'Store', currency: 'USD' });
+  assert.match(usd, /USD<\/small>/);
+  assert.equal(/riyal-icon/.test(usd), false);
+  assert.equal(resolveLabelConfig({}).currency_mode, 'symbol');
+  assert.equal(resolveLabelConfig({ currency_mode: 'sar' }).currency_mode, 'sar');
+  assert.equal(resolveLabelConfig({ currency_mode: 'other' }).currency_mode, 'symbol');
+});
+
 test('label HTML and print CSS use the exact custom size, alignment, gap and barcode', () => {
   const cfg = { preset: 'custom', width: 60, height: 40, gap: 3, align: 'right', layout: 'sheet', barcode: true, name: true, price: true };
   const html = buildLabelHtml(product, cfg, { money, sellerName: 'Store', currency: 'SAR' });

@@ -328,6 +328,7 @@ Object.assign(T.ar, {
   show_vat_no: 'إظهار الرقم الضريبي', show_crn: 'إظهار السجل التجاري', show_address: 'إظهار العنوان',
   show_phone: 'إظهار الهاتف', show_email: 'إظهار البريد', show_payment: 'إظهار طريقة الدفع', show_item_sku: 'إظهار رمز الصنف (SKU)',
   crn: 'السجل التجاري', branch_name: 'اسم الفرع', website: 'الموقع', thank_you: 'رسالة شكر',
+  show_thank_you: 'إظهار رسالة الشكر', thank_you_pos: 'محاذاة رسالة الشكر',
   confirm_delete: 'هل تريد الحذف؟', archive: 'أرشفة', role_owner: 'المالك', role_admin: 'مدير النظام',
   role_manager: 'مدير', role_cashier: 'كاشير', role_inventory: 'مسؤول مخزون', role_accountant: 'محاسب',
   select_product: 'اختر منتجاً', add_line: 'إضافة سطر', remove: 'حذف', vat_total: 'ضريبة',
@@ -410,6 +411,7 @@ Object.assign(T.en, {
   show_vat_no: 'Show VAT number', show_crn: 'Show CRN', show_address: 'Show address',
   show_phone: 'Show phone', show_email: 'Show email', show_payment: 'Show payment method', show_item_sku: 'Show item SKU',
   crn: 'CRN', branch_name: 'Branch name', website: 'Website', thank_you: 'Thank you message',
+  show_thank_you: 'Show thank-you message', thank_you_pos: 'Thank-you alignment',
   confirm_delete: 'Delete this record?', archive: 'Archive', role_owner: 'Owner', role_admin: 'Administrator',
   role_manager: 'Manager', role_cashier: 'Cashier', role_inventory: 'Inventory staff', role_accountant: 'Accountant',
   select_product: 'Choose a product', add_line: 'Add line', remove: 'Remove', vat_total: 'VAT',
@@ -3249,7 +3251,7 @@ function receiptHtml(sale, items, settings) {
   const seller = settings.seller || {};
   const isA4 = r.width === 'a4';
   const w = isA4 ? 'wa4 a4-sheet' : (r.width === '58' ? 'w58' : 'w80');
-  const f = r.font === 's' ? 'f-s' : r.font === 'l' ? 'f-l' : '';
+  const f = r.font === 's' ? 'f-s' : r.font === 'l' ? 'f-l' : r.font === 'xl' ? 'f-xl' : r.font === 'xxl' ? 'f-xxl' : '';
   const lang = ['ar', 'en'].includes(r.lang) ? r.lang : state.lang;
   const margins = receiptMargins(settings);
   const marginStyle = `--rm-t:${margins.t}mm;--rm-r:${margins.r}mm;--rm-b:${margins.b}mm;--rm-l:${margins.l}mm`;
@@ -3281,7 +3283,9 @@ function receiptHtml(sale, items, settings) {
   const barcodeSource = String(sale.draft ? 'DRAFT' : sale.number || '').trim();
   const barcodeText = barcodeSource.toUpperCase().replace(/[^0-9A-Z\-. $/+%]/g, '').trim().slice(0, 40);
   const barcode = r.show_barcode === true && barcodeText ? barcodeSvg(barcodeText) : '';
-  const thankYou = (lang === 'ar' ? r.thank_you_ar || r.footer_ar : r.thank_you_en || r.footer_en) || '';
+  const thankYouText = (lang === 'ar' ? r.thank_you_ar || r.footer_ar : r.thank_you_en || r.footer_en) || '';
+  const thankYou = r.show_thank_you !== false ? thankYouText : '';
+  const thankYouPos = ['left', 'right'].includes(r.thank_you_pos) ? r.thank_you_pos : 'center';
   const invoiceTitle = rt(lang === 'en' ? 'simplified_en' : 'simplified');
   const phone = r.phone || seller.phone || settings.store?.phone || '';
   const classes = `receipt ${w} ${f} r-align-${align} r-space-${spacing} r-layout-${esc(r.layout || 'classic')} ${items.length > 24 ? 'r-dense' : ''}`;
@@ -3351,7 +3355,7 @@ function receiptHtml(sale, items, settings) {
       </tbody></table>
     </div>
     ${thankYou || sale.status === 'voided' ? `<footer class="a4-footer">
-      ${thankYou ? `<div class="a4-thanks">${esc(thankYou)}</div>` : ''}
+      ${thankYou ? `<div class="a4-thanks a4-thanks-${thankYouPos}">${esc(thankYou)}</div>` : ''}
       ${sale.status === 'voided' ? `<div class="a4-void">${esc(rt('voided'))}</div>` : ''}
     </footer>` : ''}
   </div>`;
@@ -3405,9 +3409,27 @@ function receiptHtml(sale, items, settings) {
     </div>` : ''}
     ${sale.payment === 'credit' ? `<div class="r-payment r-credit"><div><span>${esc(rt('credit'))}</span><b>${money(sale.total)}</b></div></div>` : ''}
     <div class="r-qr">${sale.qr ? qrSvg(sale.qr) : ''}</div>
-    <div class="r-center r-note">${esc(thankYou)}</div>
+    ${thankYou ? `<div class="r-note r-note-${thankYouPos}">${esc(thankYou)}</div>` : ''}
     ${sale.status === 'voided' ? `<div class="r-center r-title" style="color:#b3362b">✕ ${esc(rt('voided'))} ✕</div>` : ''}
   </div>`;
+}
+// Show A4 receipts at true 210 mm layout width, scaled down to fit the preview
+// panel. The zoom is screen-only and is removed when the receipt is printed.
+function fitA4Preview(root) {
+  if (!root || typeof window === 'undefined' || !root.classList?.contains('wa4')) return;
+  const host = root.parentElement;
+  if (!host) return;
+  const cs = getComputedStyle(host);
+  const avail = host.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
+  if (avail <= 0) return;
+  const a4px = (210 * 96) / 25.4;
+  root.classList.add('a4-preview-fit');
+  root.style.setProperty('--a4-zoom', String(Math.min(1, avail / a4px)));
+}
+if (typeof window !== 'undefined') {
+  window.addEventListener('resize', () => {
+    document.querySelectorAll('.receipt.wa4.a4-preview-fit').forEach((el) => fitA4Preview(el));
+  });
 }
 function applyPrintPage(width, heightMm, settings = state.settings) {
   document.getElementById('print-page')?.remove();
@@ -3496,7 +3518,10 @@ async function standaloneReceiptHtml(settings, root) {
   const fixCss = `@media print{html,body{margin:0!important;padding:0!important;height:auto!important;overflow:visible!important}body>*{display:block!important}${receiptSel}{${width === 210
     ? 'width:100%!important;max-width:100%!important;min-height:0!important;margin:0!important;padding:calc(10mm + var(--rm-t, 0mm)) calc(10mm + var(--rm-r, 0mm)) calc(10mm + var(--rm-b, 0mm)) calc(10mm + var(--rm-l, 0mm))!important;border:0!important;box-shadow:none!important'
     : `width:${width}mm!important;max-width:${width}mm!important;margin:0 auto!important;${thermalPad};border:0!important;box-shadow:none!important`}}}`;
-  return `<!doctype html><html><head><meta charset="utf-8"><style>${receiptCssCache}\n${pageCss}\n${bodyCss}\n${fixCss}</style></head><body><div id="modal-root">${root.outerHTML}</div></body></html>`;
+  const clone = root.cloneNode(true);
+  clone.classList.remove('a4-preview-fit');
+  clone.style.removeProperty('--a4-zoom');
+  return `<!doctype html><html><head><meta charset="utf-8"><style>${receiptCssCache}\n${pageCss}\n${bodyCss}\n${fixCss}</style></head><body><div id="modal-root">${clone.outerHTML}</div></body></html>`;
 }
 
 // Print page width in mm: A4, or the printable width of a thermal roll
@@ -3510,12 +3535,9 @@ function printFailureText() {
 // Turn printer routing errors from the desktop app into the app language.
 function printerJobError(res) {
   const byCode = {
-    receipt_needs_receipt_printer: setupText('الطابعة المختارة طابعة ملصقات ولا تُستخدم للإيصالات. اختر طابعة إيصالات من الإعدادات ← الأجهزة والطابعات.', 'The selected printer is a label printer and is not used for receipts. Choose a receipt printer in Settings > Devices & printers.'),
-    choose_receipt_printer: setupText('لم يتم اكتشاف طابعة إيصالات. اختر طابعة إيصالات من الإعدادات ← الأجهزة والطابعات.', 'No receipt printer was detected. Choose a receipt printer in Settings > Devices & printers.'),
     choose_label_printer: setupText('اختر طابعة الملصقات من قائمة طابعة الملصقات في مصمم الملصقات.', 'Choose your label printer in the Label printer list in the Label designer.'),
     no_label_printer: setupText('لم يتم اكتشاف طابعة ملصقات. اختر طابعتك من قائمة طابعة الملصقات في مصمم الملصقات.', 'No label printer was detected. Choose your printer in the Label printer list in the Label designer.'),
     label_printer_offline: setupText('طابعة الملصقات غير جاهزة. شغّلها أو اختر طابعة أخرى من مصمم الملصقات.', 'The label printer is not ready. Turn it on or choose another printer in the Label designer.'),
-    label_needs_label_printer: setupText('الطابعة المختارة طابعة إيصالات ولا تُستخدم للملصقات. اختر طابعة ملصقات.', 'The selected printer is a receipt printer and is not used for labels. Choose a label printer.'),
   };
   return byCode[res?.code] || res?.error || printFailureText();
 }
@@ -3584,6 +3606,7 @@ function showReceipt(sale, items, autoPrint = false, settings = state.settings) 
     ${receiptHtml(sale, items, settings)}
   </div></div>`;
   const receiptRoot = $modal.querySelector('.receipt');
+  fitA4Preview(receiptRoot);
   const syncPrintPage = () => applyPrintPage(settings.receipt?.width, receiptPageHeightMm(receiptRoot, settings), settings);
   syncPrintPage();
   if (settings.receipt?.width !== 'a4' && receiptRoot) {
@@ -6097,7 +6120,7 @@ async function openPaperPrint(html, stack) {
 // ---------- receipt designer ----------
 function receiptDraft() {
   if (!state.designerDraft) {
-    state.designerDraft = JSON.parse(JSON.stringify(state.settings.receipt || {}));
+    state.designerDraft = { show_thank_you: true, thank_you_pos: 'center', font: 'm', ...JSON.parse(JSON.stringify(state.settings.receipt || {})) };
     state.designerSeller = { crn: '', website: '', branch_name: '', ...(state.settings.seller || {}) };
   }
   return state.designerDraft;
@@ -6159,7 +6182,7 @@ function designerCard() {
           <h3>${t('receipt_layout')}</h3>
           <div class="settings-form-grid settings-form-grid-3">
             <label class="field"><span>${t('width')}</span>${sel('width', [['80', '80mm'], ['58', '58mm'], ['a4', 'A4']])}</label>
-            <label class="field"><span>${t('font')}</span>${sel('font', [['s', 'S'], ['m', 'M'], ['l', 'L']])}</label>
+            <label class="field"><span>${t('font')}</span>${sel('font', [['s', 'S'], ['m', 'M'], ['l', 'L'], ['xl', 'XL'], ['xxl', 'XXL']])}</label>
             <label class="field"><span>${t('layout')}</span>${sel('layout', [['classic', 'Classic'], ['modern', 'Modern']])}</label>
             <label class="field"><span>${t('logo_pos')}</span>${sel('logo_pos', [['center', 'Center'], ['start', 'Start'], ['end', 'End']])}</label>
             <label class="field"><span>${t('align')}</span>${sel('align', [['center', 'Center'], ['start', 'Start'], ['end', 'End']])}</label>
@@ -6183,7 +6206,9 @@ function designerCard() {
             <label class="field"><span>${t('header_en')}</span><input data-rd="header_en" dir="ltr" value="${esc(d.header_en || '')}"></label>
             <label class="field"><span>${t('thank_you')}</span><input data-rd="thank_you_ar" value="${esc(d.thank_you_ar || '')}" placeholder="${esc(d.footer_ar || '')}"></label>
             <label class="field"><span>${t('thank_you')} EN</span><input data-rd="thank_you_en" dir="ltr" value="${esc(d.thank_you_en || '')}" placeholder="${esc(d.footer_en || '')}"></label>
+            <label class="field"><span>${t('thank_you_pos')}</span>${sel('thank_you_pos', [['center', t('pos_center')], ['left', t('pos_left')], ['right', t('pos_right')]])}</label>
           </div>
+          <div class="toggle-grid" style="margin-top:8px">${toggle('show_thank_you', 'show_thank_you')}</div>
         </section>
         <section class="designer-block">
           <h3>${t('receipt_details')}</h3>
@@ -6230,7 +6255,10 @@ function wireDesigner() {
   const draft = receiptDraft();
   const repaint = () => {
     const box = document.getElementById('rd-preview');
-    if (box) box.innerHTML = designerPreview();
+    if (box) {
+      box.innerHTML = designerPreview();
+      fitA4Preview(box.querySelector('.receipt'));
+    }
     document.querySelectorAll('[data-rd-lang]').forEach((b) => {
       b.className = `btn sm ${b.dataset.rdLang === receiptPreviewLang(draft) ? '' : 'line'}`;
       b.textContent = `${b.dataset.rdLang === 'ar' ? 'عربي' : 'English'} ${draft.width === 'a4' ? 'A4' : draft.width === '58' ? '58mm' : '80mm'}`;
@@ -6279,6 +6307,7 @@ function wireDesigner() {
       await loadData(); render(); toast(t('save_design'));
     } catch (e) { toast(e.message, true); }
   });
+  requestAnimationFrame(() => fitA4Preview(document.querySelector('#rd-preview .receipt')));
 }
 
 // ---------- settings tabs and tax return ----------
@@ -6290,6 +6319,7 @@ function wireSettingsTabs() {
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
     document.querySelectorAll('[data-spanel]').forEach((p) => p.classList.toggle('is-active', p.dataset.spanel === state.settingsTab));
+    requestAnimationFrame(() => fitA4Preview(document.querySelector('#rd-preview .receipt')));
   };
   document.querySelectorAll('[data-stab]').forEach((b) => b.addEventListener('click', () => {
     state.settingsTab = b.dataset.stab;

@@ -48,12 +48,10 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
           ${p.description ? `<small class="muted">${esc(p.description)}</small>` : ''}
         </div>
         <span class="pill ${p.active ? '' : 'no'}">${p.active ? L('جاهزة', 'Ready') : L('غير متاحة', 'Inactive')}</span>
-        ${labelLike
-          ? `<small class="muted" style="font-size:11px;max-width:210px;text-align:end">${L('طابعة ملصقات — تُختار من مصمم الملصقات، ولا تُستخدم للإيصالات.', 'Label printer — choose it in Label designer. It is not used for receipts.')}</small>`
-          : `<div class="row" style="gap:6px">
+        <div class="row" style="gap:6px">
           <button class="btn sm ${selected ? '' : 'line'}" data-wp-pick="${esc(p.name)}">${selected ? L('مختارة', 'Selected') : L('استخدام', 'Use')}</button>
           <button class="btn sm line" data-wp-test="${esc(p.name)}">${L('طباعة اختبار', 'Test print')}</button>
-        </div>`}
+        </div>
       </div>`;
     }).join('');
   }
@@ -82,21 +80,13 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
       const res = await printing.listSystemPrinters();
       sysPrinters = res.printers || [];
       if (!res.ok) sysError = res.error || L('تعذر قراءة قائمة الطابعات.', 'Could not read the printer list.');
-      // Pick the receipt printer automatically the first time, so receipts do not
-      // go to a label printer or the Windows default (for example a PDF printer).
+      // Pick a receipt printer automatically the first time. A saved choice is
+      // always kept, even when the user chose a label printer for receipts.
       if (res.ok) {
         const chosen = printing.getWindowsPrinter?.() || '';
-        const chosenInfo = sysPrinters.find((p) => p.name === chosen);
-        const labelName = savedLabelPrinter();
         const pick = sysPrinters.find((p) => p.active && p.recommended && (p.kind === '80' || p.kind === '58'))
           || sysPrinters.find((p) => p.active && (p.kind === '80' || p.kind === '58'));
         if (!chosen && pick) printing.setWindowsPrinter(pick.name);
-        // An old saved choice may be a label printer (by name or chosen in the
-        // Label designer). Move receipts to a receipt printer, or clear it.
-        else if ((chosenInfo?.kind === 'label' || (!!chosen && chosen === labelName))) {
-          if (pick) printing.setWindowsPrinter(pick.name);
-          else if (chosenInfo?.kind === 'label' || chosen === labelName) printing.setWindowsPrinter('');
-        }
       }
     } catch (e) { sysError = e?.message || L('تعذر قراءة قائمة الطابعات.', 'Could not read the printer list.'); }
     sysLoading = false; sysLoaded = true;
@@ -143,12 +133,10 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
     const list = state.printers || [];
     const desktop = isDesktop();
     const chosenWin = printing.getWindowsPrinter?.() || '';
-    const labelWin = savedLabelPrinter();
     const chosenMissing = desktop && sysLoaded && sysPrinters.length > 0 && !!chosenWin && !sysPrinters.some((p) => p.name === chosenWin);
-    const chosenIsLabel = !!chosenWin && !!labelWin && chosenWin === labelWin;
     const needsReceiptChoice = desktop && sysLoaded && sysPrinters.length > 0
       && !sysPrinters.some((p) => p.active && (p.kind === '80' || p.kind === '58'))
-      && (!chosenWin || chosenMissing || chosenIsLabel);
+      && (!chosenWin || chosenMissing);
     const pv = (kind, label) => `<label><input type="checkbox" data-print-preview="${kind}" ${printing.getPreview?.(kind) ? 'checked' : ''}> ${label}</label>`;
     const winCard = desktop ? `<div class="card" id="win-printers-card">
       <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
@@ -395,9 +383,7 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
       const PT = (a, e) => (pAr ? a : e);
       const html = `<!doctype html><html dir="${pAr ? 'rtl' : 'ltr'}" lang="${pAr ? 'ar' : 'en'}"><head><meta charset="utf-8"><style>*{box-sizing:border-box}html,body{margin:0;padding:0;background:#fff}@page{size:${pw}mm ${h}mm;margin:0}body{font-family:system-ui,'Segoe UI',Tahoma,sans-serif;width:${pw}mm;padding:4mm 3mm;box-sizing:border-box;font-size:13px;line-height:1.5;color:#000;text-align:center}h1{font-size:19px;margin:0 0 2px}.muted{font-size:11.5px}.line{border-top:1px dashed #000;margin:4mm 0}.row{display:flex;justify-content:space-between;font-size:12.5px}</style></head><body><h1>SnS POS</h1><div class="muted">${PT('اختبار طابعة الإيصالات', 'Receipt printer test')}</div><div class="line"></div><div>${PT('إذا قرأت هذا النص بوضوح كامل، الطابعة جاهزة.', 'If you can read this text clearly, the printer is ready.')}</div><div class="line"></div><div class="row"><span>${PT('عرض الورق', 'Paper width')}</span><b>${w} mm</b></div><div class="row"><span>${PT('حجم الخط', 'Text size')}</span><b>13 px</b></div><div class="line"></div><div class="muted">${PT('صفحة اختبار فقط. إيصال البيع يظهر من زر الطباعة في الفاتورة.', 'Test page only. A sale receipt prints from the Print button on the invoice.')}</div></body></html>`;
       const res = await printing.printWithWindowsPrinter(html, { deviceName: name, widthMm: pw, heightMm: h, jobKind: 'receipt' });
-      const errText = res?.code === 'receipt_needs_receipt_printer'
-        ? L('الطابعة المختارة طابعة ملصقات ولا تُستخدم للإيصالات. اختر طابعة إيصالات.', 'The selected printer is a label printer and is not used for receipts. Choose a receipt printer.')
-        : (res?.error || L('تعذرت الطباعة', 'The print did not start'));
+      const errText = res?.error || L('تعذرت الطباعة', 'The print did not start');
       toast(res?.ok ? L('تم إرسال صفحة الاختبار', 'Test page sent') : errText, !res?.ok);
     }));
     document.querySelectorAll('[data-print-preview]').forEach((el) => {
