@@ -560,9 +560,8 @@ export class Pos extends DurableObject {
   }
   stockAt(productId, branchId) {
     const row = this.one('SELECT qty FROM stock_levels WHERE product_id=? AND branch_id=?', productId, branchId);
-    if (row) return Number(row.qty);
-    const product = this.one('SELECT stock FROM products WHERE id=?', productId);
-    return Number(product?.stock || 0);
+    // A branch with no stock row has zero stock. Never lend another branch's stock.
+    return row ? Number(row.qty) : 0;
   }
   syncStock(productId) {
     const total = Number(this.one('SELECT COALESCE(SUM(qty),0) AS n FROM stock_levels WHERE product_id=?', productId)?.n || 0);
@@ -574,8 +573,11 @@ export class Pos extends DurableObject {
     const next = Math.round(qty * 1000) / 1000;
     this.sql.exec(`INSERT INTO stock_levels(product_id,branch_id,qty) VALUES(?,?,?)
       ON CONFLICT(product_id,branch_id) DO UPDATE SET qty=excluded.qty`, productId, branchId, next);
-    this.sql.exec('INSERT INTO stock_moves(ts,product_id,branch_id,qty,kind,ref,note,employee,balance) VALUES(?,?,?,?,?,?,?,?,?)',
-      Date.now(), productId, branchId, next - before, kind, ref, note, employee, next);
+    // Saving a product without a stock change must not add an empty stock move.
+    if (next !== before) {
+      this.sql.exec('INSERT INTO stock_moves(ts,product_id,branch_id,qty,kind,ref,note,employee,balance) VALUES(?,?,?,?,?,?,?,?,?)',
+        Date.now(), productId, branchId, next - before, kind, ref, note, employee, next);
+    }
     this.syncStock(productId);
     return next;
   }
@@ -1723,7 +1725,7 @@ export class Pos extends DurableObject {
         const branch = this.branchFor(user, url.searchParams.get('branch'));
         const total = this.one('SELECT COUNT(*) AS n FROM products').n || 0;
         const cap = this.env.LOCAL_POS === '1' ? 100000 : 2000;
-        const rows = this.all(`SELECT p.*, COALESCE(sl.qty, p.stock) AS branch_stock
+        const rows = this.all(`SELECT p.*, COALESCE(sl.qty, 0) AS branch_stock
           FROM products p LEFT JOIN stock_levels sl ON sl.product_id=p.id AND sl.branch_id=?
           ORDER BY p.active DESC, p.sort, p.id LIMIT ?`, branch.id, cap);
         return json({
@@ -2075,17 +2077,18 @@ export class Pos extends DurableObject {
     }
 
     if (path === '/api/report' && method === 'GET') {
-      await this.requireUser(request, 'reports.view');
+      const user = await this.requireUser(request, 'reports.view');
+      const branch = this.branchFor(user, url.searchParams.get('branch'));
       const to = Number(url.searchParams.get('to')) || Date.now() + 1;
       const from = Number(url.searchParams.get('from')) || to - 24 * 3600_000;
-      const sales = this.all("SELECT * FROM sales WHERE ts BETWEEN ? AND ? AND status='completed'", from, to);
+      const sales = this.all("SELECT * FROM sales WHERE ts BETWEEN ? AND ? AND status='completed' AND branch_id=?", from, to, branch.id);
       const items = this.all(`SELECT si.* FROM sale_items si JOIN sales s ON s.id=si.sale_id
-        WHERE s.ts BETWEEN ? AND ? AND s.status='completed' ORDER BY si.qty DESC`, from, to);
+        WHERE s.ts BETWEEN ? AND ? AND s.status='completed' AND s.branch_id=? ORDER BY si.qty DESC`, from, to, branch.id);
       const totals = sales.reduce((acc, s) => ({
         count: acc.count + 1, gross: acc.gross + s.gross, discount: acc.discount + s.discount,
         total: acc.total + s.total, net: acc.net + s.net, vat: acc.vat + s.vat,
       }), { count: 0, gross: 0, discount: 0, total: 0, net: 0, vat: 0 });
-      const returns = this.all('SELECT * FROM returns WHERE ts BETWEEN ? AND ?', from, to);
+      const returns = this.all('SELECT * FROM returns WHERE ts BETWEEN ? AND ? AND branch_id=?', from, to, branch.id);
       const returnsTotal = returns.reduce((sum, r) => sum + r.total, 0);
       const byPayment = {};
       for (const s of sales) byPayment[s.payment] = (byPayment[s.payment] || 0) + s.total;
@@ -2501,16 +2504,19 @@ export class Pos extends DurableObject {
     if (path === '/api/purchases') {
       const user = await this.requireUser(request, 'purchases.manage');
       if (method === 'GET') {
+        const branch = this.branchFor(user, url.searchParams.get('branch'));
         const limit = Math.min(Number(url.searchParams.get('limit')) || 50, 200);
-        return json({ purchases: this.all('SELECT * FROM purchases ORDER BY id DESC LIMIT ?', limit) });
+        return json({ purchases: this.all('SELECT * FROM purchases WHERE branch_id=? ORDER BY id DESC LIMIT ?', branch.id, limit) });
       }
       if (method === 'POST') return await this.createPurchase(request, user);
     }
     const purchaseMatch = /^\/api\/purchases\/(\d+)$/.exec(path);
     if (purchaseMatch && method === 'GET') {
-      await this.requireUser(request, 'purchases.manage');
+      const user = await this.requireUser(request, 'purchases.manage');
       const purchase = this.one('SELECT * FROM purchases WHERE id=?', Number(purchaseMatch[1]));
       if (!purchase) throw { status: 404, code: 'not_found', message: 'Purchase not found.' };
+      if (user.branchId && Number(purchase.branch_id || 1) !== Number(user.branchId))
+        throw { status: 404, code: 'not_found', message: 'Purchase not found.' };
       return json({
         purchase,
         items: this.all('SELECT * FROM purchase_items WHERE purchase_id=?', purchase.id),
@@ -2522,6 +2528,8 @@ export class Pos extends DurableObject {
       const user = await this.requireUser(request, 'purchases.manage');
       const purchase = this.one('SELECT * FROM purchases WHERE id=?', Number(purchasePayMatch[1]));
       if (!purchase) throw { status: 404, code: 'not_found', message: 'Purchase not found.' };
+      if (user.branchId && Number(purchase.branch_id || 1) !== Number(user.branchId))
+        throw { status: 404, code: 'not_found', message: 'Purchase not found.' };
       const body = await this.readBody(request);
       const amount = this.vInt(body.amount, 'amount', { min: 1, max: 100_000_000 });
       const payMethod = ['cash', 'card', 'mada', 'transfer'].includes(body.method) ? body.method : 'cash';
@@ -2575,6 +2583,8 @@ export class Pos extends DurableObject {
       const user = await this.requireUser(request, 'expenses.manage');
       const expense = this.one('SELECT * FROM expenses WHERE id=?', Number(expenseMatch[1]));
       if (!expense) throw { status: 404, code: 'not_found', message: 'Expense not found.' };
+      if (user.branchId && Number(expense.branch_id || 1) !== Number(user.branchId))
+        throw { status: 404, code: 'not_found', message: 'Expense not found.' };
       this.ctx.storage.transactionSync(() => {
         this.sql.exec('DELETE FROM expenses WHERE id=?', expense.id);
         // Removing a cash expense takes its cash move out too, so the register stays correct.
@@ -2802,6 +2812,8 @@ export class Pos extends DurableObject {
         const name = this.vStr(body.name, 'name', { max: 80, req: true });
         const id = this.run('INSERT INTO branches(name,phone,address,active,created_at) VALUES(?,?,?,1,?)',
           name, this.vStr(body.phone ?? '', 'phone', { max: 30 }), this.vStr(body.address ?? '', 'address', { max: 200 }), Date.now());
+        // Start the new branch with zero stock; stock moves there only by transfer or purchase.
+        this.sql.exec('INSERT OR IGNORE INTO stock_levels(product_id,branch_id,qty) SELECT id,?,0 FROM products', id);
         this.audit(user, 'branch.create', 'branch', id, name);
         return json({ branch: this.one('SELECT * FROM branches WHERE id=?', id) }, 201);
       }
@@ -2890,9 +2902,9 @@ export class Pos extends DurableObject {
       const user = await this.requireUser(request, 'reports.view');
       const branch = this.branchFor(user, url.searchParams.get('branch'));
       const alerts = this.all('SELECT * FROM alerts WHERE branch_id=? ORDER BY id DESC LIMIT 100', branch.id);
-      const lowStock = this.all(`SELECT p.id,p.name_ar,p.name_en,p.low_stock,COALESCE(sl.qty,p.stock) AS stock FROM products p
+      const lowStock = this.all(`SELECT p.id,p.name_ar,p.name_en,p.low_stock,COALESCE(sl.qty,0) AS stock FROM products p
         LEFT JOIN stock_levels sl ON sl.product_id=p.id AND sl.branch_id=?
-        WHERE p.active=1 AND COALESCE(sl.qty,p.stock)<=p.low_stock ORDER BY stock ASC LIMIT 50`, branch.id);
+        WHERE p.active=1 AND COALESCE(sl.qty,0)<=p.low_stock ORDER BY stock ASC LIMIT 50`, branch.id);
       return json({
         alerts, low_stock: lowStock, settings: this.alertSettings(),
         unread: alerts.filter((a) => a.status !== 'read').length + lowStock.length,
@@ -3538,9 +3550,9 @@ export class Pos extends DurableObject {
         JOIN sales s ON s.id=si.sale_id WHERE s.ts BETWEEN ? AND ? AND s.status='completed' AND s.kind='sale' AND s.branch_id=?
         GROUP BY si.name_en ORDER BY qty DESC LIMIT 8`, from, to, branch.id),
       recent: sales.slice(0, 8),
-      lowStock: this.all(`SELECT p.id,p.name_ar,p.name_en,p.low_stock,COALESCE(sl.qty,p.stock) AS stock FROM products p
+      lowStock: this.all(`SELECT p.id,p.name_ar,p.name_en,p.low_stock,COALESCE(sl.qty,0) AS stock FROM products p
         LEFT JOIN stock_levels sl ON sl.product_id=p.id AND sl.branch_id=?
-        WHERE p.active=1 AND COALESCE(sl.qty,p.stock)<=p.low_stock ORDER BY stock ASC LIMIT 10`, branch.id),
+        WHERE p.active=1 AND COALESCE(sl.qty,0)<=p.low_stock ORDER BY stock ASC LIMIT 10`, branch.id),
       expiring: this.all(`SELECT id,name_ar,name_en,expiry FROM products WHERE active=1 AND expiry<>'' ORDER BY expiry LIMIT 10`),
       customerBalance: this.one('SELECT COALESCE(SUM(balance),0) AS n FROM customers WHERE active=1').n,
       supplierBalance: this.one('SELECT COALESCE(SUM(balance),0) AS n FROM suppliers WHERE active=1').n,
@@ -3592,8 +3604,8 @@ export class Pos extends DurableObject {
           return this.all(`SELECT date((s.ts+10800000)/1000,'unixepoch') AS day, SUM(s.net) AS net, SUM(s.vat) AS vat, SUM(s.total) AS total
             FROM sales s WHERE ${scope} GROUP BY day ORDER BY day`, from, to, branch.id);
         case 'inventory':
-          return this.all(`SELECT p.id, p.name_ar, p.name_en, p.category, p.barcode, COALESCE(sl.qty,p.stock) AS stock,
-            p.cost, p.price, COALESCE(sl.qty,p.stock)*p.cost AS cost_value, COALESCE(sl.qty,p.stock)*p.price AS retail_value,
+          return this.all(`SELECT p.id, p.name_ar, p.name_en, p.category, p.barcode, COALESCE(sl.qty,0) AS stock,
+            p.cost, p.price, COALESCE(sl.qty,0)*p.cost AS cost_value, COALESCE(sl.qty,0)*p.price AS retail_value,
             p.low_stock, p.expiry FROM products p LEFT JOIN stock_levels sl ON sl.product_id=p.id AND sl.branch_id=?
             WHERE p.active=1 ORDER BY p.name_en`, branch.id);
         case 'stock':
