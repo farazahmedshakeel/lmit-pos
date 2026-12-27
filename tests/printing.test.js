@@ -4,7 +4,31 @@ import {
   buildReceiptBytes, receiptText, shapeArabic, visualArabic, encodeText, PAPER_COLUMNS, isArabic,
 } from '../public/js/escpos.js';
 import { thermalCss } from '../public/js/paper.js';
-import { initPrinting } from '../public/js/printing.js';
+import { initPrinting, fitAutoPageHeight } from '../public/js/printing.js';
+
+test('thermal @page auto height becomes a real page height before browser print', () => {
+  const fake = (px, css) => {
+    const style = { textContent: css };
+    return {
+      _style: style,
+      documentElement: { scrollHeight: px },
+      body: { scrollHeight: px, offsetHeight: px, getBoundingClientRect: () => ({ height: px }) },
+      querySelectorAll: (sel) => (sel === 'style' ? [style] : []),
+    };
+  };
+  // 756 px at 96 dpi is 200.03 mm, rounded up plus 2 mm safety = 203 mm.
+  const roll = fake(756, '@page{size:72mm auto;margin:0}body{width:68mm}');
+  fitAutoPageHeight(roll);
+  assert.equal(roll._style.textContent, '@page{size:72mm 203mm;margin:0}body{width:68mm}');
+  // A4 documents keep their own page size.
+  const a4 = fake(1000, '@page{size:A4;margin:0}');
+  fitAutoPageHeight(a4);
+  assert.equal(a4._style.textContent, '@page{size:A4;margin:0}');
+  // A document with no height yet is left unchanged.
+  const empty = fake(0, '@page{size:72mm auto;margin:0}');
+  fitAutoPageHeight(empty);
+  assert.equal(empty._style.textContent, '@page{size:72mm auto;margin:0}');
+});
 
 const doc = {
   kind: 'receipt',

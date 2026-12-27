@@ -4,7 +4,7 @@ import { openLabelDesigner } from './labels.js';
 import { pickPaper, withPaper, thermalCss } from './paper.js';
 import { initOffline, newRef, enqueue, pendingCount } from './offline.js';
 import { parseProductRows } from './import.js';
-import { initPrinting, printHtmlInFrame } from './printing.js';
+import { initPrinting, printHtmlInFrame, fitAutoPageHeight } from './printing.js';
 import { showPrintPreview } from './print-preview.js';
 import { initPrintersUI } from './printers-ui.js';
 import { initAlerts } from './alerts.js';
@@ -3580,7 +3580,8 @@ async function printReceiptOffscreen(sale, items, { duplicate = false } = {}) {
     document.body.appendChild(frame);
     const doc = frame.contentDocument;
     doc.open(); doc.write(html); doc.close();
-    await new Promise((resolve) => setTimeout(resolve, 350));
+    await Promise.race([new Promise((resolve) => setTimeout(resolve, 350)), (doc.fonts?.ready || Promise.resolve()).catch(() => {})]);
+    try { fitAutoPageHeight(doc); } catch { /* ignore */ }
     try { frame.contentWindow.focus(); frame.contentWindow.print(); }
     catch { frame.remove(); throw new Error(printFailureText()); }
     setTimeout(() => frame.remove(), 30000);
