@@ -169,3 +169,18 @@ test('parseCertificate extracts SPKI, validity and CA signature', async () => {
   assert.equal(info.caSignature, bytesToB64(caSig));
   assert.ok(info.pub);
 });
+
+test('ubl payload keeps the exact discounted line gross', () => {
+  const doc = {
+    uuid: '11111111-2222-3333-4444-555555555555', number: 'SNS-000002',
+    issueDate: '2026-11-08', issueTime: '10:00:00', docCode: 388, subtype: '0200000',
+    icv: 2, pih: PIH_SEED,
+    supplier: { vat: '399999999900003', name: 'SNS STORE', street: 'Al Sad', city: 'Namas', country: 'SA' },
+    lines: [{ name: 'Tea', qty: 3, unitPriceHal: 100, grossHal: 290, taxCategory: 'S', taxPercent: 15 }],
+    paymentCode: '10',
+  };
+  const p = buildPayload(doc);
+  assert.equal(p.lines[0].gross, 290);
+  assert.equal(p.totals.total, 290);
+  assert.equal(p.totals.vat, 38);
+});

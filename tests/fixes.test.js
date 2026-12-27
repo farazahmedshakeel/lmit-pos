@@ -562,3 +562,93 @@ test('branch users cannot move stock, read logs, manage other branches or overpa
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('free sales, fractional returns, discounted refunds and branch reports stay exact', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-fix-exact-'));
+  let sqlite;
+  try {
+    const made = await makePos(dir);
+    const { pos } = made; sqlite = made.sqlite;
+    const login = await callPos(pos, 'POST', '/api/login', { identifier: 'owner@store.local', secret: 'secret123' });
+    const owner = { cookie: login.cookie, csrf: login.data.csrf };
+    let r = await callPos(pos, 'PUT', '/api/settings', { seller: { name: 'Test Market', vat: '300000000000003' }, store: { vat_enabled: true } }, owner);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+
+    // A free item can be sold without a payment amount.
+    r = await callPos(pos, 'POST', '/api/products', { name_ar: 'مجاني', name_en: 'Free', price: 0, stock: 5 }, owner);
+    const freeId = r.data.product.id;
+    r = await callPos(pos, 'POST', '/api/sales', { items: [{ id: freeId, qty: 1 }], payment: 'cash' }, owner);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.sale.total, 0);
+
+    // A fraction sold by weight can be returned by the same fraction.
+    r = await callPos(pos, 'POST', '/api/products', { name_ar: 'وزن', name_en: 'Weight', price: 500, stock: 10 }, owner);
+    const weightId = r.data.product.id;
+    r = await callPos(pos, 'POST', '/api/sales', { items: [{ id: weightId, qty: 0.5 }], payments: [{ method: 'cash', amount: 250 }], client_ref: 'frac-1' }, owner);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const fracSale = r.data.sale.id;
+    r = await callPos(pos, 'POST', '/api/returns', { sale_id: fracSale, items: [{ product_id: weightId, qty: 0.25 }], refund_method: 'cash' }, owner);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.return.total, 125);
+    r = await callPos(pos, 'GET', '/api/products', undefined, owner);
+    assert.equal(r.data.products.find((p) => p.id === weightId).stock, 9.75);
+    r = await callPos(pos, 'GET', `/api/sales/${fracSale}`, undefined, owner);
+    assert.equal(r.data.return_items.length, 1);
+    assert.equal(r.data.return_items[0].qty, 0.25);
+
+    // A full return of a discounted sale refunds the exact paid amount, not one halala more.
+    r = await callPos(pos, 'POST', '/api/products', { name_ar: 'قطعة', name_en: 'Item', price: 100, stock: 10 }, owner);
+    const itemId = r.data.product.id;
+    r = await callPos(pos, 'POST', '/api/sales', { items: [{ id: itemId, qty: 3 }], discount: 10, payments: [{ method: 'cash', amount: 290 }], client_ref: 'disc-1' }, owner);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.sale.total, 290);
+    const discSale = r.data.sale.id;
+    r = await callPos(pos, 'POST', '/api/returns', { sale_id: discSale, items: [{ product_id: itemId, qty: 3 }], refund_method: 'cash' }, owner);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.return.total, 290);
+    assert.equal(r.data.return.vat, 38);
+
+    // Branch staff reports show only their own branch totals.
+    r = await callPos(pos, 'POST', '/api/branches', { name: 'Branch Two' }, owner);
+    const branchTwo = r.data.branch.id;
+    r = await callPos(pos, 'POST', '/api/products', { name_ar: 'شاي', name_en: 'Tea', price: 100, stock: 20 }, owner);
+    const teaId = r.data.product.id;
+    r = await callPos(pos, 'POST', '/api/stock/transfer', { from_branch: 1, to_branch: branchTwo, product_id: teaId, qty: 10 }, owner);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    r = await callPos(pos, 'POST', '/api/customers', { name: 'Ali', phone: '0500000001' }, owner);
+    const customerId = r.data.customer.id;
+    r = await callPos(pos, 'POST', '/api/sales', { items: [{ id: teaId, qty: 2 }], payments: [{ method: 'cash', amount: 200 }], branch_id: 1, customer_id: customerId, client_ref: 'br1-1' }, owner);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    r = await callPos(pos, 'POST', '/api/sales', { items: [{ id: teaId, qty: 1 }], payments: [{ method: 'cash', amount: 100 }], branch_id: branchTwo, customer_id: customerId, client_ref: 'br2-1' }, owner);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    r = await callPos(pos, 'POST', '/api/suppliers', { name: 'Supplier One' }, owner);
+    const supplierId = r.data.supplier.id;
+    r = await callPos(pos, 'POST', '/api/purchases', { supplier_id: supplierId, branch_id: 1, items: [{ product_id: teaId, qty: 1, cost: 100 }], paid: 0 }, owner);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    r = await callPos(pos, 'POST', '/api/purchases', { supplier_id: supplierId, branch_id: branchTwo, items: [{ product_id: teaId, qty: 1, cost: 200 }], paid: 0 }, owner);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    r = await callPos(pos, 'POST', '/api/employees', { name: 'Branch Viewer', role: 'cashier', pin: '1234', branch_id: branchTwo, permissions: ['pos.use', 'reports.view'] }, owner);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const branchLogin = await callPos(pos, 'POST', '/api/login', { identifier: 'Branch Viewer', secret: '1234' });
+    const emp = { cookie: branchLogin.cookie, csrf: branchLogin.data.csrf };
+    const to = Date.now() + 86400000;
+    r = await callPos(pos, 'GET', `/api/reports?kind=branches&from=0&to=${to}`, undefined, emp);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.rows.length, 1);
+    assert.equal(r.data.rows[0].name, 'Branch Two');
+    assert.equal(r.data.rows[0].total, 100);
+    r = await callPos(pos, 'GET', `/api/reports?kind=customers&from=0&to=${to}`, undefined, emp);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const ali = r.data.rows.find((x) => x.name === 'Ali');
+    assert.ok(ali, 'customer row exists');
+    assert.equal(ali.total, 100);
+    r = await callPos(pos, 'GET', `/api/reports?kind=suppliers&from=0&to=${to}`, undefined, emp);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const sup = r.data.rows.find((x) => x.name === 'Supplier One');
+    assert.ok(sup, 'supplier row exists');
+    assert.equal(sup.total, 230);
+  } finally {
+    if (sqlite) sqlite.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -2048,6 +2048,7 @@ export class Pos extends DurableObject {
         payments: this.all('SELECT * FROM payments WHERE sale_id=?', sale.id),
         customer: sale.customer_id ? this.one('SELECT id,name,phone,tax_no FROM customers WHERE id=?', sale.customer_id) : null,
         refunds: this.all('SELECT * FROM returns WHERE sale_id=? ORDER BY id DESC', sale.id),
+        return_items: this.all('SELECT * FROM return_items WHERE return_id IN (SELECT id FROM returns WHERE sale_id=?) ORDER BY id', sale.id),
         refunded: Number(this.one('SELECT COALESCE(SUM(total),0) AS n FROM returns WHERE sale_id=?', sale.id)?.n || 0),
       });
     }
@@ -3332,36 +3333,55 @@ export class Pos extends DurableObject {
       const rawItems = Array.isArray(body.items) ? body.items : [];
       if (sale) {
         // Combine repeated lines for the same product so one request cannot return more than was sold.
+        const parseQty = (raw) => {
+          const v = Number(raw);
+          if (!Number.isFinite(v) || v <= 0 || v > 999 || Math.abs(v * 1000 - Math.round(v * 1000)) > 1e-6)
+            throw { status: 400, code: 'invalid', message: 'Quantity is out of range.' };
+          return Math.round(v * 1000) / 1000;
+        };
         const wanted = new Map();
         for (const raw of rawItems) {
           const pid = Number(raw.product_id);
           if (!Number.isInteger(pid) || pid <= 0) throw { status: 400, code: 'invalid', message: 'Choose a product from the sale.' };
-          const qty = this.vInt(raw.qty, 'qty', { min: 1, max: 999 });
-          wanted.set(pid, (wanted.get(pid) || 0) + qty);
+          const qty = parseQty(raw.qty);
+          wanted.set(pid, Math.round(((wanted.get(pid) || 0) + qty) * 1000) / 1000);
         }
         const paidRatio = sale.gross > 0 ? sale.total / sale.gross : 1;
         for (const [pid, qty] of wanted) {
           const sold = this.one(`SELECT COUNT(*) AS n, COALESCE(SUM(qty),0) AS qty, COALESCE(SUM(line_total),0) AS value,
             COALESCE(SUM(line_vat),0) AS vat, MAX(name_ar) AS name_ar, MAX(name_en) AS name_en FROM sale_items WHERE sale_id=? AND product_id=?`, sale.id, pid);
           if (!sold?.n) throw { status: 400, code: 'invalid', message: 'That product is not on this sale.' };
-          const already = Number(this.one(`SELECT COALESCE(SUM(ri.qty),0) AS n FROM return_items ri JOIN returns r ON r.id=ri.return_id
-            WHERE r.sale_id=? AND ri.product_id=?`, sale.id, pid)?.n || 0);
-          if (qty + already > sold.qty) throw { status: 400, code: 'too_many', message: `Only ${sold.qty - already} left to return for ${sold.name_en || sold.name_ar}.` };
+          const prev = this.one(`SELECT COALESCE(SUM(ri.qty),0) AS qty, COALESCE(SUM(ri.line_total),0) AS value
+            FROM return_items ri JOIN returns r ON r.id=ri.return_id WHERE r.sale_id=? AND ri.product_id=?`, sale.id, pid);
+          const soldQty = Number(sold.qty) || 0;
+          const alreadyQty = Number(prev?.qty) || 0;
+          const alreadyValue = Number(prev?.value) || 0;
+          const left = Math.round((soldQty - alreadyQty) * 1000) / 1000;
+          if (qty + alreadyQty > soldQty + 1e-9) throw { status: 400, code: 'too_many', message: `Only ${left} left to return for ${sold.name_en || sold.name_ar}.` };
           // A sale-level discount lowers what the customer actually paid, so a
           // refund has to come back at that same paid rate, never at list price.
-          const unitRefund = sold.qty > 0 ? Math.round((Number(sold.value) * paidRatio) / Number(sold.qty)) : 0;
+          // Use cumulative totals so partial returns add up to the exact paid amount.
+          const paidValue = Number(sold.value) * paidRatio;
+          const paidVat = Number(sold.vat) * paidRatio;
+          const doneQty = Math.min(soldQty, alreadyQty + qty);
+          const lineTotal = Math.max(0, Math.round((paidValue * doneQty) / soldQty) - alreadyValue);
           // Refund the VAT that was charged on these items, so tax-free items and
           // stores with VAT turned off never take VAT back in the tax report.
-          const unitVat = sold.qty > 0 ? Math.round((Number(sold.vat) * paidRatio) / Number(sold.qty)) : 0;
-          lines.push({ product_id: pid, name_ar: sold.name_ar, name_en: sold.name_en, qty, price: unitRefund, line_total: unitRefund * qty, vat: unitVat * qty });
+          const priorVat = Math.round((paidVat * alreadyQty) / soldQty);
+          const lineVat = Math.max(0, Math.min(lineTotal, Math.round((paidVat * doneQty) / soldQty) - priorVat));
+          const unit = qty > 0 ? Math.round(lineTotal / qty) : 0;
+          lines.push({ product_id: pid, name_ar: sold.name_ar, name_en: sold.name_en, qty, price: unit, line_total: lineTotal, vat: lineVat });
         }
       } else {
         for (const raw of rawItems) {
           const product = this.one('SELECT * FROM products WHERE id=?', Number(raw.product_id));
           if (!product) throw { status: 400, code: 'invalid', message: 'Product not found.' };
-          const qty = this.vInt(raw.qty, 'qty', { min: 1, max: 999 });
+          const v = Number(raw.qty);
+          if (!Number.isFinite(v) || v <= 0 || v > 999 || Math.abs(v * 1000 - Math.round(v * 1000)) > 1e-6)
+            throw { status: 400, code: 'invalid', message: 'Quantity is out of range.' };
+          const qty = Math.round(v * 1000) / 1000;
           const price = this.vInt(raw.price ?? product.price, 'price', { max: 100_000_000 });
-          lines.push({ product_id: product.id, name_ar: product.name_ar, name_en: product.name_en, qty, price, line_total: price * qty });
+          lines.push({ product_id: product.id, name_ar: product.name_ar, name_en: product.name_en, qty, price, line_total: Math.round(price * qty) });
         }
       }
       if (!lines.length) throw { status: 400, code: 'invalid', message: 'Choose at least one item to return.' };
@@ -3628,10 +3648,13 @@ export class Pos extends DurableObject {
         case 'employees':
           return this.all(`SELECT COALESCE(NULLIF(s.employee,''),NULLIF(s.cashier,''),'owner') AS name, COUNT(*) AS count,
             SUM(s.total) AS total FROM sales s WHERE ${scope} GROUP BY name ORDER BY total DESC`, from, to, branch.id);
-        case 'branches':
+        case 'branches': {
+          // A branch employee sees only their own branch in the branch comparison.
+          const branchFilter = user.branchId ? ' AND s.branch_id=?' : '';
           return this.all(`SELECT b.name, COUNT(s.id) AS count, COALESCE(SUM(s.total),0) AS total FROM sales s
-            JOIN branches b ON b.id=s.branch_id WHERE s.ts BETWEEN ? AND ? AND s.status='completed' AND s.kind='sale'
-            GROUP BY b.id ORDER BY total DESC`, from, to);
+            JOIN branches b ON b.id=s.branch_id WHERE s.ts BETWEEN ? AND ? AND s.status='completed' AND s.kind='sale'${branchFilter}
+            GROUP BY b.id ORDER BY total DESC`, from, to, ...(user.branchId ? [branch.id] : []));
+        }
         case 'payments':
           return this.all(`SELECT s.payment AS method, COUNT(*) AS count, SUM(s.total) AS total FROM sales s WHERE ${scope}
             GROUP BY s.payment ORDER BY total DESC`, from, to, branch.id);
@@ -3654,14 +3677,18 @@ export class Pos extends DurableObject {
           return this.all(`SELECT m.ts, m.qty, m.kind, m.ref, m.note, m.employee, m.balance, p.name_en AS product
             FROM stock_moves m LEFT JOIN products p ON p.id=m.product_id WHERE m.ts BETWEEN ? AND ? AND m.branch_id=?
             ORDER BY m.id DESC LIMIT 500`, from, to, branch.id);
-        case 'customers':
+        case 'customers': {
+          const branchFilter = user.branchId ? ' AND s.branch_id=?' : '';
           return this.all(`SELECT c.name, c.phone, COUNT(s.id) AS count, COALESCE(SUM(s.total),0) AS total, c.balance
-            FROM customers c LEFT JOIN sales s ON s.customer_id=c.id AND s.status='completed' AND s.ts BETWEEN ? AND ?
-            GROUP BY c.id ORDER BY total DESC`, from, to);
-        case 'suppliers':
+            FROM customers c LEFT JOIN sales s ON s.customer_id=c.id AND s.status='completed' AND s.ts BETWEEN ? AND ?${branchFilter}
+            GROUP BY c.id ORDER BY total DESC`, from, to, ...(user.branchId ? [branch.id] : []));
+        }
+        case 'suppliers': {
+          const branchFilter = user.branchId ? ' AND pu.branch_id=?' : '';
           return this.all(`SELECT p.name, p.balance, COUNT(pu.id) AS count, COALESCE(SUM(pu.total),0) AS total
-            FROM suppliers p LEFT JOIN purchases pu ON pu.supplier_id=p.id AND pu.ts BETWEEN ? AND ?
-            GROUP BY p.id ORDER BY total DESC`, from, to);
+            FROM suppliers p LEFT JOIN purchases pu ON pu.supplier_id=p.id AND pu.ts BETWEEN ? AND ?${branchFilter}
+            GROUP BY p.id ORDER BY total DESC`, from, to, ...(user.branchId ? [branch.id] : []));
+        }
         case 'returns':
           return this.all(`SELECT r.number, r.ts, r.total, r.refund_method, r.reason, r.employee FROM returns r
             WHERE r.ts BETWEEN ? AND ? AND r.branch_id=? ORDER BY r.id DESC`, from, to, branch.id);
@@ -3859,7 +3886,9 @@ export class Pos extends DurableObject {
     const payments = [];
     for (const p of rawPayments) {
       const method = ['cash', 'card', 'mada', 'transfer', 'other'].includes(p.method) ? p.method : 'cash';
-      const amount = this.vInt(p.amount, 'payment amount', { min: 1, max: 100_000_000 });
+      // A free sale has a zero total, so a zero payment is valid here. A short
+      // payment for a positive total is still rejected below.
+      const amount = this.vInt(p.amount, 'payment amount', { min: 0, max: 100_000_000 });
       payments.push({ method, amount, ref: String(p.ref || '').slice(0, 60) });
     }
     if (creditSale && !customer) throw { status: 400, code: 'customer_required', message: 'Choose a customer for a credit sale.' };
