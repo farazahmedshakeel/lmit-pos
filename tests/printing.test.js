@@ -154,6 +154,31 @@ test('Star and ePOS receipts print the header, CRN, note and second footer', () 
   }
 });
 
+test('sale receipt respects the thank-you toggle and alignment', () => {
+  const state = {
+    lang: 'ar',
+    settings: { receipt: { footer_ar: 'شكراً لزيارتكم', footer_en: 'Thank you', show_thank_you: true, thank_you_pos: 'left' } },
+    branches: [],
+  };
+  const svc = initPrinting({ state, api: async () => ({}), toast() {} });
+  const sale = { number: 'S-1', iso: '', gross: 115, discount: 0, net: 100, vat: 15, total: 115, payment: 'cash', paid: 115 };
+  let doc2 = svc.buildSaleDoc(sale, []);
+  assert.equal(doc2.footer, 'شكراً لزيارتكم');
+  assert.equal(doc2.footer2, '', 'thank-you is printed once');
+  assert.equal(doc2.footer_align, 'left');
+  const bytes = buildReceiptBytes(doc2, { encoding: 'utf8', arabic: true, paperWidth: '80' });
+  assert.ok(hasSeq(bytes, [0x1B, 0x61, 0x00]), 'ESC/POS left alignment command');
+  state.settings.receipt.show_thank_you = false;
+  doc2 = svc.buildSaleDoc(sale, []);
+  assert.equal(doc2.footer, '', 'thank-you hidden when toggled off');
+  state.settings.receipt.show_thank_you = true;
+  state.settings.receipt.thank_you_pos = 'right';
+  doc2 = svc.buildSaleDoc(sale, []);
+  assert.equal(doc2.footer_align, 'right');
+  const epos = svc.eposXml(doc2, { copies: 1 });
+  assert.match(epos, /<alignment align="right"\/><text >شكراً لزيارتكم/);
+});
+
 test('register reports use the footer for the report language', () => {
   const state = {
     lang: 'en',

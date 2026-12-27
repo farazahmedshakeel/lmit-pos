@@ -1,5 +1,5 @@
 import { code128Svg } from './code128.js';
-import { isDesktopPOS, listWindowsPrinters, printWithWindowsPrinter, printHtmlInFrame, getPreview, getWindowsPrinter, setWindowsPrinter } from './printing.js';
+import { isDesktopPOS, listWindowsPrinters, printWithWindowsPrinter, printHtmlInFrame, getPreview } from './printing.js';
 import { showPrintPreview } from './print-preview.js';
 
 const MAX_COPIES = 100;
@@ -50,31 +50,27 @@ export function resolveLabelConfig(raw = {}) {
     store: source.store === true,
     both: source.both === true,
     copies: Math.max(1, Math.min(MAX_COPIES, Math.round(Number(source.copies)) || 1)),
+    currency_mode: source.currency_mode === 'sar' ? 'sar' : 'symbol',
     printer: typeof source.printer === 'string' ? source.printer.trim() : '',
   };
 }
 
-// Pick the label printer list for the desktop designer. Detected label printers
-// come first. Every other printer that is not a known 58/80 mm receipt printer
-// is offered too, so the user can choose any installed label printer when
-// automatic detection does not find it (unknown brand, generic or A4 driver).
+// Pick the printer list for the desktop label designer. Detected label printers
+// come first. Every other installed printer is offered too, including 58/80 mm
+// receipt printers, so the user can choose any printer for labels.
 export function labelPrinterChoices(printers, saved = '') {
   const list = (Array.isArray(printers) ? printers : []).filter((p) => p && typeof p.name === 'string' && p.name);
   const savedName = String(saved || '').trim();
-  const usable = list.filter((p) => p.kind !== '80' && p.kind !== '58');
-  const label = usable.filter((p) => p.kind === 'label');
-  const other = usable.filter((p) => p.kind !== 'label');
+  const label = list.filter((p) => p.kind === 'label');
+  const other = list.filter((p) => p.kind !== 'label');
   const savedPrinter = list.find((p) => p.name === savedName) || null;
-  const savedWasReceipt = !!(savedPrinter && (savedPrinter.kind === '80' || savedPrinter.kind === '58'));
-  const savedUsable = !!(savedPrinter && !savedWasReceipt);
+  const savedUsable = !!savedPrinter;
   const savedMissing = !!savedName && !savedPrinter && list.length > 0;
   let chosen = savedUsable ? savedPrinter.name : '';
   let reason;
   if (savedUsable) {
     if (savedPrinter.kind === 'label') reason = savedPrinter.active === false ? 'saved-label-offline' : 'saved-label';
     else reason = 'saved-other';
-  } else if (savedWasReceipt) {
-    reason = 'saved-receipt';
   } else if (savedMissing) {
     reason = 'saved-missing';
   } else {
@@ -90,10 +86,14 @@ export function labelPrinterChoices(printers, saved = '') {
       reason = 'no-printers';
     }
   }
-  return { label, other, chosen, reason, savedMissing, savedWasReceipt };
+  return { label, other, chosen, reason, savedMissing };
 }
 
 const alignPx = (align) => (align === 'left' ? 'flex-start' : align === 'right' ? 'flex-end' : 'center');
+// Official Saudi Riyal sign (SAMA), inlined so printed labels never depend on a
+// font that has the new Unicode glyph.
+const LABEL_RIYAL_PATHS = '<path d="M699.62,1113.02h0c-20.06,44.48-33.32,92.75-38.4,143.37l424.51-90.24c20.06-44.47,33.31-92.75,38.4-143.37l-424.51,90.24Z"/><path d="M1085.73,895.8c20.06-44.47,33.32-92.75,38.4-143.37l-330.68,70.33v-135.2l292.27-62.11c20.06-44.47,33.32-92.75,38.4-143.37l-330.68,70.27V66.13c-50.67,28.45-95.67,66.32-132.25,110.99v403.35l-132.25,28.11V0c-50.67,28.44-95.67,66.32-132.25,110.99v525.69l-295.91,62.88c-20.06,44.47-33.33,92.75-38.42,143.37l334.33-71.05v170.26l-358.3,76.14c-20.06,44.47-33.32,92.75-38.4,143.37l375.04-79.7c30.53-6.35,56.77-24.4,73.83-49.24l68.78-101.97v-.02c7.14-10.55,11.3-23.27,11.3-36.97v-149.98l132.25-28.11v270.4l424.53-90.28Z"/>';
+const labelRiyal = () => `<svg class="riyal-icon" viewBox="0 0 1124.14 1256.39" fill="currentColor" role="img" aria-label="SAR">${LABEL_RIYAL_PATHS}</svg>`;
 
 // Label content. Kept pure so the same HTML is used for the preview, normal
 // printing and the single test label.
@@ -106,11 +106,13 @@ export function buildLabelHtml(product, rawCfg, { esc = (v) => String(v ?? ''), 
   const bars = cfg.barcode && p.barcode ? code128Svg(p.barcode, { height: 40 }) : '';
   const w = cfg.width;
   const h = cfg.height;
+  const currencyMarkup = cfg.currency_mode === 'symbol' && String(currency || 'SAR').toUpperCase() === 'SAR'
+    ? labelRiyal() : esc(currency || 'SAR');
   return `<div class="lb" style="width:${w}mm;height:${h}mm;text-align:${cfg.align};align-items:${alignPx(cfg.align)}">
       ${cfg.store ? `<div class="lb-store">${esc(sellerName)}</div>` : ''}
       ${cfg.name ? `<div class="lb-name">${esc(name)}</div>` : ''}
       ${bars ? `<div class="lb-bars">${bars}</div><div class="lb-code">${esc(p.barcode)}</div>` : ''}
-      ${cfg.price ? `<div class="lb-price">${money(p.price)} <small>${esc(currency)}</small></div>` : ''}
+      ${cfg.price ? `<div class="lb-price">${money(p.price)} <small class="lb-cur">${currencyMarkup}</small></div>` : ''}
     </div>`;
 }
 
@@ -120,7 +122,7 @@ export function labelCss(rawCfg) {
     .lb{box-sizing:border-box;padding:1.2mm 1.6mm;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;font-family:system-ui,sans-serif;color:#000;background:#fff;page-break-inside:avoid;text-align:${cfg.align}}
     .lb-store{font-size:6pt;opacity:.7;width:100%}.lb-name{font-size:8pt;font-weight:700;line-height:1.1;max-height:2.4em;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;width:100%}
     .lb-bars{flex:1;min-height:0;margin:.5mm 0;width:100%}.lb-bars svg{width:100%;height:100%}.lb-code{font-size:6.5pt;letter-spacing:.08em;direction:ltr}
-    .lb-price{font-size:12pt;font-weight:800;width:100%}.lb-price small{font-size:7pt;font-weight:600}`;
+    .lb-price{font-size:12pt;font-weight:800;width:100%}.lb-price small{font-size:8pt;font-weight:600}.lb-cur .riyal-icon{display:inline-block;width:1em;height:1.25em;vertical-align:-.2em;margin:0}`;
 }
 
 export function labelPageCss(rawCfg, single = false) {
@@ -171,7 +173,7 @@ export function labelGuideHtml(ar = false) {
     <ol>
       <li>${L('العرض: من الحافة اليسرى إلى الحافة اليمنى للملصق. الطول: من الحافة العلوية إلى السفلية. استخدم المسطرة بالمليمتر.', 'Width: from the left edge to the right edge of the label. Height: from the top edge to the bottom edge. Use a ruler in millimetres.')}</li>
       <li>${L('ورق الظهر (الرول) قد يكون أوسع من الملصق. لا تقِسه. اكتب مقاس الملصق اللاصق فقط.', 'The backing paper of a roll can be wider than the label. Do not measure it. Enter the size of the sticker only.')}</li>
-      <li>${L('الفراغ: المسافة الفارغة بين ملصق والملصق الذي بعده. قِس من الحافة السفلية لملصق إلى الحافة العلوية للتالي. غالباً 2–3 مم، ويحدده الرول ولا يغيّره البرنامج.', 'Gap: the empty space between one label and the next. Measure from the bottom edge of one label to the top edge of the next. It is often 2–3 mm; the roll sets it and the app does not change it.')}</li>
+      <li>${L('الفراغ: المسافة الفارغة بين ملصق والملصق الذي بعده. قِس من الحافة السفلية لملصق إلى الحافة العلوية للتالي. غالباً 2-3 مم، ويحدده الرول ولا يغيّره البرنامج.', 'Gap: the empty space between one label and the next. Measure from the bottom edge of one label to the top edge of the next. It is often 2-3 mm; the roll sets it and the app does not change it.')}</li>
       <li>${L('في ورقة A4 فقط، خانة «المسافة بين الملصقات» تضيف فراغاً بين الملصقات المطبوعة.', 'On A4 sheets only, the "Space between labels" field adds space between the printed labels.')}</li>
       <li>${L('اختر مقاساً جاهزاً أو «مخصص»، وأدخل العرض والطول بالمليمتر.', 'Choose a common size or "Custom", then enter the width and height in millimetres.')}</li>
       <li>${L('اضغط «طباعة ملصق تجريبي واحد»، ثم قِس الملصق المطبوع بالمسطرة. إذا كان مختلفاً، تأكد أن مقاس الورق في تعريف الطابعة في Windows يطابق المقاس هنا.', 'Click "Test print one label", then measure the printed label with a ruler. If it differs, check that the paper size in the Windows printer settings matches the size here.')}</li>
@@ -202,7 +204,6 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
     try { localStorage.setItem('label_cfg', JSON.stringify(cfg)); } catch { /* keep in memory */ }
   };
   const printerHint = (choice) => {
-    if (choice.savedWasReceipt) return L('الطابعة المحفوظة طابعة إيصالات ولا تُستخدم للملصقات. اختر طابعة أخرى من القائمة.', 'The saved printer is a receipt printer and is not used for labels. Choose another printer from the list.');
     if (choice.savedMissing) return L('الطابعة المحفوظة غير مثبتة الآن. اختر طابعة من القائمة.', 'The saved printer is not installed now. Choose a printer from the list.');
     switch (choice.reason) {
       case 'multiple-labels': return L('تم العثور على أكثر من طابعة ملصقات. اختر الطابعة التي تريدها من القائمة.', 'More than one label printer was found. Choose the printer to use from the list.');
@@ -210,10 +211,10 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
       case 'offline-label': return L('طابعة الملصقات غير جاهزة. شغّلها أو اختر طابعة أخرى من القائمة.', 'The label printer is not ready. Turn it on or choose another printer from the list.');
       case 'no-label-found': return L('لم يتم اكتشاف طابعة ملصقات تلقائياً. اختر طابعتك من «طابعات أخرى» في القائمة.', 'No label printer was detected automatically. Choose your printer from Other printers in the list.');
       case 'no-printers': return L('لا توجد طابعات مثبتة. ثبّت تعريف الطابعة ثم اضغط تحديث الطابعات.', 'No printers are installed. Install the printer driver, then tap Refresh printers.');
-      case 'saved-other': return L('تستخدم الطابعة التي اخترتها. طابعات الإيصالات (58/80 مم) لا تظهر هنا.', 'Using your chosen printer. Receipt printers (58/80 mm) are not shown here.');
+      case 'saved-other': return L('تستخدم الطابعة التي اخترتها. يمكنك اختيار أي طابعة مثبتة.', 'Using your chosen printer. You can choose any installed printer.');
       case 'auto-single':
-      case 'saved-label': return L('طابعة الملصقات جاهزة. يمكنك تغييرها من القائمة. طابعات الإيصالات لا تظهر هنا.', 'Label printer is ready. You can change it from the list. Receipt printers are not shown here.');
-      default: return L('اختر طابعة الملصقات من القائمة. طابعات الإيصالات لا تظهر هنا.', 'Choose the label printer from the list. Receipt printers are not shown here.');
+      case 'saved-label': return L('طابعة الملصقات جاهزة. يمكنك تغييرها من القائمة.', 'Label printer is ready. You can change it from the list.');
+      default: return L('اختر طابعة الملصقات من القائمة.', 'Choose the label printer from the list.');
     }
   };
   const fillPrinterSelect = () => {
@@ -231,8 +232,6 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
     }
     const choice = labelPrinterChoices(sysPrinters, cfg.printer);
     if (choice.chosen !== cfg.printer) { cfg.printer = choice.chosen; persist(); }
-    // A printer used for labels must not stay selected for receipts.
-    if (choice.chosen && choice.chosen === (getWindowsPrinter?.() || '')) setWindowsPrinter('');
     const options = [`<option value="">${L('اختر طابعة الملصقات', 'Choose label printer')}</option>`];
     if (choice.label.length) {
       options.push(`<optgroup label="${esc(L('طابعات الملصقات', 'Label printers'))}">`);
@@ -242,7 +241,7 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
       options.push('</optgroup>');
     }
     if (choice.other.length) {
-      options.push(`<optgroup label="${esc(L('طابعات أخرى — اختر طابعتك إذا لم تُكتشف', 'Other printers — choose yours if not detected'))}">`);
+      options.push(`<optgroup label="${esc(L('طابعات أخرى - اختر طابعتك إذا لم تُكتشف', 'Other printers - choose yours if not detected'))}">`);
       for (const p of choice.other) {
         const tag = p.kind === 'a4' ? ` (${L('A4', 'A4')})` : '';
         options.push(`<option value="${esc(p.name)}">${esc(p.displayName || p.name)}${tag}</option>`);
@@ -295,6 +294,7 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
             </select></label>
             <label class="field"><span>${L('المسافة بين الملصقات (مم) - A4', 'Space between labels (mm) - A4')}</span><input id="lb-gap" type="number" min="0" max="30" step="0.5" value="${cfg.gap}"></label>
             <label class="field"><span>${L('الطباعة', 'Output')}</span><select id="lb-layout"><option value="roll" ${cfg.layout === 'roll' ? 'selected' : ''}>${L('رول ملصقات', 'Label roll')}</option><option value="sheet" ${cfg.layout === 'sheet' ? 'selected' : ''}>${L('ورقة A4', 'A4 sheet')}</option></select></label>
+            <label class="field"><span>${L('رمز العملة', 'Currency symbol')}</span><select id="lb-currency"><option value="symbol" ${cfg.currency_mode === 'symbol' ? 'selected' : ''}>${L('رمز الريال الجديد', 'New riyal symbol')}</option><option value="sar" ${cfg.currency_mode === 'sar' ? 'selected' : ''}>SAR</option></select></label>
             <label class="field"><span>${L('عدد النسخ لكل صنف', 'Copies per item')}</span><input id="lb-copies" type="number" min="1" max="${MAX_COPIES}" value="${cfg.copies}"></label>
             ${desktop ? `<div style="grid-column:1/-1">
               <label class="field"><span>${L('طابعة الملصقات', 'Label printer')}</span><select id="lb-printer"><option value="">${L('اختر طابعة الملصقات', 'Choose label printer')}</option></select></label>
@@ -345,6 +345,8 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
     cfg.layout = document.getElementById('lb-layout').value === 'sheet' ? 'sheet' : 'roll';
     cfg.copies = Math.max(1, Math.min(MAX_COPIES, Math.round(Number(document.getElementById('lb-copies').value)) || 1));
     for (const k of ['name', 'both', 'price', 'barcode', 'store']) cfg[k] = document.getElementById(`lb-${k}`).checked;
+    const curEl = document.getElementById('lb-currency');
+    if (curEl) cfg.currency_mode = curEl.value === 'sar' ? 'sar' : 'symbol';
     const printerEl = document.getElementById('lb-printer');
     // Keep the saved printer while the Windows list is still loading.
     if (printerEl && sysLoaded) cfg.printer = String(printerEl.value || '').trim();
@@ -355,8 +357,6 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
       choose_label_printer: L('اختر طابعة الملصقات من قائمة طابعة الملصقات.', 'Choose your label printer in the Label printer list.'),
       no_label_printer: L('لم يتم اكتشاف طابعة ملصقات. اختر طابعتك من قائمة طابعة الملصقات.', 'No label printer was detected. Choose your printer in the Label printer list.'),
       label_printer_offline: L('طابعة الملصقات غير جاهزة. شغّلها أو اختر طابعة أخرى من القائمة.', 'The label printer is not ready. Turn it on or choose another printer from the list.'),
-      label_needs_label_printer: L('الطابعة المختارة طابعة إيصالات ولا تُستخدم للملصقات. اختر طابعة ملصقات.', 'The selected printer is a receipt printer and is not used for labels. Choose a label printer.'),
-      receipt_needs_receipt_printer: L('الطابعة المختارة طابعة ملصقات ولا تُستخدم للإيصالات. اختر طابعة إيصالات.', 'The selected printer is a label printer and is not used for receipts. Choose a receipt printer.'),
     };
     return byCode[res?.code] || res?.error || L('تعذرت الطباعة. راجع الطابعة في إعدادات Windows.', 'The print did not start. Check the printer in Windows settings.');
   };
@@ -372,7 +372,6 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
     const choice = labelPrinterChoices(sysPrinters, cfg.printer);
     if (choice.chosen) {
       cfg.printer = choice.chosen; persist();
-      if (cfg.printer === (getWindowsPrinter?.() || '')) setWindowsPrinter('');
       fillPrinterSelect(); return true;
     }
     toast(printerHint(choice), true);
@@ -434,8 +433,6 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
     document.getElementById('lb-printer')?.addEventListener('change', (e) => {
       cfg.printer = String(e.target.value || '').trim();
       persist();
-      // The same printer cannot be the receipt printer and the label printer.
-      if (cfg.printer && cfg.printer === (getWindowsPrinter?.() || '')) setWindowsPrinter('');
       fillPrinterSelect();
     });
     document.getElementById('lb-printer-refresh')?.addEventListener('click', () => loadSystemPrinters(true));

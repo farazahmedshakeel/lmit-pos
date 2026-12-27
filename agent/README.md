@@ -48,7 +48,7 @@ Security rules:
 - The pairing token is required on every action except `/health`.
 - Requests from a browser must come from an origin in `allowedOrigins`.
   Other websites are rejected with 403, so they cannot submit local print jobs.
-- Printer addresses are validated (IP/hostname and port 1–65535).
+- Printer addresses are validated (IP/hostname and port 1-65535).
 - Each job has a job id. A completed job id is remembered for 7 days and is
   never printed twice. If a job was sent again after a connection error, the
   agent answers `duplicate` or asks the user to check the printer first.

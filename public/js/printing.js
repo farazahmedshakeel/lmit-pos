@@ -77,15 +77,9 @@ export async function listWindowsPrinters() {
 export async function printWithWindowsPrinter(html, { deviceName, widthMm = 80, heightMm = 0, pageSize = null, jobKind = '' } = {}) {
   if (!isDesktopPOS()) return { ok: false, error: 'System printing is available in the Windows app.' };
   try {
-    // Tell the desktop app which printer is used for labels, so a generic label
-    // printer can never receive a receipt or report, even as the Windows default.
-    let labelPrinterName = '';
-    if (jobKind && jobKind !== 'label') {
-      try { labelPrinterName = String(JSON.parse(localStorage.getItem('label_cfg') || '{}').printer || '').trim(); } catch { /* none */ }
-    }
     return await window.snsDesktop.printHtml({
       html, deviceName: deviceName === undefined ? getWindowsPrinter() : deviceName,
-      widthMm, heightMm, pageSize, jobKind, labelPrinterName,
+      widthMm, heightMm, pageSize, jobKind,
     });
   } catch (e) { return { ok: false, error: e?.message || 'The printer did not accept the job.' }; }
 }
@@ -251,14 +245,17 @@ export function initPrinting(ctx) {
       if (br) meta.push({ label: label('الفرع', 'Branch'), value: br.name });
     }
     if (sale.note) meta.push({ label: label('ملاحظة', 'Note'), value: sale.note });
+    const showThanks = receipt.show_thank_you !== false;
+    const thanksText = lang === 'ar' ? (receipt.thank_you_ar || receipt.footer_ar || '') : (receipt.thank_you_en || receipt.footer_en || '');
     return {
       kind: type,
       lang,
       title,
       copy_label: duplicate ? label('نسخة مكررة', 'DUPLICATE') : '',
       header: lang === 'ar' ? (receipt.header_ar || '') : (receipt.header_en || ''),
-      footer: lang === 'ar' ? (receipt.footer_ar || '') : (receipt.footer_en || ''),
-      footer2: lang === 'ar' ? (receipt.thank_you_ar || '') : (receipt.thank_you_en || ''),
+      footer: showThanks ? thanksText : '',
+      footer2: '',
+      footer_align: ['left', 'right'].includes(receipt.thank_you_pos) ? receipt.thank_you_pos : 'center',
       store: storeBlock(),
       invoice: { number: sale.number || '', iso: sale.iso || '' },
       hijri: receipt.show_hijri !== false ? sale.hijri || '' : '',
@@ -374,8 +371,8 @@ export function initPrinting(ctx) {
     for (const row of doc.totals || []) if (row?.label !== undefined) text(`${row.label}: ${row.value ?? ''}`, { bold: !!row.bold });
     if (doc.payment) text(`${doc.lang === 'ar' ? 'الدفع' : 'Payment'}: ${doc.payment}`, { bold: true });
     if (doc.note) text(doc.note);
-    if (doc.footer) text(doc.footer, { align: 'center' });
-    if (doc.footer2) text(doc.footer2, { align: 'center' });
+    if (doc.footer) text(doc.footer, { align: doc.footer_align || 'center' });
+    if (doc.footer2) text(doc.footer2, { align: doc.footer_align || 'center' });
     const copies = Math.max(1, Math.min(5, Number(printer.copies) || 1));
     const base = out.join('');
     // Every copy gets its own QR, feed, drawer pulse and cut.
@@ -422,8 +419,8 @@ export function initPrinting(ctx) {
     for (const row of doc.totals || []) if (row?.label !== undefined) text(`${row.label}: ${row.value ?? ''}`, { bold: !!row.bold });
     if (doc.payment) text(`${doc.lang === 'ar' ? 'الدفع' : 'Payment'}: ${doc.payment}`, { bold: true });
     if (doc.note) text(doc.note);
-    if (doc.footer) text(doc.footer, { align: 'center' });
-    if (doc.footer2) text(doc.footer2, { align: 'center' });
+    if (doc.footer) text(doc.footer, { align: doc.footer_align || 'center' });
+    if (doc.footer2) text(doc.footer2, { align: doc.footer_align || 'center' });
     const copies = Math.max(1, Math.min(5, Number(printer.copies) || 1));
     const base = out.join('');
     // Every copy gets its own QR, feed, drawer pulse and cut.

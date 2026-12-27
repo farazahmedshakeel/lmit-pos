@@ -47,18 +47,12 @@ export function rankPrinters(raw = []) {
 
 // Decide the printer for one HTML print job.
 // Returns { ok: true, deviceName } or { ok: false, code, error }.
-// A label job never goes to a receipt printer, and a receipt/report job never
-// goes to a label printer. An explicit printer choice from the UI is respected
-// when the printer is not recognised (generic / other driver).
-export function routePrintJob(jobKind, ranked = [], requestedName = '', labelPrinterName = '') {
+// Any installed printer can be selected for any job type, including a label
+// printer for receipts and a receipt printer for labels. Automatic selection
+// (no explicit choice) still prefers a printer that matches the job type.
+export function routePrintJob(jobKind, ranked = [], requestedName = '') {
   const requested = String(requestedName || '');
-  const labelName = String(labelPrinterName || '').trim();
-  // A generic printer chosen in the Label designer counts as a label printer
-  // for receipt and report jobs, even when its driver name is unknown.
-  const list = (Array.isArray(ranked) ? ranked : []).map((p) => (
-    jobKind && jobKind !== 'label' && labelName && p.name === labelName ? { ...p, kind: 'label' } : p
-  ));
-  const chosen = list.find((p) => p.name === requested);
+  const list = Array.isArray(ranked) ? ranked : [];
   const isReceiptKind = (p) => !!p && (p.kind === '80' || p.kind === '58');
 
   if (jobKind === 'label') {
@@ -66,7 +60,7 @@ export function routePrintJob(jobKind, ranked = [], requestedName = '', labelPri
       const activeLabels = list.filter((p) => p.active && p.kind === 'label');
       if (activeLabels.length === 1) return { ok: true, deviceName: activeLabels[0].name };
       if (activeLabels.length > 1) {
-        return { ok: false, code: 'choose_label_printer', error: 'More than one label printer was found. Choose a label printer in the Label designer.' };
+        return { ok: false, code: 'choose_label_printer', error: 'More than one label printer was found. Choose a printer in the Label designer.' };
       }
       const knownLabels = list.filter((p) => p.kind === 'label');
       if (knownLabels.length) {
@@ -74,31 +68,21 @@ export function routePrintJob(jobKind, ranked = [], requestedName = '', labelPri
       }
       return { ok: false, code: 'no_label_printer', error: 'No label printer was detected. Choose your printer in the Label printer box in the Label designer.' };
     }
-    if (isReceiptKind(chosen)) {
-      return { ok: false, code: 'label_needs_label_printer', error: 'The selected printer is a receipt printer. Choose another printer in the Label designer.' };
-    }
     return { ok: true, deviceName: requested };
   }
 
   if (jobKind) {
     // Receipt and report jobs.
-    if ((chosen && chosen.kind === 'label') || (requested && labelName && requested === labelName)) {
-      return { ok: false, code: 'receipt_needs_receipt_printer', error: 'The selected printer is a label printer. Choose a receipt printer in Settings > Printers.' };
-    }
     if (!requested) {
-      const best = list.find((p) => p.active && (p.kind === '80' || p.kind === '58'));
+      const best = list.find((p) => p.active && isReceiptKind(p));
       if (best) return { ok: true, deviceName: best.name };
-      const fallback = list.find((p) => p.isDefault);
-      if (fallback && fallback.kind === 'label') {
-        return { ok: false, code: 'choose_receipt_printer', error: 'No receipt printer was detected. Choose a receipt printer in Settings > Devices & printers.' };
-      }
     }
     return { ok: true, deviceName: requested };
   }
 
   // Legacy call without a job kind: keep the old receipt printer choice.
   if (!requested) {
-    const best = list.find((p) => p.active && (p.kind === '80' || p.kind === '58'));
+    const best = list.find((p) => p.active && isReceiptKind(p));
     if (best) return { ok: true, deviceName: best.name };
   }
   return { ok: true, deviceName: requested };

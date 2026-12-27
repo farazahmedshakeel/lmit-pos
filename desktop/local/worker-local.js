@@ -206,6 +206,7 @@ const DEFAULT_SETTINGS = {
     show_logo: true, width: '80', font: 'm', lang: 'auto', show_hijri: true, show_vat_lines: true, auto_print: true,
     layout: 'classic', logo_pos: 'center', align: 'center', cashier_pos: 'center', spacing: 'normal', show_cashier: true,
     show_customer: false, show_branch: true, show_vat_no: true, show_crn: false, show_address: true,
+    show_thank_you: true, thank_you_pos: 'center',
     show_phone: true, show_email: false, show_item_sku: false, show_payment: true, show_barcode: false,
     phone: '', thank_you_ar: '', thank_you_en: '',
     margin_top: 0, margin_right: 0, margin_bottom: 0, margin_left: 0,
@@ -1955,7 +1956,7 @@ export class Pos extends DurableObject {
             thank_you_en: this.vStr(r.thank_you_en ?? current.thank_you_en ?? '', 'thank_you_en', { max: 160 }),
             show_logo: r.show_logo ?? current.show_logo,
             width: ['80', '58', 'a4'].includes(r.width) ? r.width : current.width,
-            font: ['s', 'm', 'l'].includes(r.font) ? r.font : current.font,
+            font: ['s', 'm', 'l', 'xl', 'xxl'].includes(r.font) ? r.font : current.font,
             lang: ['auto', 'ar', 'en'].includes(r.lang) ? r.lang : current.lang,
             layout: ['classic', 'compact', 'modern'].includes(r.layout) ? r.layout : current.layout,
             logo_pos: ['center', 'start', 'end'].includes(r.logo_pos) ? r.logo_pos : current.logo_pos,
@@ -1967,6 +1968,8 @@ export class Pos extends DurableObject {
             auto_print: r.auto_print ?? current.auto_print,
             show_cashier: r.show_cashier ?? current.show_cashier,
             show_customer: r.show_customer ?? current.show_customer,
+            show_thank_you: r.show_thank_you ?? current.show_thank_you ?? true,
+            thank_you_pos: ['left', 'center', 'right'].includes(r.thank_you_pos) ? r.thank_you_pos : (current.thank_you_pos || 'center'),
             show_branch: r.show_branch ?? current.show_branch,
             show_vat_no: r.show_vat_no ?? current.show_vat_no,
             show_crn: r.show_crn ?? current.show_crn,
@@ -2339,8 +2342,9 @@ export class Pos extends DurableObject {
     }
     const xmlMatch = /^\/api\/zatca\/xml\/(\d+)$/.exec(path);
     if (xmlMatch && method === 'GET') {
-      await this.requireUser(request, 'settings.manage');
+      const user = await this.requireUser(request, 'settings.manage');
       const sale = this.one('SELECT * FROM sales WHERE id=?', Number(xmlMatch[1]));
+      if (sale && user.branchId && Number(sale.branch_id || 1) !== Number(user.branchId)) throw { status: 404, code: 'not_found', message: 'No ZATCA XML for this sale.' };
       if (!sale?.zatca_xml) throw { status: 404, code: 'not_found', message: 'No ZATCA XML for this sale.' };
       return new Response(sale.zatca_xml, { headers: { 'content-type': 'application/xml; charset=utf-8' } });
     }
@@ -2351,7 +2355,8 @@ export class Pos extends DurableObject {
     }
 
     if (path === '/api/insights' && method === 'GET') {
-      await this.requireUser(request, 'reports.view');
+      const user = await this.requireUser(request, 'reports.view');
+      if (user.branchId) throw { status: 403, code: 'permission', message: 'Smart Center is available to the store owner only.' };
       return json(buildInsights({ all: (q, ...a) => this.all(q, ...a), one: (q, ...a) => this.one(q, ...a) }, this.getSetting('automation') || {}));
     }
     if (path === '/api/automation') {
@@ -2369,13 +2374,15 @@ export class Pos extends DurableObject {
       }
     }
     if (path === '/api/assistant' && method === 'POST') {
-      await this.requireUser(request, 'reports.view');
+      const user = await this.requireUser(request, 'reports.view');
+      if (user.branchId) throw { status: 403, code: 'permission', message: 'Smart Center is available to the store owner only.' };
       const body = await this.readBody(request);
       const q = this.vStr(body.question ?? '', 'question', { max: 200, req: true });
       return json(askAssistant({ all: (qq, ...a) => this.all(qq, ...a), one: (qq, ...a) => this.one(qq, ...a) }, q, body.lang === 'en' ? 'en' : 'ar'));
     }
     if (path === '/api/settlements' && method === 'PUT') {
       const user = await this.requireUser(request, 'register.close');
+      if (user.branchId) throw { status: 403, code: 'permission', message: 'Card settlement is available to the store owner only.' };
       const body = await this.readBody(request);
       const day = String(body.day || '');
       if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw { status: 400, code: 'invalid', message: 'Choose a valid day.' };
@@ -2401,7 +2408,7 @@ export class Pos extends DurableObject {
         const c = this.customerFields(body, {});
         const id = this.run('INSERT INTO customers(name,phone,email,address,tax_no,note,balance,credit_limit,active,created_at) VALUES(?,?,?,?,?,?,?,?,1,?)',
           c.name, c.phone, c.email, c.address, c.tax_no, c.note, 0, c.credit_limit, Date.now());
-        this.audit(user, 'customer.create', 'customer', id, c.name);
+        this.audit(user, 'customer.create', 'customer', id, c.name, this.branchFor(user).id);
         return json({ customer: this.one('SELECT * FROM customers WHERE id=?', id) }, 201);
       }
     }
@@ -2412,23 +2419,26 @@ export class Pos extends DurableObject {
       const existing = this.one('SELECT * FROM customers WHERE id=?', id);
       if (!existing) throw { status: 404, code: 'not_found', message: 'Customer not found.' };
       if (method === 'GET') {
-        return json({
-          customer: existing,
-          sales: this.all('SELECT id,number,ts,total,payment,status FROM sales WHERE customer_id=? ORDER BY id DESC LIMIT 50', id),
-          returns: this.all('SELECT id,number,ts,total,refund_method FROM returns WHERE customer_id=? ORDER BY id DESC LIMIT 50', id),
-        });
+        const branchId = Number(user.branchId) || 0;
+        const sales = branchId
+          ? this.all('SELECT id,number,ts,total,payment,status FROM sales WHERE customer_id=? AND branch_id=? ORDER BY id DESC LIMIT 50', id, branchId)
+          : this.all('SELECT id,number,ts,total,payment,status FROM sales WHERE customer_id=? ORDER BY id DESC LIMIT 50', id);
+        const returns = branchId
+          ? this.all('SELECT id,number,ts,total,refund_method FROM returns WHERE customer_id=? AND branch_id=? ORDER BY id DESC LIMIT 50', id, branchId)
+          : this.all('SELECT id,number,ts,total,refund_method FROM returns WHERE customer_id=? ORDER BY id DESC LIMIT 50', id);
+        return json({ customer: existing, sales, returns });
       }
       if (method === 'PUT') {
         const body = await this.readBody(request);
         const c = this.customerFields(body, existing);
         this.sql.exec('UPDATE customers SET name=?,phone=?,email=?,address=?,tax_no=?,note=?,credit_limit=?,active=? WHERE id=?',
           c.name, c.phone, c.email, c.address, c.tax_no, c.note, c.credit_limit, c.active, id);
-        this.audit(user, 'customer.update', 'customer', id, c.name);
+        this.audit(user, 'customer.update', 'customer', id, c.name, this.branchFor(user).id);
         return json({ customer: this.one('SELECT * FROM customers WHERE id=?', id) });
       }
       if (method === 'DELETE') {
         this.sql.exec('UPDATE customers SET active=0 WHERE id=?', id);
-        this.audit(user, 'customer.archive', 'customer', id, existing.name);
+        this.audit(user, 'customer.archive', 'customer', id, existing.name, this.branchFor(user).id);
         return json({ ok: true, archived: true });
       }
     }
@@ -2440,11 +2450,13 @@ export class Pos extends DurableObject {
       if (!customer) throw { status: 404, code: 'not_found', message: 'Customer not found.' };
       const body = await this.readBody(request);
       const amount = this.vInt(body.amount, 'amount', { min: 1, max: 100_000_000 });
+      const due = Math.max(0, Number(customer.balance) || 0);
+      if (amount > due) throw { status: 400, code: 'overpaid', message: `The payment is more than the ${money(due)} still due.` };
       const method2 = ['cash', 'card', 'mada', 'transfer'].includes(body.method) ? body.method : 'cash';
       const branch = this.branchFor(user, body.branch_id);
       this.sql.exec('UPDATE customers SET balance=balance-? WHERE id=?', amount, id);
       if (method2 === 'cash') this.cashMove(null, 'customer_payment', amount, `Customer payment ${customer.name}`, user, branch.id);
-      this.audit(user, 'customer.payment', 'customer', id, { amount, method: method2 });
+      this.audit(user, 'customer.payment', 'customer', id, { amount, method: method2 }, branch.id);
       return json({ customer: this.one('SELECT * FROM customers WHERE id=?', id) });
     }
 
@@ -2458,7 +2470,7 @@ export class Pos extends DurableObject {
         const c = this.customerFields(body, {});
         const id = this.run('INSERT INTO suppliers(name,phone,email,address,tax_no,note,balance,active,created_at) VALUES(?,?,?,?,?,?,0,1,?)',
           c.name, c.phone, c.email, c.address, c.tax_no, c.note, Date.now());
-        this.audit(user, 'supplier.create', 'supplier', id, c.name);
+        this.audit(user, 'supplier.create', 'supplier', id, c.name, this.branchFor(user).id);
         return json({ supplier: this.one('SELECT * FROM suppliers WHERE id=?', id) }, 201);
       }
     }
@@ -2469,10 +2481,11 @@ export class Pos extends DurableObject {
       const existing = this.one('SELECT * FROM suppliers WHERE id=?', id);
       if (!existing) throw { status: 404, code: 'not_found', message: 'Supplier not found.' };
       if (method === 'GET') {
-        return json({
-          supplier: existing,
-          purchases: this.all('SELECT id,number,ts,total,paid,status FROM purchases WHERE supplier_id=? ORDER BY id DESC LIMIT 50', id),
-        });
+        const branchId = Number(user.branchId) || 0;
+        const purchases = branchId
+          ? this.all('SELECT id,number,ts,total,paid,status FROM purchases WHERE supplier_id=? AND branch_id=? ORDER BY id DESC LIMIT 50', id, branchId)
+          : this.all('SELECT id,number,ts,total,paid,status FROM purchases WHERE supplier_id=? ORDER BY id DESC LIMIT 50', id);
+        return json({ supplier: existing, purchases });
       }
       if (method === 'PUT') {
         if (!user.permissions.includes('purchases.manage')) throw { status: 403, code: 'permission', message: 'No permission.' };
@@ -2480,7 +2493,7 @@ export class Pos extends DurableObject {
         const c = this.customerFields(body, existing);
         this.sql.exec('UPDATE suppliers SET name=?,phone=?,email=?,address=?,tax_no=?,note=?,active=? WHERE id=?',
           c.name, c.phone, c.email, c.address, c.tax_no, c.note, c.active, id);
-        this.audit(user, 'supplier.update', 'supplier', id, c.name);
+        this.audit(user, 'supplier.update', 'supplier', id, c.name, this.branchFor(user).id);
         return json({ supplier: this.one('SELECT * FROM suppliers WHERE id=?', id) });
       }
     }
@@ -2492,11 +2505,13 @@ export class Pos extends DurableObject {
       if (!supplier) throw { status: 404, code: 'not_found', message: 'Supplier not found.' };
       const body = await this.readBody(request);
       const amount = this.vInt(body.amount, 'amount', { min: 1, max: 100_000_000 });
+      const due = Math.max(0, Number(supplier.balance) || 0);
+      if (amount > due) throw { status: 400, code: 'overpaid', message: `The payment is more than the ${money(due)} still due.` };
       const payMethod = ['cash', 'card', 'mada', 'transfer'].includes(body.method) ? body.method : 'cash';
       const branch = this.branchFor(user, body.branch_id);
       this.sql.exec('UPDATE suppliers SET balance=balance-? WHERE id=?', amount, id);
       if (payMethod === 'cash') this.cashMove(null, 'supplier_payment', -amount, `Supplier payment ${supplier.name}`, user, branch.id);
-      this.audit(user, 'supplier.payment', 'supplier', id, { amount, method: payMethod });
+      this.audit(user, 'supplier.payment', 'supplier', id, { amount, method: payMethod }, branch.id);
       return json({ supplier: this.one('SELECT * FROM suppliers WHERE id=?', id) });
     }
 
@@ -2758,20 +2773,28 @@ export class Pos extends DurableObject {
     }
     if (path === '/api/employees') {
       const user = await this.requireUser(request, 'employees.manage');
-      if (method === 'GET') return json({
-        employees: this.all('SELECT id,name,role,permissions,branch_id,active,created_at FROM employees ORDER BY active DESC, name'),
-        roles: ROLE_DEFS,
-      });
+      if (method === 'GET') {
+        const cols = 'id,name,role,permissions,branch_id,active,created_at';
+        return json({
+          employees: user.branchId
+            ? this.all(`SELECT ${cols} FROM employees WHERE branch_id=? ORDER BY active DESC, name`, user.branchId)
+            : this.all(`SELECT ${cols} FROM employees ORDER BY active DESC, name`),
+          roles: ROLE_DEFS,
+        });
+      }
       if (method === 'POST') {
         const body = await this.readBody(request);
         const name = this.vStr(body.name, 'name', { max: 80, req: true });
         const role = Object.keys(ROLE_DEFS).includes(body.role) ? body.role : 'cashier';
         const pin = String(body.pin ?? '');
         if (pin && !/^\d{4,8}$/.test(pin)) throw { status: 400, code: 'invalid', message: 'PIN must be 4 to 8 digits.' };
+        const perms = cleanPermissions(role, body.permissions);
+        if (perms.some((p) => !user.permissions.includes(p)))
+          throw { status: 403, code: 'permission', message: 'You cannot grant a permission you do not have.' };
         const branch = this.branchFor(user, body.branch_id);
         const id = this.run('INSERT INTO employees(name,role,pin_hash,permissions,branch_id,active,created_at) VALUES(?,?,?,?,?,1,?)',
-          name, role, pin ? await this.hashPassword(pin) : '', JSON.stringify(cleanPermissions(role, body.permissions)), branch.id, Date.now());
-        this.audit(user, 'employee.create', 'employee', id, { name, role });
+          name, role, pin ? await this.hashPassword(pin) : '', JSON.stringify(perms), branch.id, Date.now());
+        this.audit(user, 'employee.create', 'employee', id, { name, role }, branch.id);
         return json({ employee: this.one('SELECT id,name,role,permissions,branch_id,active FROM employees WHERE id=?', id) }, 201);
       }
     }
@@ -2781,23 +2804,31 @@ export class Pos extends DurableObject {
       const id = Number(employeeMatch[1]);
       const existing = this.one('SELECT * FROM employees WHERE id=?', id);
       if (!existing) throw { status: 404, code: 'not_found', message: 'Employee not found.' };
+      if (user.branchId && Number(existing.branch_id || 1) !== Number(user.branchId))
+        throw { status: 404, code: 'not_found', message: 'Employee not found.' };
+      if (existing.role === 'owner' && user.role !== 'owner')
+        throw { status: 403, code: 'permission', message: 'Only the owner can change the owner account.' };
       if (method === 'PUT') {
         const body = await this.readBody(request);
         const name = this.vStr(body.name ?? existing.name, 'name', { max: 80, req: true });
         const role = Object.keys(ROLE_DEFS).includes(body.role) ? body.role : existing.role;
         const pin = body.pin === undefined || body.pin === '' ? null : String(body.pin);
         if (pin !== null && !/^\d{4,8}$/.test(pin)) throw { status: 400, code: 'invalid', message: 'PIN must be 4 to 8 digits.' };
-        const perms = JSON.stringify(cleanPermissions(role, body.permissions ?? this.parseJson(existing.permissions, null)));
+        const permsList = cleanPermissions(role, body.permissions ?? this.parseJson(existing.permissions, null));
+        if (permsList.some((p) => !user.permissions.includes(p)))
+          throw { status: 403, code: 'permission', message: 'You cannot grant a permission you do not have.' };
+        const perms = JSON.stringify(permsList);
+        const nextBranch = Number(user.branchId) || Number(body.branch_id) || existing.branch_id;
         this.sql.exec('UPDATE employees SET name=?,role=?,permissions=?,branch_id=?,active=?,pin_hash=? WHERE id=?',
-          name, role, perms, Number(body.branch_id) || existing.branch_id, body.active === false ? 0 : 1,
+          name, role, perms, nextBranch, body.active === false ? 0 : 1,
           pin === null ? existing.pin_hash : await this.hashPassword(pin), id);
-        this.audit(user, 'employee.update', 'employee', id, { name, role });
+        this.audit(user, 'employee.update', 'employee', id, { name, role }, nextBranch);
         return json({ employee: this.one('SELECT id,name,role,permissions,branch_id,active FROM employees WHERE id=?', id) });
       }
       if (method === 'DELETE') {
         this.sql.exec('UPDATE employees SET active=0 WHERE id=?', id);
         this.sql.exec('DELETE FROM sessions WHERE employee_id=?', id);
-        this.audit(user, 'employee.archive', 'employee', id, existing.name);
+        this.audit(user, 'employee.archive', 'employee', id, existing.name, existing.branch_id || 1);
         return json({ ok: true, archived: true });
       }
     }
@@ -2839,7 +2870,10 @@ export class Pos extends DurableObject {
       const user = await this.requireUser(request, 'inventory.transfer');
       const body = await this.readBody(request);
       const from = Number(body.from_branch), to = Number(body.to_branch);
-      if (!from || !to || from === to) throw { status: 400, code: 'invalid', message: 'Choose two different branches.' };
+      if (!Number.isInteger(from) || !Number.isInteger(to) || !from || !to || from === to) throw { status: 400, code: 'invalid', message: 'Choose two different branches.' };
+      // A branch employee cannot move stock in or out of another branch.
+      if (user.branchId && (from !== Number(user.branchId) || to !== Number(user.branchId)))
+        throw { status: 403, code: 'permission', message: 'Only the store owner can transfer stock between branches.' };
       const product = this.one('SELECT * FROM products WHERE id=?', Number(body.product_id));
       if (!product) throw { status: 404, code: 'not_found', message: 'Product not found.' };
       const qty = this.vInt(body.qty, 'qty', { min: 1, max: 1_000_000 });
@@ -2852,20 +2886,26 @@ export class Pos extends DurableObject {
       return json({ ok: true, product: this.one('SELECT * FROM products WHERE id=?', product.id) });
     }
     if (path === '/api/stock/moves' && method === 'GET') {
-      await this.requireUser(request, 'inventory.adjust');
+      const user = await this.requireUser(request, 'inventory.adjust');
       const productId = Number(url.searchParams.get('product'));
       const limit = Math.min(Number(url.searchParams.get('limit')) || 100, 500);
-      const rows = productId
-        ? this.all('SELECT * FROM stock_moves WHERE product_id=? ORDER BY id DESC LIMIT ?', productId, limit)
-        : this.all('SELECT * FROM stock_moves ORDER BY id DESC LIMIT ?', limit);
+      const branchId = Number(user.branchId) || Number(url.searchParams.get('branch')) || 0;
+      const where = []; const params = [];
+      if (productId) { where.push('product_id=?'); params.push(productId); }
+      if (branchId) { where.push('branch_id=?'); params.push(branchId); }
+      const rows = this.all(`SELECT * FROM stock_moves ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id DESC LIMIT ?`, ...params, limit);
       return json({ moves: rows });
     }
 
     // ---------- audit log ----------
     if (path === '/api/audit' && method === 'GET') {
-      await this.requireUser(request, 'audit.view');
+      const user = await this.requireUser(request, 'audit.view');
       const limit = Math.min(Number(url.searchParams.get('limit')) || 100, 500);
-      return json({ log: this.all('SELECT * FROM audit_log ORDER BY id DESC LIMIT ?', limit) });
+      const branchId = Number(user.branchId) || Number(url.searchParams.get('branch')) || 0;
+      const log = branchId
+        ? this.all('SELECT * FROM audit_log WHERE branch_id=? ORDER BY id DESC LIMIT ?', branchId, limit)
+        : this.all('SELECT * FROM audit_log ORDER BY id DESC LIMIT ?', limit);
+      return json({ log });
     }
 
     // ---------- held transactions ----------

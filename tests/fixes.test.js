@@ -271,6 +271,14 @@ test('58mm receipt width is saved instead of falling back to 80mm', async () => 
     assert.equal(r.data.settings.receipt.width, 'a4');
     r = await callPos(pos, 'PUT', '/api/settings', { receipt: { width: 'bogus' } }, owner);
     assert.equal(r.data.settings.receipt.width, 'a4', 'an unknown width keeps the current one');
+    r = await callPos(pos, 'PUT', '/api/settings', { receipt: { font: 'xxl', show_thank_you: false, thank_you_pos: 'left' } }, owner);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.settings.receipt.font, 'xxl');
+    assert.equal(r.data.settings.receipt.show_thank_you, false);
+    assert.equal(r.data.settings.receipt.thank_you_pos, 'left');
+    r = await callPos(pos, 'PUT', '/api/settings', { receipt: { font: 'huge', thank_you_pos: 'up' } }, owner);
+    assert.equal(r.data.settings.receipt.font, 'xxl', 'an unknown font keeps the current one');
+    assert.equal(r.data.settings.receipt.thank_you_pos, 'left', 'an unknown alignment keeps the current one');
   } finally {
     if (sqlite) sqlite.close();
     fs.rmSync(dir, { recursive: true, force: true });
@@ -446,6 +454,109 @@ test('branches keep stock, purchases, expenses and the legacy report separate', 
     assert.equal(r.status, 404, 'another branch printer status is hidden');
     r = await callPos(pos, 'POST', `/api/printers/${printerId}/status`, { ok: true }, owner);
     assert.equal(r.status, 200, JSON.stringify(r.data));
+  } finally {
+    if (sqlite) sqlite.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('branch users cannot move stock, read logs, manage other branches or overpay', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-fix-branch-admin-'));
+  let sqlite;
+  try {
+    const made = await makePos(dir);
+    const { pos } = made; sqlite = made.sqlite;
+    const ownerLogin = await callPos(pos, 'POST', '/api/login', { identifier: 'owner@store.local', secret: 'secret123' });
+    const owner = { cookie: ownerLogin.cookie, csrf: ownerLogin.data.csrf };
+    let r = await callPos(pos, 'PUT', '/api/settings', { seller: { name: 'Test Market', vat: '300000000000003' }, store: { vat_enabled: true } }, owner);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    r = await callPos(pos, 'POST', '/api/branches', { name: 'Branch Two' }, owner);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const branchTwo = r.data.branch.id;
+    sqlite.exec("INSERT INTO employees(name,role,pin_hash,permissions,branch_id,active,created_at) VALUES('Mona','manager',?,'',?,1,?)",
+      await pos.hashPassword('1234'), branchTwo, Date.now());
+    sqlite.exec("INSERT INTO employees(name,role,pin_hash,permissions,branch_id,active,created_at) VALUES('Branch Admin','admin',?,'',?,1,?)",
+      await pos.hashPassword('4321'), branchTwo, Date.now());
+    const empLogin = await callPos(pos, 'POST', '/api/login', { identifier: 'Mona', secret: '1234' });
+    const emp = { cookie: empLogin.cookie, csrf: empLogin.data.csrf };
+    const adminLogin = await callPos(pos, 'POST', '/api/login', { identifier: 'Branch Admin', secret: '4321' });
+    const branchAdmin = { cookie: adminLogin.cookie, csrf: adminLogin.data.csrf };
+    assert.ok(emp.cookie && branchAdmin.cookie, 'branch users signed in');
+
+    // Stock transfer between branches is owner-only.
+    r = await callPos(pos, 'POST', '/api/products', { name_ar: 'ماء', name_en: 'Water', price: 100, stock: 5, branch_id: 1 }, owner);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const productId = r.data.product.id;
+    r = await callPos(pos, 'POST', '/api/stock/transfer', { product_id: productId, from_branch: 1, to_branch: branchTwo, qty: 1 }, emp);
+    assert.equal(r.status, 403, 'branch user cannot transfer stock between branches');
+    r = await callPos(pos, 'POST', '/api/stock/transfer', { product_id: productId, from_branch: 1, to_branch: branchTwo, qty: 1 }, owner);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+
+    // Stock moves and audit log stay in the branch.
+    r = await callPos(pos, 'GET', `/api/stock/moves?branch=1`, undefined, emp);
+    assert.equal(r.status, 200);
+    assert.ok(r.data.moves.every((m) => Number(m.branch_id) === branchTwo), 'no branch 1 stock moves');
+    r = await callPos(pos, 'GET', `/api/audit?branch=1`, undefined, emp);
+    assert.equal(r.status, 200);
+    assert.ok(r.data.log.every((l) => !l.branch_id || Number(l.branch_id) === branchTwo), 'no branch 1 audit rows');
+
+    // Smart Center and card settlement are owner-only.
+    r = await callPos(pos, 'GET', '/api/insights', undefined, emp);
+    assert.equal(r.status, 403);
+    r = await callPos(pos, 'POST', '/api/assistant', { message: 'hi' }, emp);
+    assert.equal(r.status, 403);
+    r = await callPos(pos, 'PUT', '/api/settlements', { amount: 100 }, emp);
+    assert.equal(r.status, 403);
+
+    // Employee management is limited to the branch and cannot grant owner-only powers.
+    r = await callPos(pos, 'POST', '/api/employees', { name: 'Branch Cashier', role: 'cashier', pin: '1111', branch_id: 1 }, owner);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const branchOneEmp = r.data.employee.id;
+    r = await callPos(pos, 'GET', '/api/employees', undefined, branchAdmin);
+    assert.equal(r.status, 200);
+    assert.ok(r.data.employees.every((e) => Number(e.branch_id) === branchTwo), 'branch admin sees only branch 2 employees');
+    r = await callPos(pos, 'PUT', `/api/employees/${branchOneEmp}`, { name: 'Hacked' }, branchAdmin);
+    assert.equal(r.status, 404, 'branch admin cannot edit another branch employee');
+    r = await callPos(pos, 'DELETE', `/api/employees/${branchOneEmp}`, undefined, branchAdmin);
+    assert.equal(r.status, 404, 'branch admin cannot archive another branch employee');
+    r = await callPos(pos, 'POST', '/api/employees', { name: 'Super', role: 'admin', pin: '2222', permissions: ['settings.manage'], branch_id: branchTwo }, branchAdmin);
+    assert.equal(r.status, 403, 'cannot grant a permission the caller lacks');
+    r = await callPos(pos, 'POST', '/api/employees', { name: 'Branch Cashier 2', role: 'cashier', pin: '2222', branch_id: 1 }, branchAdmin);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(Number(r.data.employee.branch_id), branchTwo, 'new employee is forced into the caller branch');
+
+    // Customer detail only shows the caller branch sales.
+    r = await callPos(pos, 'POST', '/api/customers', { name: 'Ahmed', phone: '0500000001' }, owner);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const customerId = r.data.customer.id;
+    r = await callPos(pos, 'POST', '/api/sales', {
+      items: [{ id: productId, qty: 1 }], payments: [{ method: 'cash', amount: 100 }], branch_id: 1, customer_id: customerId, client_ref: 'cust-sale-1',
+    }, owner);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    r = await callPos(pos, 'GET', `/api/customers/${customerId}`, undefined, emp);
+    assert.equal(r.status, 200);
+    assert.equal(r.data.sales.length, 0, 'branch user does not see another branch customer sale');
+    r = await callPos(pos, 'GET', `/api/customers/${customerId}`, undefined, owner);
+    assert.equal(r.data.sales.length, 1, 'owner sees the customer sale');
+
+    // Payments cannot exceed the remaining balance.
+    sqlite.exec('UPDATE customers SET balance=1000 WHERE id=?', customerId);
+    r = await callPos(pos, 'POST', `/api/customers/${customerId}/payments`, { amount: 1500, method: 'cash', branch_id: branchTwo }, emp);
+    assert.equal(r.status, 400);
+    assert.equal(r.data.error.code, 'overpaid');
+    r = await callPos(pos, 'POST', `/api/customers/${customerId}/payments`, { amount: 400, method: 'card', branch_id: branchTwo }, emp);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.customer.balance, 600);
+    r = await callPos(pos, 'POST', '/api/suppliers', { name: 'Supplier One', phone: '0500000002' }, owner);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const supplierId = r.data.supplier.id;
+    sqlite.exec('UPDATE suppliers SET balance=500 WHERE id=?', supplierId);
+    r = await callPos(pos, 'POST', `/api/suppliers/${supplierId}/payments`, { amount: 700, method: 'cash', branch_id: branchTwo }, emp);
+    assert.equal(r.status, 400);
+    assert.equal(r.data.error.code, 'overpaid');
+    r = await callPos(pos, 'POST', `/api/suppliers/${supplierId}/payments`, { amount: 200, method: 'card', branch_id: branchTwo }, emp);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.supplier.balance, 300);
   } finally {
     if (sqlite) sqlite.close();
     fs.rmSync(dir, { recursive: true, force: true });
