@@ -299,7 +299,9 @@ export function initPrinting(ctx) {
           { label: label('الفرق', 'Difference'), value: money(session.difference || 0), bold: true },
         ]),
       ],
-      footer: lang === 'ar' ? (state.settings.receipt?.footer_ar || '') : (state.settings.receipt?.footer_en || ''),
+      footer: state.settings.receipt?.show_thank_you === false ? ''
+        : (lang === 'ar' ? (state.settings.receipt?.thank_you_ar || state.settings.receipt?.footer_ar || '') : (state.settings.receipt?.thank_you_en || state.settings.receipt?.footer_en || '')),
+      footer_align: ['left', 'right'].includes(state.settings.receipt?.thank_you_pos) ? state.settings.receipt.thank_you_pos : 'center',
     };
   }
   function buildTestDoc() {

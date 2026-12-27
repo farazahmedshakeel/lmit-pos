@@ -366,9 +366,9 @@ table.list tr.voided td { opacity: .55; text-decoration: line-through; }
      48mm on a 58mm roll). Use nearly all of it (2mm / 1.5mm side padding) so
      the receipt does not look like 58mm and the right edge stays printable.
      User side margins add to this padding. */
-  .receipt.w80 { width: 72mm !important; max-width: 72mm !important; margin: 0 auto !important; box-sizing: border-box !important;
+  .receipt.w80 { width: 72mm !important; max-width: 72mm !important; margin: 0 auto !important; box-sizing: border-box !important; overflow-wrap: anywhere;
     padding: calc(14px + var(--rm-t, 0mm)) calc(2mm + var(--rm-r, 0mm)) calc(6mm + var(--rm-b, 0mm)) calc(2mm + var(--rm-l, 0mm)) !important; }
-  .receipt.w58 { width: 48mm !important; max-width: 48mm !important; margin: 0 auto !important; box-sizing: border-box !important;
+  .receipt.w58 { width: 48mm !important; max-width: 48mm !important; margin: 0 auto !important; box-sizing: border-box !important; overflow-wrap: anywhere;
     padding: calc(10px + var(--rm-t, 0mm)) calc(1.5mm + var(--rm-r, 0mm)) calc(6mm + var(--rm-b, 0mm)) calc(1.5mm + var(--rm-l, 0mm)) !important; }
   .receipt.wa4 { width: auto !important; max-width: none !important; min-height: 0 !important; padding: 0 !important; border: 0 !important; }
 }
