@@ -230,8 +230,8 @@ export function initSmart(ctx) {
       </section>`;
   }
 
-  async function printHtml(title, body, stack = false) {
-    const paper = await pickPaper(printAr() ? 'ar' : 'en');
+  async function printHtml(title, body, stack = false, forcedPaper = '') {
+    const paper = forcedPaper || await pickPaper(printAr() ? 'ar' : 'en');
     if (!paper) return;
     const pl = printAr() ? 'ar' : 'en';
     const html = `<!doctype html><html dir="${pl === 'ar' ? 'rtl' : 'ltr'}" lang="${pl}"><head><meta charset="utf-8"><title>${esc(title)}</title>
@@ -274,7 +274,7 @@ export function initSmart(ctx) {
       ${one(LP('آجل', 'Credit'), sar(rec.credit))}</tbody></table>
       <h3>${LP('أبرز الأصناف', 'Top items')}</h3>
       <table><tbody>${d.daily.top.map((p) => `<tr><td data-l="${esc(LP('الصنف', 'Item'))}">${esc(nmPrint(p))}</td><td data-l="${esc(LP('الكمية', 'Qty'))}">${p.qty}</td><td data-l="${esc(LP('الإجمالي', 'Total'))}">${sar(p.total)}</td></tr>`).join('') || one(LP('الصنف', 'Item'), '-')}</tbody></table>
-      <p>${LP('أصناف قاربت على النفاد', 'Low-stock items')}: ${d.daily.low_stock_count} | ${LP('قريبة الانتهاء', 'Expiring')}: ${d.daily.expiring_count} | ${LP('تنبيهات', 'Alerts')}: ${d.daily.open_alerts}</p>`, true);
+      <p>${LP('أصناف قاربت على النفاد', 'Low-stock items')}: ${d.daily.low_stock_count} | ${LP('قريبة الانتهاء', 'Expiring')}: ${d.daily.expiring_count} | ${LP('تنبيهات', 'Alerts')}: ${d.daily.open_alerts}</p>`, true, '80');
   }
   function orderText(d) {
     return d.suggestions.map((f) => `${nm(f)}: ${f.suggest}${f.supplier ? ` (${f.supplier})` : ''}`).join('\n');

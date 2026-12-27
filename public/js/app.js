@@ -5763,7 +5763,7 @@ async function printClosing(session) {
       return;
     }
   }
-  await openPaperPrint(html, true);
+  await openPaperPrint(html, true, '80');
 }
 
 // ---------- employees ----------
@@ -6090,10 +6090,10 @@ function printReport() {
     <div class="muted" style="margin-top:8px">${esc(t('transactions'))}: ${rows.length}</div>
     <div class="sns-doc-foot">SnS POS · Every sale, clearly managed.</div>
     <script>window.onload=()=>window.print();</script></body></html>`;
-  openPaperPrint(html, true);
+  openPaperPrint(html, true, state.reportKind === 'sales_daily' ? '80' : '');
 }
-async function openPaperPrint(html, stack) {
-  const paper = await pickPaper(state.lang);
+async function openPaperPrint(html, stack, forcedPaper = '') {
+  const paper = forcedPaper || await pickPaper(state.lang);
   if (!paper) return;
   const styled = withPaper(html, paper, stack);
   const send = async () => {
