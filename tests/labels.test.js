@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  resolveLabelConfig, buildLabelHtml, labelCss, labelPageCss, labelDocumentHtml, labelGuideHtml, LABEL_PRESETS,
+  resolveLabelConfig, buildLabelHtml, labelCss, labelPageCss, labelPageSize, labelDocumentHtml, labelGuideHtml, LABEL_PRESETS,
 } from '../public/js/labels.js';
 import { code128Svg } from '../public/js/code128.js';
 
@@ -82,6 +82,19 @@ test('size guide has illustrations and explains width, height, backing paper, ga
   const ar = labelGuideHtml(true);
   assert.ok((ar.match(/<svg/g) || []).length >= 2);
   assert.ok(ar.includes('العرض') && ar.includes('الطول') && ar.includes('ورق الظهر') && ar.includes('الفراغ'));
+});
+
+test('continuous media adds the spacing to each label page so the app controls the feed', () => {
+  const gapCfg = { preset: 'custom', width: 60, height: 40, layout: 'roll', media: 'gap', gap: 3 };
+  const contCfg = { ...gapCfg, media: 'continuous' };
+  assert.equal(resolveLabelConfig(contCfg).media, 'continuous');
+  assert.equal(resolveLabelConfig(gapCfg).media, 'gap');
+  assert.match(labelPageCss(gapCfg), /@page\{size:60mm 40mm;margin:0\}/);
+  assert.match(labelPageCss(contCfg), /@page\{size:60mm 43mm;margin:0\}/);
+  assert.deepEqual(labelPageSize(gapCfg), { width: 60, height: 40 });
+  assert.deepEqual(labelPageSize(contCfg), { width: 60, height: 43 });
+  // A single test label keeps its own height.
+  assert.deepEqual(labelPageSize(contCfg, true), { width: 60, height: 40 });
 });
 
 test('barcode SVG keeps a quiet zone and encodes long codes', () => {

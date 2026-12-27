@@ -1,5 +1,5 @@
 import { code128Svg } from './code128.js';
-import { isDesktopPOS, listWindowsPrinters, printWithWindowsPrinter, printHtmlInFrame, getPreview } from './printing.js';
+import { isDesktopPOS, listWindowsPrinters, printWithWindowsPrinter, printHtmlInFrame, getPreview, setPreview } from './printing.js';
 import { showPrintPreview } from './print-preview.js';
 
 const MAX_COPIES = 100;
@@ -44,6 +44,7 @@ export function resolveLabelConfig(raw = {}) {
     gap: clamp(source.gap ?? 2, 0, 30, 2),
     align: ['left', 'center', 'right'].includes(source.align) ? source.align : 'center',
     layout: source.layout === 'sheet' ? 'sheet' : 'roll',
+    media: source.media === 'continuous' ? 'continuous' : 'gap',
     name: source.name !== false,
     price: source.price !== false,
     barcode: source.barcode !== false,
@@ -121,7 +122,7 @@ export function labelCss(rawCfg) {
   return `
     .lb{box-sizing:border-box;padding:1.2mm 1.6mm;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;font-family:system-ui,sans-serif;color:#000;background:#fff;page-break-inside:avoid;text-align:${cfg.align}}
     .lb-store{font-size:6pt;opacity:.7;width:100%}.lb-name{font-size:8pt;font-weight:700;line-height:1.1;max-height:2.4em;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;width:100%}
-    .lb-bars{flex:1;min-height:0;margin:.5mm 0;width:100%}.lb-bars svg{width:100%;height:100%}.lb-code{font-size:6.5pt;letter-spacing:.08em;direction:ltr}
+    .lb-bars{flex:1 1 auto;min-height:${Math.max(8, Math.min(18, Math.round(cfg.height * 0.32 * 10) / 10))}mm;margin:.5mm 0;width:100%}.lb-bars svg{width:100%;height:100%;display:block}.lb-code{font-size:6.5pt;letter-spacing:.08em;direction:ltr}
     .lb-price{font-size:12pt;font-weight:800;width:100%}.lb-price small{font-size:8pt;font-weight:600}.lb-cur .riyal-icon{display:inline-block;width:1em;height:1.25em;vertical-align:-.2em;margin:0}`;
 }
 
@@ -131,7 +132,18 @@ export function labelPageCss(rawCfg, single = false) {
     const justify = cfg.align === 'left' ? 'flex-start' : cfg.align === 'right' ? 'flex-end' : 'center';
     return `@page{size:A4;margin:0}.sheet{padding:8mm;display:flex;flex-wrap:wrap;gap:${cfg.gap}mm;align-content:flex-start;justify-content:${justify}}.lb{border:.2mm dashed #bbb}`;
   }
-  return `@page{size:${cfg.width}mm ${cfg.height}mm;margin:0}.lb{page-break-after:always}.lb:last-child{page-break-after:auto}`;
+  const gap = cfg.media === 'continuous' && !single ? cfg.gap : 0;
+  const pageH = Math.round((cfg.height + gap) * 10) / 10;
+  return `@page{size:${cfg.width}mm ${pageH}mm;margin:0}.lb{page-break-after:always}.lb:last-child{page-break-after:auto}`;
+}
+
+// Page size in millimetres for one printed label. Continuous media adds the
+// spacing after the label because the app controls the feed length.
+export function labelPageSize(rawCfg, single = false) {
+  const cfg = resolveLabelConfig(rawCfg);
+  if (cfg.layout === 'sheet' && !single) return { width: 210, height: 297 };
+  const gap = cfg.media === 'continuous' && !single ? cfg.gap : 0;
+  return { width: cfg.width, height: Math.round((cfg.height + gap) * 10) / 10 };
 }
 
 export function labelDocumentHtml({ labels, cfg, ar = false, single = false }) {
@@ -292,8 +304,9 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
               <option value="center" ${cfg.align === 'center' ? 'selected' : ''}>${L('وسط', 'Center')}</option>
               <option value="right" ${cfg.align === 'right' ? 'selected' : ''}>${L('يمين', 'Right')}</option>
             </select></label>
-            <label class="field"><span>${L('المسافة بين الملصقات (مم) - A4', 'Space between labels (mm) - A4')}</span><input id="lb-gap" type="number" min="0" max="30" step="0.5" value="${cfg.gap}"></label>
             <label class="field"><span>${L('الطباعة', 'Output')}</span><select id="lb-layout"><option value="roll" ${cfg.layout === 'roll' ? 'selected' : ''}>${L('رول ملصقات', 'Label roll')}</option><option value="sheet" ${cfg.layout === 'sheet' ? 'selected' : ''}>${L('ورقة A4', 'A4 sheet')}</option></select></label>
+            <label class="field"><span>${L('نوع الوسائط', 'Media type')}</span><select id="lb-media"><option value="gap" ${cfg.media === 'gap' ? 'selected' : ''}>${L('رول بفراغات (ملصقات)', 'Gap roll (labels)')}</option><option value="continuous" ${cfg.media === 'continuous' ? 'selected' : ''}>${L('رول متصل', 'Continuous roll')}</option></select></label>
+            <label class="field"><span>${L('المسافة / الفيد بين الملصقات (مم)', 'Label spacing / feed (mm)')}</span><input id="lb-gap" type="number" min="0" max="30" step="0.5" value="${cfg.gap}"></label>
             <label class="field"><span>${L('رمز العملة', 'Currency symbol')}</span><select id="lb-currency"><option value="symbol" ${cfg.currency_mode === 'symbol' ? 'selected' : ''}>${L('رمز الريال الجديد', 'New riyal symbol')}</option><option value="sar" ${cfg.currency_mode === 'sar' ? 'selected' : ''}>SAR</option></select></label>
             <label class="field"><span>${L('عدد النسخ لكل صنف', 'Copies per item')}</span><input id="lb-copies" type="number" min="1" max="${MAX_COPIES}" value="${cfg.copies}"></label>
             ${desktop ? `<div style="grid-column:1/-1">
@@ -307,6 +320,7 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
           <label class="row"><input type="checkbox" id="lb-price" ${cfg.price ? 'checked' : ''}> <span>${L('السعر', 'Price')}</span></label>
           <label class="row"><input type="checkbox" id="lb-barcode" ${cfg.barcode ? 'checked' : ''}> <span>${L('الباركود', 'Barcode')}</span></label>
           <label class="row"><input type="checkbox" id="lb-store" ${cfg.store ? 'checked' : ''}> <span>${L('اسم المتجر', 'Store name')}</span></label>
+          <label class="row"><input type="checkbox" id="lb-preview-on" ${getPreview('label') ? 'checked' : ''}> <span>${L('معاينة قبل الطباعة', 'Preview before printing')}</span></label>
           <div class="lb-preview" id="lb-preview">${first ? labelHtml(first) : ''}</div>
           <details class="lb-guide" style="margin-top:10px">
             <summary>${L('دليل قياس الملصق (بالصور)', 'How to measure a label (with pictures)')}</summary>
@@ -343,6 +357,8 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
     const alignEl = document.getElementById('lb-align');
     cfg.align = alignEl && ['left', 'center', 'right'].includes(alignEl.value) ? alignEl.value : 'center';
     cfg.layout = document.getElementById('lb-layout').value === 'sheet' ? 'sheet' : 'roll';
+    const mediaEl = document.getElementById('lb-media');
+    cfg.media = mediaEl && mediaEl.value === 'continuous' ? 'continuous' : 'gap';
     cfg.copies = Math.max(1, Math.min(MAX_COPIES, Math.round(Number(document.getElementById('lb-copies').value)) || 1));
     for (const k of ['name', 'both', 'price', 'barcode', 'store']) cfg[k] = document.getElementById(`lb-${k}`).checked;
     const curEl = document.getElementById('lb-currency');
@@ -384,10 +400,11 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
     const send = async () => {
       // The Windows app prints straight to the selected printer without a pop-up window.
       if (isDesktopPOS() && window.snsDesktop?.printHtml) {
+        const page = labelPageSize(cfg, single);
         const res = await printWithWindowsPrinter(html, {
           deviceName: cfg.printer || '',
-          widthMm: sheet ? 210 : cfg.width,
-          pageSize: sheet ? 'A4' : { width: Math.round(cfg.width * 1000), height: Math.round(cfg.height * 1000) },
+          widthMm: sheet ? 210 : page.width,
+          pageSize: sheet ? 'A4' : { width: Math.round(page.width * 1000), height: Math.round(page.height * 1000) },
           jobKind: 'label',
         });
         if (res?.ok) toast(single ? L('تم إرسال الملصق التجريبي للطباعة', 'Test label sent to the printer') : L('تم إرسال الملصقات للطباعة', 'Labels sent to the printer'));
@@ -436,6 +453,7 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
       fillPrinterSelect();
     });
     document.getElementById('lb-printer-refresh')?.addEventListener('click', () => loadSystemPrinters(true));
+    document.getElementById('lb-preview-on')?.addEventListener('change', (e) => setPreview('label', e.target.checked));
     document.querySelectorAll('.lb-grid select:not(#lb-printer), .lb-grid input[type=checkbox]:not([data-lb-id]), #lb-copies').forEach((el) => el.addEventListener('change', () => {
       if (el.id === 'lb-w' || el.id === 'lb-h') {
         const presetEl = document.getElementById('lb-preset');
