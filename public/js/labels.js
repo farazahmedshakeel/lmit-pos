@@ -119,10 +119,13 @@ export function buildLabelHtml(product, rawCfg, { esc = (v) => String(v ?? ''), 
 
 export function labelCss(rawCfg) {
   const cfg = resolveLabelConfig(rawCfg);
+  // Short labels get one name line so the barcode and price never clip.
+  const nameLines = cfg.height < 30 ? 1 : 2;
+  const barMin = Math.max(5, Math.min(18, Math.round(Math.min(cfg.height * 0.32, cfg.height - 16.5) * 10) / 10));
   return `
     .lb{box-sizing:border-box;padding:1.2mm 1.6mm;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;font-family:system-ui,sans-serif;color:#000;background:#fff;page-break-inside:avoid;text-align:${cfg.align}}
-    .lb-store{font-size:6pt;opacity:.7;width:100%}.lb-name{font-size:8pt;font-weight:700;line-height:1.1;max-height:2.4em;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;width:100%}
-    .lb-bars{flex:1 1 auto;min-height:${Math.max(8, Math.min(18, Math.round(cfg.height * 0.32 * 10) / 10))}mm;margin:.5mm 0;width:100%}.lb-bars svg{width:100%;height:100%;display:block}.lb-code{font-size:6.5pt;letter-spacing:.08em;direction:ltr}
+    .lb-store{font-size:6pt;opacity:.7;width:100%}.lb-name{font-size:8pt;font-weight:700;line-height:1.1;max-height:${nameLines === 1 ? '1.2em' : '2.4em'};display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:${nameLines};overflow:hidden;overflow-wrap:anywhere;width:100%}
+    .lb-bars{flex:1 1 auto;min-height:${barMin}mm;margin:.5mm 0;width:100%}.lb-bars svg{width:100%;height:100%;display:block}.lb-code{font-size:6.5pt;letter-spacing:.08em;direction:ltr}
     .lb-price{font-size:12pt;font-weight:800;width:100%}.lb-price small{font-size:8pt;font-weight:600}.lb-cur .riyal-icon{display:inline-block;width:1em;height:1.25em;vertical-align:-.2em;margin:0}`;
 }
 
