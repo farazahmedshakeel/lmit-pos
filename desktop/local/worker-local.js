@@ -2979,9 +2979,11 @@ export class Pos extends DurableObject {
     }
     const printerStatusMatch = /^\/api\/printers\/(\d+)\/status$/.exec(path);
     if (printerStatusMatch && method === 'POST') {
-      await this.requireUser(request, 'pos.use');
+      const user = await this.requireUser(request, 'pos.use');
       const printer = this.one('SELECT * FROM printers WHERE id=?', Number(printerStatusMatch[1]));
       if (!printer) throw { status: 404, code: 'not_found', message: 'Printer not found.' };
+      if (user.branchId && Number(printer.branch_id) !== Number(user.branchId))
+        throw { status: 404, code: 'not_found', message: 'Printer not found.' };
       const body = await this.readBody(request);
       const ok = body.ok === true;
       const message = this.vStr(body.message ?? '', 'message', { max: 300 });

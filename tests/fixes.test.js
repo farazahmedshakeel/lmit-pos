@@ -437,6 +437,15 @@ test('branches keep stock, purchases, expenses and the legacy report separate', 
     assert.equal(sqlite.exec('SELECT COUNT(*) AS n FROM expenses WHERE id=?', expenseId).toArray()[0].n, 1);
     r = await callPos(pos, 'DELETE', `/api/expenses/${expenseId}`, undefined, owner);
     assert.equal(r.status, 200, JSON.stringify(r.data));
+
+    // A branch manager cannot change the status of another branch's printer.
+    r = await callPos(pos, 'POST', '/api/printers', { name: 'Branch One', transport: 'browser', branch_id: 1 }, owner);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const printerId = r.data.printer.id;
+    r = await callPos(pos, 'POST', `/api/printers/${printerId}/status`, { ok: false, message: 'offline' }, emp);
+    assert.equal(r.status, 404, 'another branch printer status is hidden');
+    r = await callPos(pos, 'POST', `/api/printers/${printerId}/status`, { ok: true }, owner);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
   } finally {
     if (sqlite) sqlite.close();
     fs.rmSync(dir, { recursive: true, force: true });

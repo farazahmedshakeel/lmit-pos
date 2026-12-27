@@ -170,8 +170,9 @@ export function initPrinting(ctx) {
   }
   function defaultPrinter(branchId = state.branchId) {
     const list = (state.printers || []).filter((p) => p.enabled && (p.transport === 'browser' || p.transport === 'agent' || p.transport === 'epson_epos' || p.transport === 'star_webprnt'));
-    const inBranch = list.filter((p) => !branchId || Number(p.branch_id) === Number(branchId));
-    return inBranch.find((p) => p.is_default) || list.find((p) => p.is_default) || null;
+    // A branch must never send its receipts to another branch's printer.
+    const inBranch = list.filter((p) => branchId && Number(p.branch_id) === Number(branchId));
+    return inBranch.find((p) => p.is_default) || null;
   }
 
   // ---------- agent ----------

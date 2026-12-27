@@ -34,24 +34,45 @@ function rsRemainder(data, divisor) {
   return result;
 }
 
-// Error correction level M block table, versions 1-14.
-// Entry: [blockCount, totalCodewords, dataCodewords] per group.
-const BLOCKS = {
-  1: [[1, 26, 16]], 2: [[1, 44, 28]], 3: [[1, 70, 44]], 4: [[2, 50, 32]],
-  5: [[2, 67, 43]], 6: [[4, 43, 27]], 7: [[4, 49, 31]],
-  8: [[2, 60, 38], [2, 61, 39]], 9: [[3, 58, 36], [2, 59, 37]],
-  10: [[4, 69, 43], [1, 70, 44]], 11: [[1, 80, 50], [4, 81, 51]],
-  12: [[6, 58, 36], [2, 59, 37]], 13: [[8, 59, 37], [1, 60, 38]],
-  14: [[4, 64, 40], [5, 65, 41]],
-};
-const MAX_VERSION = 14;
-const dataBitsOf = (v) => BLOCKS[v].reduce((s, [n, , d]) => s + n * d * 8, 0);
+// Error correction level M tables for QR versions 1-40 (ISO/IEC 18004).
+// Index 0 is padding. The block groups are derived from these values.
+const ECC_PER_BLOCK = [-1, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26, 26, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28];
+const NUM_BLOCKS = [-1, 1, 1, 1, 2, 2, 4, 4, 4, 5, 5, 5, 8, 9, 9, 10, 10, 11, 13, 14, 16, 17, 17, 18, 20, 21, 23, 25, 26, 28, 29, 31, 33, 35, 37, 38, 40, 43, 45, 47, 49];
+const MAX_VERSION = 40;
+
+function rawDataModules(v) {
+  let result = (16 * v + 128) * v + 64;
+  if (v >= 2) {
+    const numAlign = Math.floor(v / 7) + 2;
+    result -= (25 * numAlign - 10) * numAlign - 55;
+    if (v >= 7) result -= 36;
+  }
+  return result;
+}
+
+// Groups for one version: [blockCount, totalCodewords, dataCodewords].
+const blockCache = {};
+function blocksOf(v) {
+  if (blockCache[v]) return blockCache[v];
+  const raw = Math.floor(rawDataModules(v) / 8);
+  const numBlocks = NUM_BLOCKS[v];
+  const eccLen = ECC_PER_BLOCK[v];
+  const shortLen = Math.floor(raw / numBlocks);
+  const numLong = raw % numBlocks;
+  const numShort = numBlocks - numLong;
+  const shortData = shortLen - eccLen;
+  const groups = [];
+  if (numShort) groups.push([numShort, shortLen, shortData]);
+  if (numLong) groups.push([numLong, shortLen + 1, shortData + 1]);
+  return (blockCache[v] = groups);
+}
+const dataBitsOf = (v) => blocksOf(v).reduce((s, [n, , d]) => s + n * d * 8, 0);
 const countBits = (v) => (v <= 9 ? 8 : 16);
 
 function alignmentPositions(version, size) {
   if (version === 1) return [];
   const num = Math.floor(version / 7) + 2;
-  const step = Math.ceil((version * 4 + 4) / (num * 2 - 2)) * 2;
+  const step = Math.floor((version * 8 + num * 3 + 5) / (num * 4 - 4)) * 2;
   const out = [6];
   for (let pos = size - 7; out.length < num; pos -= step) out.splice(1, 0, pos);
   return out;
@@ -199,7 +220,7 @@ export function qrEncode(text, { forcedMask = null } = {}) {
   // Reed-Solomon blocks
   const dataBlocks = [], eccBlocks = [];
   let off = 0;
-  for (const [count, total, dcount] of BLOCKS[version]) {
+  for (const [count, total, dcount] of blocksOf(version)) {
     const div = rsDivisor(total - dcount);
     for (let c = 0; c < count; c++) {
       const block = codewords.slice(off, off + dcount);
