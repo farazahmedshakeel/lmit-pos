@@ -235,9 +235,9 @@ export function initSmart(ctx) {
     if (!paper) return;
     const pl = printAr() ? 'ar' : 'en';
     const html = `<!doctype html><html dir="${pl === 'ar' ? 'rtl' : 'ltr'}" lang="${pl}"><head><meta charset="utf-8"><title>${esc(title)}</title>
-      <style>@page{size:A4;margin:0}body{font-family:system-ui,sans-serif;padding:12mm;color:#111;box-sizing:border-box}table{width:100%;border-collapse:collapse;margin:8px 0 16px}th,td{border-bottom:1px solid #ccc;padding:6px;text-align:start}
+      <style>@page{size:A4;margin:0}body{font-family:system-ui,sans-serif;margin:0;padding:12mm;color:#111;box-sizing:border-box}table{width:100%;border-collapse:collapse;margin:8px 0 16px}th,td{border-bottom:1px solid #ccc;padding:6px;text-align:start}
       .riyal-icon{display:inline-block;width:.8em;height:1em;vertical-align:-.12em;margin-inline-start:.18em}td .riyal-icon{margin-inline-start:0}
-      td[data-l]::before{content:attr(data-l) ': ';font-weight:600}.tot td{font-weight:700;border-top:2px solid #111}</style></head><body><h1>${esc(title)}</h1>${body}</body></html>`;
+      td[data-l]{display:flex;justify-content:space-between;gap:12px}td[data-l]::before{content:attr(data-l) ': ';font-weight:600}.tot td{font-weight:700;border-top:2px solid #111}</style></head><body><h1>${esc(title)}</h1>${body}</body></html>`;
     const styled = withPaper(html, paper, stack);
     const send = async () => {
       // Windows app: print straight to the chosen printer, without a pop-up window.

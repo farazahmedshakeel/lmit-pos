@@ -3449,8 +3449,8 @@ function applyPrintPage(width, heightMm, settings = state.settings) {
   const bodyMm = Math.max(0, rawH - m.t - m.b);
   const fittedH = width === 'a4' ? rawH : Math.ceil(m.t + m.b + bodyMm * (screenContent / printContent));
   style.textContent = width === 'a4'
-    ? `@page { size: A4; margin: ${12 + m.t}mm ${12 + m.r}mm ${12 + m.b}mm ${12 + m.l}mm; }`
-    : `@page { size: ${printable}mm ${fittedH}mm; margin: 0; } @media print { #modal-root .receipt { width: ${printable}mm !important; max-width: ${printable}mm !important; margin: 0 auto !important; } }`;
+    ? `@page { size: A4; margin: ${12 + m.t}mm ${12 + m.r}mm ${12 + m.b}mm ${12 + m.l}mm; } @media print { html, body { margin: 0 !important; padding: 0 !important; } }`
+    : `@page { size: ${printable}mm ${fittedH}mm; margin: 0; } @media print { html, body { margin: 0 !important; padding: 0 !important; } #modal-root .receipt { width: ${printable}mm !important; max-width: ${printable}mm !important; margin: 0 auto !important; } }`;
   document.head.appendChild(style);
 }
 function receiptPageHeightMm(el, settings = state.settings) {
@@ -5723,6 +5723,8 @@ async function printClosing(session) {
       h1 { font-size: 18px; margin: 0 0 4px; } .muted { color: #666; font-size: 12px; }
       table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 13px; }
       td, th { padding: 7px; border-bottom: 1px solid #ddd; text-align: start; }
+      td[data-l] { display: flex; justify-content: space-between; gap: 12px; }
+      td[data-l]::before { content: attr(data-l) ': '; font-weight: 600; }
       .tot { font-weight: 700; }
       .sns-doc-brand{display:flex;align-items:center;gap:8px;border-bottom:3px solid #c9a34e;padding-bottom:7px;margin-bottom:12px}.sns-doc-logo{background:#0E2B2D;color:#f7f6f1;font-weight:800;font-size:16px;padding:4px 9px;border-radius:7px}.sns-doc-pos{color:#0E2B2D;font-weight:700;letter-spacing:1px}.sns-doc-brand em{margin-inline-start:auto;font-style:normal;color:#6b6a5f;font-size:11px}.sns-doc-foot{margin-top:14px;border-top:1px solid #d9d4c3;padding-top:6px;color:#8b8776;font-size:10px;text-align:center}
     </style></head><body>
@@ -5730,16 +5732,16 @@ async function printClosing(session) {
     <h1>${esc(settings.name_ar || settings.name || '')}: ${t('closing_report')}</h1>
     <div class="muted">${esc(session.register || '')} · ${when(session.opened_at)} → ${when(session.closed_at)}</div>
     <table>
-      <tr><td>${t('opening')}</td><td>${money(session.opening)}</td></tr>
-      <tr><td>${t('cash_sales')}</td><td>${money(session.cashSales)}</td></tr>
-      <tr><td>${t('card_sales')}</td><td>${money(session.cardSales)}</td></tr>
-      <tr><td>${t('cash_refunds')}</td><td>${money(session.cashRefunds)}</td></tr>
-      <tr><td>${t('expenses_t')}</td><td>${money(session.expenses)}</td></tr>
-      <tr><td>${t('sales_total')}</td><td>${money(session.total)}</td></tr>
-      <tr><td>${t('vat_total')}</td><td>${money(session.vat)}</td></tr>
-      <tr class="tot"><td>${t('expected_cash')}</td><td>${money(session.expectedCash)}</td></tr>
-      <tr><td>${t('counted_cash')}</td><td>${money(session.counted || 0)}</td></tr>
-      <tr class="tot"><td>${t('cash_diff')}</td><td>${money(session.difference || 0)}</td></tr>
+      <tr><td data-l="${esc(t('opening'))}">${money(session.opening)}</td></tr>
+      <tr><td data-l="${esc(t('cash_sales'))}">${money(session.cashSales)}</td></tr>
+      <tr><td data-l="${esc(t('card_sales'))}">${money(session.cardSales)}</td></tr>
+      <tr><td data-l="${esc(t('cash_refunds'))}">${money(session.cashRefunds)}</td></tr>
+      <tr><td data-l="${esc(t('expenses_t'))}">${money(session.expenses)}</td></tr>
+      <tr><td data-l="${esc(t('sales_total'))}">${money(session.total)}</td></tr>
+      <tr><td data-l="${esc(t('vat_total'))}">${money(session.vat)}</td></tr>
+      <tr class="tot"><td data-l="${esc(t('expected_cash'))}">${money(session.expectedCash)}</td></tr>
+      <tr><td data-l="${esc(t('counted_cash'))}">${money(session.counted || 0)}</td></tr>
+      <tr class="tot"><td data-l="${esc(t('cash_diff'))}">${money(session.difference || 0)}</td></tr>
     </table>
     <div class="sns-doc-foot">SnS POS · Every sale, clearly managed.</div>
     <script>window.onload=()=>window.print();</script></body></html>`;
@@ -5761,7 +5763,7 @@ async function printClosing(session) {
       return;
     }
   }
-  await openPaperPrint(html, false);
+  await openPaperPrint(html, true);
 }
 
 // ---------- employees ----------
