@@ -97,6 +97,18 @@ test('continuous media adds the spacing to each label page so the app controls t
   assert.deepEqual(labelPageSize(contCfg, true), { width: 60, height: 40 });
 });
 
+test('short labels keep one name line and a barcode that fits on the label', () => {
+  const short = { preset: 'custom', width: 38, height: 25 };
+  const tall = { preset: 'custom', width: 40, height: 30 };
+  assert.match(labelCss(short), /-webkit-line-clamp:1;/);
+  assert.match(labelCss(short), /max-height:1\.2em/);
+  assert.match(labelCss(short), /min-height:8mm/);
+  assert.match(labelCss(tall), /-webkit-line-clamp:2;/);
+  assert.match(labelCss(tall), /min-height:9\.6mm/);
+  // A very short custom label shrinks the barcode floor so the price is not clipped.
+  assert.match(labelCss({ preset: 'custom', width: 40, height: 18 }), /min-height:5mm/);
+});
+
 test('barcode SVG keeps a quiet zone and encodes long codes', () => {
   const id = code128Svg('6281007000011');
   assert.match(id, /<svg /);
