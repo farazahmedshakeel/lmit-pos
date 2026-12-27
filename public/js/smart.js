@@ -40,6 +40,14 @@ const SEV = { critical: ['حرج', 'Critical', 'bad'], warn: ['تنبيه', 'War
 
 export function initSmart(ctx) {
   const { state, esc, api, sar, toast } = ctx;
+  // Money text from sar() contains the riyal SVG. Tip text is escaped as plain
+  // text, so keep the SVG aside and put it back after escaping.
+  const riyalSvg = (() => { const m = /<svg[\s\S]*?<\/svg>/.exec(String(sar(0))); return m ? m[0] : ''; })();
+  const escTip = (x) => {
+    const text = String(x ?? '');
+    if (!riyalSvg) return esc(text);
+    return text.split(riyalSvg).map((part) => esc(part)).join(riyalSvg);
+  };
   const ar = () => state.lang === 'ar';
   const L = (a, e) => (ar() ? a : e);
   const printAr = () => { const l = state.settings?.receipt?.lang; return (l === 'ar' || l === 'en' ? l : state.lang) === 'ar'; };
@@ -119,7 +127,7 @@ export function initSmart(ctx) {
     if (d.daily?.busiest_hour !== null && d.daily?.busiest_hour !== undefined) add(L(`أكثر ساعة ازدحاماً ${hour(d.daily.busiest_hour)}. جهز الكاشير والمواد قبلها.`, `Busiest hour is ${hour(d.daily.busiest_hour)}. Prepare the till and stock before it.`));
     if (d.daily?.receivables > 0) add(L(`على العملاء ${sar(d.daily.receivables)}. تابع التحصيل.`, `Customers owe ${sar(d.daily.receivables)}. Follow up on collection.`));
     if (!tips.length) add(L('كل شيء جيد: المخزون كافٍ ولا توجد تنبيهات عاجلة.', 'All good: stock is enough and there are no urgent alerts.'));
-    return `<ul class="sm-list">${tips.map((x) => `<li><span>${esc(x)}</span></li>`).join('')}</ul>`;
+    return `<ul class="sm-list">${tips.map((x) => `<li><span>${escTip(x)}</span></li>`).join('')}</ul>`;
   }
 
   function stock(d) {
@@ -222,14 +230,15 @@ export function initSmart(ctx) {
       </section>`;
   }
 
-  async function printHtml(title, body) {
+  async function printHtml(title, body, stack = false) {
     const paper = await pickPaper(printAr() ? 'ar' : 'en');
     if (!paper) return;
     const pl = printAr() ? 'ar' : 'en';
     const html = `<!doctype html><html dir="${pl === 'ar' ? 'rtl' : 'ltr'}" lang="${pl}"><head><meta charset="utf-8"><title>${esc(title)}</title>
       <style>@page{size:A4;margin:0}body{font-family:system-ui,sans-serif;padding:12mm;color:#111;box-sizing:border-box}table{width:100%;border-collapse:collapse;margin:8px 0 16px}th,td{border-bottom:1px solid #ccc;padding:6px;text-align:start}
-      .tot td{font-weight:700;border-top:2px solid #111}</style></head><body><h1>${esc(title)}</h1>${body}</body></html>`;
-    const styled = withPaper(html, paper, false);
+      .riyal-icon{display:inline-block;width:.8em;height:1em;vertical-align:-.12em;margin-inline-start:.18em}td .riyal-icon{margin-inline-start:0}
+      td[data-l]::before{content:attr(data-l) ': ';font-weight:600}.tot td{font-weight:700;border-top:2px solid #111}</style></head><body><h1>${esc(title)}</h1>${body}</body></html>`;
+    const styled = withPaper(html, paper, stack);
     const send = async () => {
       // Windows app: print straight to the chosen printer, without a pop-up window.
       if (isDesktopPOS() && window.snsDesktop?.printHtml) {
@@ -257,14 +266,15 @@ export function initSmart(ctx) {
       [LP('ضريبة القيمة المضافة', 'VAT'), sar(t.vat)], [LP('الخصومات', 'Discounts'), sar(t.discount)], [LP('المرتجعات', 'Refunds'), sar(t.refunds)],
       [LP('تكلفة البضاعة', 'Cost of goods'), sar(t.cost)], [LP('المصروفات', 'Expenses'), sar(t.expenses)], [LP('الربح التقريبي', 'Estimated profit'), sar(t.profit)]];
     const rec = d.reconcile[0];
+    const one = (label, value) => `<tr><td data-l="${esc(label)}">${value}</td></tr>`;
     printHtml(`${LP('تقرير الإغلاق اليومي', 'Daily closing report')} ${d.daily.day}`, `
-      <table><tbody>${rows.map(([a, b]) => `<tr><td>${esc(a)}</td><td>${b}</td></tr>`).join('')}</tbody></table>
+      <table><tbody>${rows.map(([a, b]) => one(a, b)).join('')}</tbody></table>
       <h3>${LP('طرق الدفع', 'Payment methods')}</h3>
-      <table><tbody><tr><td>${LP('نقد', 'Cash')}</td><td>${sar(rec.cash)}</td></tr><tr><td>${LP('شبكة وتحويل', 'Card and transfer')}</td><td>${sar(rec.card + rec.transfer)}</td></tr>
-      <tr><td>${LP('آجل', 'Credit')}</td><td>${sar(rec.credit)}</td></tr></tbody></table>
+      <table><tbody>${one(LP('نقد', 'Cash'), sar(rec.cash))}${one(LP('شبكة وتحويل', 'Card and transfer'), sar(rec.card + rec.transfer))}
+      ${one(LP('آجل', 'Credit'), sar(rec.credit))}</tbody></table>
       <h3>${LP('أبرز الأصناف', 'Top items')}</h3>
-      <table><tbody>${d.daily.top.map((p) => `<tr><td>${esc(nmPrint(p))}</td><td>${p.qty}</td><td>${sar(p.total)}</td></tr>`).join('') || '<tr><td>-</td></tr>'}</tbody></table>
-      <p>${LP('أصناف قاربت على النفاد', 'Low-stock items')}: ${d.daily.low_stock_count} | ${LP('قريبة الانتهاء', 'Expiring')}: ${d.daily.expiring_count} | ${LP('تنبيهات', 'Alerts')}: ${d.daily.open_alerts}</p>`);
+      <table><tbody>${d.daily.top.map((p) => `<tr><td data-l="${esc(LP('الصنف', 'Item'))}">${esc(nmPrint(p))}</td><td data-l="${esc(LP('الكمية', 'Qty'))}">${p.qty}</td><td data-l="${esc(LP('الإجمالي', 'Total'))}">${sar(p.total)}</td></tr>`).join('') || one(LP('الصنف', 'Item'), '-')}</tbody></table>
+      <p>${LP('أصناف قاربت على النفاد', 'Low-stock items')}: ${d.daily.low_stock_count} | ${LP('قريبة الانتهاء', 'Expiring')}: ${d.daily.expiring_count} | ${LP('تنبيهات', 'Alerts')}: ${d.daily.open_alerts}</p>`, true);
   }
   function orderText(d) {
     return d.suggestions.map((f) => `${nm(f)}: ${f.suggest}${f.supplier ? ` (${f.supplier})` : ''}`).join('\n');
@@ -296,7 +306,7 @@ export function initSmart(ctx) {
       try { await navigator.clipboard.writeText(orderText(s.data)); toast(L('تم نسخ القائمة', 'List copied')); } catch { toast(orderText(s.data)); }
     });
     document.getElementById('sm-print-order')?.addEventListener('click', () => printHtml(LP('طلب شراء مقترح', 'Suggested purchase order'),
-      `<table><tbody>${s.data.suggestions.map((f) => `<tr><td>${esc(nmPrint(f))}</td><td>${f.suggest}</td><td>${esc(f.supplier)}</td></tr>`).join('')}</tbody></table>`));
+      `<table><tbody>${s.data.suggestions.map((f) => `<tr><td data-l="${esc(LP('الصنف', 'Item'))}">${esc(nmPrint(f))}</td><td data-l="${esc(LP('الكمية', 'Qty'))}">${f.suggest}</td><td data-l="${esc(LP('المورد', 'Supplier'))}">${esc(f.supplier)}</td></tr>`).join('')}</tbody></table>`, true));
     document.querySelectorAll('.sm-settle').forEach((i) => i.addEventListener('change', async () => {
       try {
         await api('PUT', '/api/settlements', { day: i.dataset.day, amount: Math.round(Number(i.value || 0) * 100) });

@@ -190,6 +190,11 @@ test('register reports use the footer for the report language', () => {
   assert.equal(svc.buildReportDoc(session).footer, 'Thank you for your visit');
   state.settings.receipt.lang = 'ar';
   assert.equal(svc.buildReportDoc(session).footer, 'شكراً لزيارتكم');
+  state.settings.receipt.show_thank_you = false;
+  assert.equal(svc.buildReportDoc(session).footer, '', 'the report follows the thank-you toggle');
+  state.settings.receipt.show_thank_you = true;
+  state.settings.receipt.thank_you_pos = 'right';
+  assert.equal(svc.buildReportDoc(session).footer_align, 'right');
 });
 
 test('long words in ESC/POS receipts wrap and are not cut off', () => {
@@ -222,4 +227,23 @@ test('default network printer stays inside its own branch', () => {
   state.printers[1].is_default = true;
   assert.equal(svc.defaultPrinter(2).id, 2);
   assert.equal(svc.defaultPrinter(3), null, 'a branch with no printer gets none');
+});
+
+test('smart center tips show the riyal icon, not raw SVG text', async () => {
+  const { initSmart } = await import('../public/js/smart.js');
+  const riyal = '<svg class="riyal-icon" viewBox="0 0 1 1"><path d="M0 0"/></svg>';
+  const data = {
+    daily: {
+      today: { total: 1000, profit: 200, expenses: 0, refunds: 0, refund_count: 0, count: 1 },
+      yesterday: { profit: 100 }, change_pct: 0, top: [], busiest_hour: null, receivables: 0,
+    },
+    notifications: [], weekly: { total: 1000, count: 1, profit: 200, change_pct: 0 },
+    suggestions: [{ id: 1 }], suggestions_total: 59690, expiring: [], forecast: [], low_stock: [], alerts: [],
+  };
+  const state = { lang: 'en', smart: { tab: 'overview', data, loading: false, chat: [] } };
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const svc = initSmart({ state, esc, api: async () => ({}), sar: () => `596.90 ${riyal}`, toast() {} });
+  const html = svc.viewSmart();
+  assert.match(html, /products need reordering, about 596\.90 <svg class="riyal-icon"/);
+  assert.equal(html.includes('&lt;svg'), false, 'the SVG is not escaped as text');
 });

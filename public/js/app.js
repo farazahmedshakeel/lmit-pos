@@ -3506,7 +3506,7 @@ async function standaloneReceiptHtml(settings, root) {
   // 58mm. The old 17px padding inside the 72mm page left only 63mm of content.
   const sidePad = raw === '58' ? '1.5mm' : '2mm';
   const padTop = raw === '58' ? '10px' : '14px';
-  const thermalPad = `padding:calc(${padTop} + var(--rm-t, 0mm)) calc(${sidePad} + var(--rm-r, 0mm)) calc(6mm + var(--rm-b, 0mm)) calc(${sidePad} + var(--rm-l, 0mm))!important`;
+  const thermalPad = `padding:calc(${padTop} + var(--rm-t, 0mm)) calc(${sidePad} + var(--rm-r, 0mm)) calc(6mm + var(--rm-b, 0mm)) calc(${sidePad} + var(--rm-l, 0mm))!important;overflow-wrap:anywhere`;
   const pageCss = width === 210 ? '@page{size:A4;margin:0}' : `@page{size:${width}mm auto;margin:0}`;
   // #modal-root raises the specificity above the app's .receipt.w80 print rule.
   const receiptSel = '#modal-root .receipt';
