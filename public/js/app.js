@@ -5282,7 +5282,7 @@ function partyForm(kind, row) {
       <label class="field grow"><span>${t('tax_no')}</span><input id="pt-tax" dir="ltr" value="${esc(c.tax_no || '')}"></label>
     </div>
     <label class="field"><span>${t('address')}</span><input id="pt-address" value="${esc(c.address || '')}"></label>
-    ${credit ? `<label class="field"><span>${t('credit_limit')}</span><input id="pt-credit" type="number" min="0" step="0.5" value="${c.credit_limit ? money(c.credit_limit) : ''}"></label>` : ''}
+    ${credit ? `<label class="field"><span>${t('credit_limit')}</span><input id="pt-credit" type="number" min="0" step="0.5" value="${c.credit_limit ? money(c.credit_limit) : ''}" ${(can('customers.balance') || can('products.manage')) ? '' : 'disabled'}></label>` : ''}
     <label class="field"><span>${t('notes')}</span><input id="pt-note" value="${esc(c.note || '')}"></label>
     ${row ? `<label class="row"><input type="checkbox" id="pt-active" ${c.active ? 'checked' : ''}> <span>${t('active')}</span></label>` : ''}
     <div class="row" style="margin-top:14px">
@@ -5360,7 +5360,7 @@ function partyView(kind) {
   const q = state.partyQuery || '';
   const list = rows.filter((r) => !q || `${r.name} ${r.phone || ''}`.toLowerCase().includes(q.toLowerCase()));
   return `
-    ${pageHead(t(kind), (credit ? (can('customers.balance') || can('products.manage')) : can('purchases.manage'))
+    ${pageHead(t(kind), (credit ? true : can('purchases.manage'))
       ? `<button class="btn sm" id="party-add">${t(credit ? 'add_customer' : 'add_supplier')}</button>` : '')}
     <div class="card">
       <div class="row" style="margin-bottom:12px">
