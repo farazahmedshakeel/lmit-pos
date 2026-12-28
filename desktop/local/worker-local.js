@@ -1020,6 +1020,19 @@ export class Pos extends DurableObject {
       out.purchase_payments.push(stripId(pp, { purchase_id: purchaseId }));
     }
 
+    // Keep purchase and return sequences moving forward across computers.
+    const maxPurchaseSeq = arr(incoming.purchases).reduce((max, p) => {
+      const digits = /(\d+)\s*$/.exec(String(p?.number || ''));
+      return digits ? Math.max(max, Number(digits[1])) : max;
+    }, Number(out.settings?.purchase_sequence) || 0);
+    const maxReturnSeq = arr(incoming.returns).reduce((max, r) => {
+      const digits = /(\d+)\s*$/.exec(String(r?.number || ''));
+      return digits ? Math.max(max, Number(digits[1])) : max;
+    }, Number(out.settings?.return_sequence) || 0);
+    if (!out.settings || typeof out.settings !== 'object' || Array.isArray(out.settings)) out.settings = {};
+    if (maxPurchaseSeq > 0) out.settings.purchase_sequence = Math.max(Number(out.settings.purchase_sequence) || 0, maxPurchaseSeq);
+    if (maxReturnSeq > 0) out.settings.return_sequence = Math.max(Number(out.settings.return_sequence) || 0, maxReturnSeq);
+
     // Expenses: match by time, name, amount and employee.
     const expenseKey = (e) => `${e.ts}|${String(e.name || '')}|${e.amount}|${String(e.employee || '')}|${e.branch_id || 1}`;
     const expenseKeys = new Set(out.expenses.map(expenseKey));
@@ -1043,6 +1056,10 @@ export class Pos extends DurableObject {
       if (typeof settings.prefix === 'string' && settings.prefix.trim()) out.settings.prefix = settings.prefix.trim().slice(0, 12);
       const seq = Number(settings.sequence);
       if (Number.isFinite(seq) && seq > 0) out.settings.sequence = Math.max(Number(out.settings.sequence) || 0, seq);
+      const pseq = Number(settings.purchase_sequence);
+      if (Number.isFinite(pseq) && pseq > 0) out.settings.purchase_sequence = Math.max(Number(out.settings.purchase_sequence) || 0, pseq);
+      const rseq = Number(settings.return_sequence);
+      if (Number.isFinite(rseq) && rseq > 0) out.settings.return_sequence = Math.max(Number(out.settings.return_sequence) || 0, rseq);
     }
     return { data: out, counts };
   }
@@ -1126,6 +1143,8 @@ export class Pos extends DurableObject {
         if (s.client_ref) localByKey.set(`r:${s.client_ref}`, s.id);
       }
       let maxSeq = Number(this.getSetting('sequence')) || 0;
+      let maxPurchaseSeq = Number(this.getSetting('purchase_sequence')) || 0;
+      let maxReturnSeq = Number(this.getSetting('return_sequence')) || 0;
       const saleMap = new Map();
       const newSaleIds = new Set();
       for (const s of incomingSales) {
@@ -1198,6 +1217,8 @@ export class Pos extends DurableObject {
         const id = insert('returns', row, returnCols);
         if (!id) continue;
         localReturnByKey.set(key, id); returnMap.set(r.id, id); newReturnIds.add(id); counts.returns++;
+        const returnDigits = /(\d+)\s*$/.exec(String(r?.number || ''));
+        if (returnDigits) maxReturnSeq = Math.max(maxReturnSeq, Number(returnDigits[1]));
       }
       for (const ri of arr('return_items')) {
         const returnId = returnMap.get(ri.return_id);
@@ -1223,6 +1244,8 @@ export class Pos extends DurableObject {
         const id = insert('purchases', row, purchaseCols);
         if (!id) continue;
         localPurchaseByKey.set(key, id); purchaseMap.set(p.id, id); newPurchaseIds.add(id); counts.purchases++;
+        const purchaseDigits = /(\d+)\s*$/.exec(String(p?.number || ''));
+        if (purchaseDigits) maxPurchaseSeq = Math.max(maxPurchaseSeq, Number(purchaseDigits[1]));
       }
       for (const pi of arr('purchase_items')) {
         const purchaseId = purchaseMap.get(pi.purchase_id);
@@ -1262,8 +1285,14 @@ export class Pos extends DurableObject {
         if (typeof settings.prefix === 'string' && settings.prefix.trim()) this.setSetting('prefix', settings.prefix.trim().slice(0, 12));
         const seq = Number(settings.sequence) || 0;
         if (seq > maxSeq) maxSeq = seq;
+        const pseq = Number(settings.purchase_sequence) || 0;
+        if (pseq > maxPurchaseSeq) maxPurchaseSeq = pseq;
+        const rseq = Number(settings.return_sequence) || 0;
+        if (rseq > maxReturnSeq) maxReturnSeq = rseq;
       }
       if (maxSeq > (Number(this.getSetting('sequence')) || 0)) this.setSetting('sequence', maxSeq);
+      if (maxPurchaseSeq > (Number(this.getSetting('purchase_sequence')) || 0)) this.setSetting('purchase_sequence', maxPurchaseSeq);
+      if (maxReturnSeq > (Number(this.getSetting('return_sequence')) || 0)) this.setSetting('return_sequence', maxReturnSeq);
     });
     return counts;
   }
