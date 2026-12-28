@@ -228,7 +228,7 @@ test('pages and API responses send a strict Content-Security-Policy and keep sec
     // The service worker script itself is still reachable and self-hosted.
     res = await fetch(base + '/sw.js');
     assert.equal(res.status, 200);
-    assert.match(await res.text(), /sns-shell-v19/);
+    assert.match(await res.text(), /sns-shell-v20/);
   } finally {
     if (srv) await srv.close();
     fs.rmSync(dataDir, { recursive: true, force: true });
@@ -367,4 +367,16 @@ test('returns keep the VAT that was charged on the sold items', async () => {
     if (sqlite) sqlite.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('online dashboard figures round to two decimals and show no long decimal strings', async () => {
+  const source = fs.readFileSync(path.join(root, 'public/js/app.js'), 'utf8');
+  const fn = /const money = \(h\) => \{[\s\S]*?\n\};/.exec(source);
+  assert.ok(fn, 'money helper found');
+  const money = new Function(`${fn[0]}; return money;`)();
+  assert.equal(money(33366.675675), '333.67', 'a fractional average shows two decimals');
+  assert.equal(money(1250), '12.50');
+  assert.equal(money(undefined), '0.00');
+  assert.match(source, /Math\.round\(sum\('total'\) \/ sum\('sales_count'\)\)/, 'online sales table average is rounded');
+  assert.match(source, /'sales', 'refunds', 'avg_sale'\]/, 'average sale is a money column in reports');
 });
