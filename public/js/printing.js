@@ -10,6 +10,7 @@
 
 import { buildReceiptBytes, receiptText, PAPER_COLUMNS } from './escpos.js';
 import { showPrintPreview } from './print-preview.js';
+import { isAndroid as isAndroidDevice, printHtml as androidPrintHtml, receiptPrinterName, listAllPrinters, savedPrinters as androidSavedPrinters, setAssignments as setAndroidAssignments } from './android-print.js';
 
 const AGENT_KEY = 'pos_print_agent';
 
@@ -34,9 +35,16 @@ export function isDesktopPOS() {
   return typeof window !== 'undefined' && !!(window.snsDesktop && window.snsDesktop.isDesktop);
 }
 export function getWindowsPrinter() {
+  if (isAndroidDevice()) return receiptPrinterName();
   try { return localStorage.getItem(WIN_PRINTER_KEY) || ''; } catch { return ''; }
 }
 export function setWindowsPrinter(name) {
+  if (isAndroidDevice()) {
+    const key = String(name || '');
+    const match = androidSavedPrinters().find((p) => p.name === key || p.id === key);
+    if (match) setAndroidAssignments({ receipt: match.id });
+    return;
+  }
   try { localStorage.setItem(WIN_PRINTER_KEY, String(name || '')); } catch { /* ignore */ }
 }
 export function getPrintMode() {
@@ -72,11 +80,18 @@ export function setPreview(kind, on) {
   } catch { /* ignore */ }
 }
 export async function listWindowsPrinters() {
+  if (isAndroidDevice()) return listAllPrinters();
   if (!isDesktopPOS()) return { ok: false, printers: [], error: 'System printers are available in the Windows app.' };
   try { return await window.snsDesktop.listPrinters(); }
   catch (e) { return { ok: false, printers: [], error: e?.message || 'Could not read the Windows printer list.' }; }
 }
-export async function printWithWindowsPrinter(html, { deviceName, widthMm = 80, heightMm = 0, pageSize = null, jobKind = '' } = {}) {
+export async function printWithWindowsPrinter(html, { deviceName, widthMm = 80, heightMm = 0, pageSize = null, jobKind = '', target = null } = {}) {
+  if (isAndroidDevice()) {
+    // Android: the printer assignment for the document type decides the printer.
+    // The label designer may pass its own saved label printer name explicitly.
+    const explicit = jobKind === 'label' || jobKind === 'a4' ? deviceName : undefined;
+    return androidPrintHtml(html, { widthMm, heightMm, pageSize, jobKind, target, explicitName: explicit });
+  }
   if (!isDesktopPOS()) return { ok: false, error: 'System printing is available in the Windows app.' };
   try {
     return await window.snsDesktop.printHtml({
@@ -190,6 +205,8 @@ export function initPrinting(ctx) {
     await loadPrinters().catch(() => {});
   }
   function defaultPrinter(branchId = state.branchId) {
+    // Android prints documents through the device printer manager and assignments.
+    if (isAndroidDevice()) return null;
     const list = (state.printers || []).filter((p) => p.enabled && (p.transport === 'browser' || p.transport === 'agent' || p.transport === 'epson_epos' || p.transport === 'star_webprnt'));
     // A branch must never send its receipts to another branch's printer.
     const inBranch = list.filter((p) => branchId && Number(p.branch_id) === Number(branchId));
@@ -485,7 +502,7 @@ export function initPrinting(ctx) {
 
   // Send one job to one printer. Returns { ok, message, error, duplicate }.
   function isLocalServer() {
-    try { return window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost'; } catch { return false; }
+    try { return window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost' || !!(typeof window !== 'undefined' && window.snsAndroid); } catch { return false; }
   }
   async function dispatch(printer, doc, jobId) {
     const transport = printer.transport || 'agent';
@@ -600,6 +617,8 @@ export function initPrinting(ctx) {
   }
 
   async function printSaleReceipt(sale, items, { duplicate = false, type = 'receipt' } = {}) {
+    // Android prints the receipt from the styled receipt HTML through the assigned printer.
+    if (isAndroidDevice()) return { ok: false, fallback: true };
     const printer = defaultPrinter(sale.branch_id || state.branchId);
     if (!printer || printer.transport === 'browser') return { ok: false, fallback: true, printer };
     const doc = buildSaleDoc(sale, items, { type: type === 'refund' ? 'refund' : 'receipt', duplicate });
@@ -656,7 +675,7 @@ export function initPrinting(ctx) {
     agentHealth, agentProbe, buildSaleDoc, buildReportDoc, buildTestDoc, buildKitchenDoc,
     dispatch, runJob, printSaleReceipt, printDocument, retryJob, testReceipt,
     eposXml, starXml, getAgentConfig, setAgentConfig,
-    isDesktop: isDesktopPOS, listSystemPrinters: listWindowsPrinters, printWithWindowsPrinter,
+    isDesktop: isDesktopPOS, isAndroid: isAndroidDevice, listSystemPrinters: listWindowsPrinters, printWithWindowsPrinter,
     getWindowsPrinter, setWindowsPrinter, getPrintMode, setPrintMode, getPreview, setPreview,
   };
 }
