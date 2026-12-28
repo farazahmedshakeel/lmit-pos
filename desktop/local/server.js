@@ -352,7 +352,7 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
   // ---------- local connector (products sync between computers) ----------
   const CONNECTOR_FILE = path.join(dirs.config, 'connector.json');
   function readConnector() {
-    try { return JSON.parse(fs.readFileSync(CONNECTOR_FILE, 'utf8')); } catch { return { enabled: false, role: 'off', peers: [], autoDiscover: true }; }
+    try { const c = JSON.parse(fs.readFileSync(CONNECTOR_FILE, 'utf8')); if (!c || typeof c !== 'object') throw new Error('bad'); if (!('secret' in c)) c.secret = ''; return c; } catch { return { enabled: false, role: 'off', peers: [], autoDiscover: true, secret: '' }; }
   }
   function writeConnector(cfg) {
     try { fs.writeFileSync(CONNECTOR_FILE, JSON.stringify(cfg)); } catch { /* keep */ }
@@ -433,9 +433,14 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
 
   async function handleConnector(req, res, url) {
     const send = (status, data) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(data)); };
+    const cfgAuth = readConnector();
+    if (cfgAuth.secret) {
+      const supplied = String(req.headers['x-connector-secret'] || '');
+      if (supplied !== cfgAuth.secret) { send(401, { error: 'bad or missing connector secret' }); return true; }
+    }
     if (url.pathname === '/local-connector/status' && req.method === 'GET') {
       const cfg = readConnector();
-      send(200, { enabled: !!cfg.enabled, role: cfg.role || 'off', peers: connectorPeers, lastSyncAt: connectorLastSyncAt });
+      send(200, { enabled: !!cfg.enabled, role: cfg.role || 'off', peers: connectorPeers, lastSyncAt: connectorLastSyncAt, secret: cfg.secret || '' });
       return true;
     }
     if (url.pathname === '/local-connector/config' && req.method === 'POST') {
@@ -445,6 +450,8 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       if (typeof body.role === 'string') cfg.role = body.role;
       if (Array.isArray(body.peers)) cfg.peers = body.peers;
       if (typeof body.autoDiscover === 'boolean') cfg.autoDiscover = body.autoDiscover;
+      if (typeof body.secret === 'string') cfg.secret = body.secret;
+      if (cfg.enabled && !cfg.secret) cfg.secret = crypto.randomBytes(16).toString('hex');
       if (Array.isArray(cfg.peers)) for (const p of cfg.peers) if (!connectorPeers.includes(p)) connectorPeers.push(p);
       writeConnector(cfg);
       send(200, { ok: true, config: cfg });
@@ -491,7 +498,10 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       if (hash === connectorLastPushHash) return;
       for (const peerUrl of connectorPeers) {
         try {
-          const r = await connectorFetch(peerUrl.replace(/\/$/, '') + '/local-connector/products', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ products: list }) });
+          const headers = { 'content-type': 'application/json' };
+          const scfg = readConnector();
+          if (scfg.secret) headers['x-connector-secret'] = scfg.secret;
+          const r = await connectorFetch(peerUrl.replace(/\/$/, '') + '/local-connector/products', { method: 'POST', headers, body: JSON.stringify({ products: list }) });
           if (r.ok) connectorLastSyncAt = Date.now();
         } catch { /* retry later */ }
       }
@@ -501,7 +511,10 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       const peerUrl = connectorPeers[0];
       if (!peerUrl) return;
       try {
-        const r = await connectorFetch(peerUrl.replace(/\/$/, '') + '/local-connector/products', { method: 'GET' });
+        const headers = {};
+        const scfg = readConnector();
+        if (scfg.secret) headers['x-connector-secret'] = scfg.secret;
+        const r = await connectorFetch(peerUrl.replace(/\/$/, '') + '/local-connector/products', { method: 'GET', headers });
         if (r.ok && Array.isArray(r.data?.products)) {
           const incoming = r.data.products;
           const hash = catalogHash(incoming);
