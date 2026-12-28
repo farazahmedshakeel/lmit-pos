@@ -10,6 +10,7 @@ import https from 'node:https';
 import { fileURLToPath } from 'node:url';
 import { openSqlite } from './sqlite.js';
 import * as worker from './worker-local.js';
+import dgram from 'node:dgram';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BACKUP_KEEP = 30;
@@ -347,6 +348,202 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       req.on('error', (error) => { if (done) return; done = true; reject(error); });
     });
   }
+
+  // ---------- local connector (products sync between computers) ----------
+  const CONNECTOR_FILE = path.join(dirs.config, 'connector.json');
+  function readConnector() {
+    try { const c = JSON.parse(fs.readFileSync(CONNECTOR_FILE, 'utf8')); if (!c || typeof c !== 'object') throw new Error('bad'); if (!('secret' in c)) c.secret = ''; return c; } catch { return { enabled: false, role: 'off', peers: [], autoDiscover: true, secret: '' }; }
+  }
+  function writeConnector(cfg) {
+    try { fs.writeFileSync(CONNECTOR_FILE, JSON.stringify(cfg)); } catch { /* keep */ }
+  }
+  let actualPort = port;
+  const connectorSelfId = crypto.randomUUID();
+  let connectorPeers = []; // urls
+  let connectorLastPushHash = '';
+  let connectorLastPullHash = '';
+  let connectorLastSyncAt = 0;
+  let connectorDiscovery = null;
+  // UDP discovery
+  try {
+    const sock = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+    sock.on('error', () => {});
+    sock.on('message', (msg, rinfo) => {
+      let d; try { d = JSON.parse(msg.toString('utf8')); } catch { return; }
+      if (!d || d.type !== 'connector-presence' || d.id === connectorSelfId) return;
+      const cfg = readConnector();
+      if (!cfg.enabled) return;
+      // Inventory peers announce as inventory; cashiers collect them.
+      const url = `http://${rinfo.address}:${d.port}`;
+      if (d.role === 'inventory' && cfg.role === 'cashier') {
+        if (!connectorPeers.includes(url)) { connectorPeers.push(url); console.log('Connector found inventory at', url); }
+      }
+      if (d.role === 'cashier' && cfg.role === 'inventory') {
+        if (!connectorPeers.includes(url)) { connectorPeers.push(url); console.log('Connector found cashier at', url); }
+      }
+    });
+    sock.bind(9877, () => { try { sock.setBroadcast(true); } catch {} });
+    const bTimer = setInterval(() => {
+      const cfg = readConnector();
+      if (!cfg.enabled || cfg.role === 'off') return;
+      const payload = Buffer.from(JSON.stringify({ type: 'connector-presence', id: connectorSelfId, role: cfg.role, port: actualPort }));
+      try { sock.send(payload, 0, payload.length, 9877, '255.255.255.255'); } catch {}
+    }, 3000);
+    if (typeof bTimer.unref === 'function') bTimer.unref();
+    connectorDiscovery = { sock, bTimer };
+  } catch { /* discovery optional */ }
+
+  function connectorCatalog() {
+    try {
+      const rows = store.sqlite.exec(`SELECT id,name_ar,name_en,category,barcode,unit,price,cost,low_stock,expiry,stop_sale,note,discount,tax,active,sort FROM products`).toArray();
+      return rows.map((r) => ({
+        id: r.id, name_ar: r.name_ar, name_en: r.name_en, category: r.category, barcode: r.barcode,
+        unit: r.unit, price: r.price, cost: r.cost, low_stock: r.low_stock, expiry: r.expiry,
+        stop_sale: r.stop_sale, note: r.note, discount: r.discount, tax: r.tax, active: r.active, sort: r.sort,
+      }));
+    } catch { return []; }
+  }
+  function catalogHash(list) { try { return crypto.createHash('sha1').update(JSON.stringify(list)).digest('hex'); } catch { return ''; } }
+
+  async function connectorFetch(url, init = {}, ms = 8000) {
+    if (typeof internetFetch !== 'function') {
+      // fall back to node http/https for local network
+    }
+    // Use node http for local addresses (works without internetFetch).
+    return new Promise((resolve) => {
+      try {
+        const u = new URL(url);
+        const lib = u.protocol === 'https:' ? https : http;
+        const req = lib.request(u, { method: init.method || 'GET', headers: init.headers || {}, timeout: ms }, (res) => {
+          const chunks = [];
+          res.on('data', (c) => chunks.push(c));
+          res.on('end', () => {
+            const text = Buffer.concat(chunks).toString('utf8');
+            let data = null; try { data = JSON.parse(text); } catch { data = text; }
+            resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode, data });
+          });
+        });
+        req.on('timeout', () => { req.destroy(); resolve({ ok: false, status: 0, data: null }); });
+        req.on('error', () => resolve({ ok: false, status: 0, data: null }));
+        if (init.body) req.write(init.body);
+        req.end();
+      } catch { resolve({ ok: false, status: 0, data: null }); }
+    });
+  }
+
+  async function handleConnector(req, res, url) {
+    const send = (status, data) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(data)); };
+    const cfgAuth = readConnector();
+    if (cfgAuth.secret) {
+      const supplied = String(req.headers['x-connector-secret'] || '');
+      if (supplied !== cfgAuth.secret) { send(401, { error: 'bad or missing connector secret' }); return true; }
+    }
+    if (url.pathname === '/local-connector/status' && req.method === 'GET') {
+      const cfg = readConnector();
+      send(200, { enabled: !!cfg.enabled, role: cfg.role || 'off', peers: connectorPeers, lastSyncAt: connectorLastSyncAt, secret: cfg.secret || '' });
+      return true;
+    }
+    if (url.pathname === '/local-connector/config' && req.method === 'POST') {
+      const body = await readBody(req).then((b) => { try { return JSON.parse(b || '{}'); } catch { return {}; } });
+      const cfg = readConnector();
+      if (typeof body.enabled === 'boolean') cfg.enabled = body.enabled;
+      if (typeof body.role === 'string') cfg.role = body.role;
+      if (Array.isArray(body.peers)) cfg.peers = body.peers;
+      if (typeof body.autoDiscover === 'boolean') cfg.autoDiscover = body.autoDiscover;
+      if (typeof body.secret === 'string') cfg.secret = body.secret;
+      if (cfg.enabled && !cfg.secret) cfg.secret = crypto.randomBytes(16).toString('hex');
+      if (Array.isArray(cfg.peers)) for (const p of cfg.peers) if (!connectorPeers.includes(p)) connectorPeers.push(p);
+      writeConnector(cfg);
+      send(200, { ok: true, config: cfg });
+      return true;
+    }
+    if (url.pathname === '/local-connector/products' && req.method === 'GET') {
+      send(200, { products: connectorCatalog() });
+      return true;
+    }
+    if (url.pathname === '/local-connector/products' && req.method === 'POST') {
+      const body = await readBody(req).then((b) => { try { return JSON.parse(b || '{}'); } catch { return {}; } });
+      const incoming = Array.isArray(body.products) ? body.products : [];
+      let applied = 0;
+      for (const p of incoming) {
+        if (!p || !p.id) continue;
+        try {
+          const existing = store.sqlite.exec('SELECT id FROM products WHERE id=?', p.id).toArray();
+          const cols = ['name_ar','name_en','category','barcode','unit','price','cost','low_stock','expiry','stop_sale','note','discount','tax','active','sort'];
+          const vals = [p.name_ar,p.name_en,p.category,p.barcode,p.unit,p.price,p.cost,p.low_stock,p.expiry,p.stop_sale,p.note,p.discount,p.tax,p.active,p.sort];
+          if (existing.length) {
+            const set = cols.map((c) => `${c}=?`).join(',');
+            store.sqlite.exec(`UPDATE products SET ${set} WHERE id=?`, ...vals, p.id);
+          } else {
+            store.sqlite.exec(`INSERT INTO products(id,${cols.join(',')},stock) VALUES(?,${cols.map(()=>'?').join(',')},0)`, p.id, ...vals);
+          }
+          applied++;
+        } catch { /* skip bad row */ }
+      }
+      send(200, { ok: true, applied });
+      return true;
+    }
+    return false;
+  }
+
+  // Sync loop
+  const connectorTimer = setInterval(async () => {
+    const cfg = readConnector();
+    if (!cfg.enabled || cfg.role === 'off') return;
+    const manual = Array.isArray(cfg.peers) ? cfg.peers : [];
+    for (const p of manual) if (!connectorPeers.includes(p)) connectorPeers.push(p);
+    if (cfg.role === 'inventory') {
+      const list = connectorCatalog();
+      const hash = catalogHash(list);
+      if (hash === connectorLastPushHash) return;
+      for (const peerUrl of connectorPeers) {
+        try {
+          const headers = { 'content-type': 'application/json' };
+          const scfg = readConnector();
+          if (scfg.secret) headers['x-connector-secret'] = scfg.secret;
+          const r = await connectorFetch(peerUrl.replace(/\/$/, '') + '/local-connector/products', { method: 'POST', headers, body: JSON.stringify({ products: list }) });
+          if (r.ok) connectorLastSyncAt = Date.now();
+        } catch { /* retry later */ }
+      }
+      connectorLastPushHash = hash;
+    } else if (cfg.role === 'cashier') {
+      // find an inventory peer: prefer discovered
+      const peerUrl = connectorPeers[0];
+      if (!peerUrl) return;
+      try {
+        const headers = {};
+        const scfg = readConnector();
+        if (scfg.secret) headers['x-connector-secret'] = scfg.secret;
+        const r = await connectorFetch(peerUrl.replace(/\/$/, '') + '/local-connector/products', { method: 'GET', headers });
+        if (r.ok && Array.isArray(r.data?.products)) {
+          const incoming = r.data.products;
+          const hash = catalogHash(incoming);
+          if (hash !== connectorLastPullHash) {
+            // apply
+            let applied = 0;
+            for (const p of incoming) {
+              if (!p || !p.id) continue;
+              try {
+                const existing = store.sqlite.exec('SELECT id FROM products WHERE id=?', p.id).toArray();
+                const cols = ['name_ar','name_en','category','barcode','unit','price','cost','low_stock','expiry','stop_sale','note','discount','tax','active','sort'];
+                const vals = [p.name_ar,p.name_en,p.category,p.barcode,p.unit,p.price,p.cost,p.low_stock,p.expiry,p.stop_sale,p.note,p.discount,p.tax,p.active,p.sort];
+                if (existing.length) {
+                  const set = cols.map((c) => `${c}=?`).join(',');
+                  store.sqlite.exec(`UPDATE products SET ${set} WHERE id=?`, ...vals, p.id);
+                } else {
+                  store.sqlite.exec(`INSERT INTO products(id,${cols.join(',')},stock) VALUES(?,${cols.map(()=>'?').join(',')},0)`, p.id, ...vals);
+                }
+                applied++;
+              } catch { /* skip */ }
+            }
+            connectorLastPullHash = hash;
+            if (applied > 0) connectorLastSyncAt = Date.now();
+          }
+        }
+      } catch { /* retry later */ }
+    }
+  }, 5000);
+  if (typeof connectorTimer.unref === 'function') connectorTimer.unref();
 
   // ---------- 3-day online sign-in lock ----------
   // The desktop app records each successful online owner sign-in. After 72 hours,
@@ -943,6 +1140,13 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       writeCloud({ ...latest, cookie, csrf: data.csrf || latest.csrf || '', lastSyncError: '', email });
       const current = store.pos.getSetting('account') || {};
       store.pos.setSetting('account', { ...current, pass: await store.pos.hashPassword(password), email });
+      // The password changed online, so every existing session on this computer
+      // is no longer valid. Sign everyone out, like the online store does.
+      try { store.sqlite.exec('DELETE FROM sessions'); } catch { /* keep */ }
+      // A successful online owner sign-in resets the 3-day lock timer, even when
+      // it happened because the platform admin changed the password.
+      lastOnlineAt = Date.now();
+      saveOnline();
       return true;
     } catch { return false; }
   }
@@ -1211,6 +1415,9 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
         res.end('Not found');
         return;
       }
+      if (url.pathname.startsWith('/local-connector/')) {
+        if (await handleConnector(req, res, url)) return;
+      }
       if (url.pathname.startsWith('/local-cloud/')) {
         if (await handleCloud(req, res, url)) return;
       }
@@ -1320,7 +1527,7 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     if (!port || error?.code !== 'EADDRINUSE') throw error;
     await listen(0);
   }
-  const actualPort = server.address().port;
+  actualPort = server.address().port;
   console.log(`SnS PoS local server: http://127.0.0.1:${actualPort} (SQLite driver: ${store.sqlite.driver})`);
 
   return {
@@ -1336,6 +1543,9 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       clearTimeout(catchUpTimer);
       if (basicSyncSoon) clearTimeout(basicSyncSoon);
       if (basicSyncTimer) clearInterval(basicSyncTimer);
+      try { clearInterval(connectorTimer); } catch {}
+      try { if (connectorDiscovery?.bTimer) clearInterval(connectorDiscovery.bTimer); } catch {}
+      try { if (connectorDiscovery?.sock) connectorDiscovery.sock.close(); } catch {}
       // Always keep a fresh backup when the app closes or the computer shuts down.
       try {
         const last = listBackups()[0];

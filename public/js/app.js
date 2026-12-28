@@ -4675,6 +4675,23 @@ function viewSettings() {
         <p class="muted" style="font-size:12.5px">${state.lang === 'ar' ? 'هذا المتجر كبير. استخدم تطبيق SnS PoS لـ Windows للبيع بدون إنترنت، ثم استعد النسخة الاحتياطية بعد موافقة الإدارة.' : 'This store is large. Use the SnS PoS Windows app for offline sales, then restore your backup after admin approval.'}</p>
         <a class="btn brass" href="/download" target="_blank" rel="noopener">${state.lang === 'ar' ? 'تنزيل تطبيق Windows' : 'Download Windows app'}</a>
       </div>` : ''}
+      <div class="card" style="margin-top:12px">
+        <h2>${setupText('ربط الأجهزة', 'Connect computers')}</h2>
+        <p class="muted" style="font-size:12.5px">${setupText('شارك المنتجات بين جهازي كمبيوتر في المتجر بدون إنترنت. اختر دور هذا الجهاز.', 'Share products between computers in the store without internet. Choose this computer\'s role.')}</p>
+        <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">
+          <select id="connector-role" class="input" style="min-width:180px">
+            <option value="off">${setupText('معطّل', 'Off')}</option>
+            <option value="inventory">${setupText('المخزون (يضيف المنتجات)', 'Inventory (adds products)')}</option>
+            <option value="cashier">${setupText('الكاشير (يستقبل المنتجات)', 'Cashier (receives products)')}</option>
+          </select>
+          <button class="btn" id="connector-save">${setupText('حفظ', 'Save')}</button>
+        </div>
+        <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">
+          <input id="connector-secret" class="input" style="min-width:260px" placeholder="${setupText('المفتاح المشترك', 'Shared secret')}">
+          <button class="btn line" id="connector-gen">${setupText('توليد', 'Generate')}</button>
+        </div>
+        <p class="muted" style="font-size:12px;margin-top:8px" id="connector-status">${setupText('الحالة: معطّل', 'Status: off')}</p>
+      </div>
       <div class="card" style="margin-top:12px">${contactCard()}</div>
     </section>
   </div>`;
@@ -4846,6 +4863,36 @@ function wireSettings() {
       state.settings = { ...state.settings, receipt: r };
       previewReceipt();
     });
+  wireConnector();
+}
+function wireConnector() {
+  const roleEl = document.getElementById('connector-role');
+  const statusEl = document.getElementById('connector-status');
+  if (!roleEl) return;
+  const secretEl = document.getElementById('connector-secret');
+  (async () => {
+    try {
+      const res = await api('GET', '/local-connector/status');
+      if (statusEl) statusEl.textContent = `Status: ${res.role || 'off'} | peers: ${(res.peers || []).length}`;
+      if (secretEl && res.secret) secretEl.value = res.secret;
+    } catch {}
+  })();
+  document.getElementById('connector-gen')?.addEventListener('click', () => {
+    if (!secretEl) return;
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    secretEl.value = Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+  });
+  document.getElementById('connector-save')?.addEventListener('click', async () => {
+    try {
+      const role = roleEl.value;
+      await api('POST', '/local-connector/config', { enabled: role !== 'off', role, secret: secretEl ? secretEl.value.trim() : '' });
+      toast(t('saved'));
+      const res = await api('GET', '/local-connector/status');
+      if (statusEl) statusEl.textContent = `Status: ${res.role || 'off'} | peers: ${(res.peers || []).length}`;
+      if (secretEl && res.secret) secretEl.value = res.secret;
+    } catch (e) { toast(e.message || 'error', true); }
+  });
 }
 function settingsError(e) {
   const err = document.getElementById('set-err');
