@@ -133,9 +133,9 @@ jobs:
         run: |
           $current = '${{ steps.ver.outputs.tag }}'
           $rels = gh release list --limit 100 --json tagName | ConvertFrom-Json
-          # Keep the current release, the previous release, and the protected releases.
-          # Remove v1.0.97 or v1.0.98 from this list only when the owner says so.
-          $keep = @($current, 'v1.0.97', 'v1.0.98')
+          # Keep the current release, the previous release, and v1.0.98.
+          # Remove v1.0.98 from this list only when the owner says so.
+          $keep = @($current, 'v1.0.98')
           $previous = $rels | Where-Object { $_.tagName -ne $current } | Select-Object -First 1 -ExpandProperty tagName
           if ($previous -and ($keep -notcontains $previous)) { $keep += $previous }
           foreach ($r in $rels) {
