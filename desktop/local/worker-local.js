@@ -3305,13 +3305,15 @@ export class Pos extends DurableObject {
     const moves = this.all('SELECT * FROM cash_moves WHERE session_id=? ORDER BY id', session.id);
     // Cash refunds are counted from the returns table below, so skip their matching cash moves.
     const moveTotal = moves.filter((m) => m.kind !== 'refund').reduce((sum, m) => sum + m.amount, 0);
+    const withdrawals = moves.filter((m) => m.kind === 'withdraw').reduce((sum, m) => sum + Math.abs(m.amount), 0);
+    const deposits = moves.filter((m) => m.kind === 'deposit').reduce((sum, m) => sum + m.amount, 0);
     const expenses = this.all('SELECT * FROM expenses WHERE session_id=?', session.id);
     const expenseTotal = expenses.reduce((sum, e) => sum + e.amount, 0);
     const expectedCash = session.opening + cashFromPayments - cashRefunds + moveTotal;
     return {
       ...session, salesCount: sales.length, ...totals, returnsTotal: refunds, cashRefunds,
       cashSales: cashFromPayments, cardSales: cardFromPayments, otherSales: otherFromPayments,
-      byMethod, expenses: expenseTotal, moves, expectedCash,
+      byMethod, expenses: expenseTotal, withdrawals, deposits, moves, expectedCash,
       difference: session.counted === null || session.counted === undefined ? null : session.counted - expectedCash,
       saleIds: ids,
     };

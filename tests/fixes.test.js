@@ -761,3 +761,38 @@ test('branch staff see only their branch and hand over only to their team', asyn
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('cash summary keeps withdrawals, deposits and negative differences', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-fix-cash-'));
+  let sqlite;
+  try {
+    const made = await makePos(dir);
+    const { pos } = made; sqlite = made.sqlite;
+    const login = await callPos(pos, 'POST', '/api/login', { identifier: 'owner@store.local', secret: 'secret123' });
+    const owner = { cookie: login.cookie, csrf: login.data.csrf };
+    let r = await callPos(pos, 'POST', '/api/cash/open', { opening: 10000, register: 'main' }, owner);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const sessionId = r.data.session.id;
+    r = await callPos(pos, 'POST', '/api/cash/move', { kind: 'withdraw', amount: 5000, reason: 'Bank drop' }, owner);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.session.withdrawals, 5000);
+    assert.equal(r.data.session.deposits, 0);
+    assert.equal(r.data.session.expectedCash, 5000);
+    r = await callPos(pos, 'POST', '/api/cash/move', { kind: 'deposit', amount: 2000, reason: 'Change float' }, owner);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.session.withdrawals, 5000);
+    assert.equal(r.data.session.deposits, 2000);
+    assert.equal(r.data.session.expectedCash, 7000);
+    r = await callPos(pos, 'POST', '/api/cash/close', { session_id: sessionId, counted: 6000 }, owner);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.session.difference, -1000);
+    // The Cash page lists recent sessions from the raw rows, so they must keep the sign too.
+    r = await callPos(pos, 'GET', '/api/cash', undefined, owner);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const closed = r.data.recent.find((x) => x.id === sessionId);
+    assert.equal(closed.difference, -1000);
+  } finally {
+    if (sqlite) sqlite.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
