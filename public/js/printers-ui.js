@@ -1,4 +1,5 @@
 // Settings > Devices > Printers interface.
+import { showPrintPreview } from './print-preview.js';
 
 const TRANSPORTS = [
   ['agent', 'Windows Agent (ESC/POS TCP)', 'وكيل Windows (ESC/POS عبر الشبكة)'],
@@ -145,12 +146,6 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
         <button class="btn line sm" id="wp-refresh">${L('تحديث', 'Refresh')}</button>
       </div>
       <div class="wpr-list" id="wp-list">${sysLoaded || sysLoading ? winListHtml() : `<p class="muted">${L('جار قراءة طابعات Windows...', 'Reading Windows printers...')}</p>`}</div>
-      <div class="print-mode-row print-preview-row">
-        <span>${L('معاينة قبل الطباعة', 'Preview before printing')}</span>
-        ${pv('receipt', L('الإيصال', 'Receipt'))}
-        ${pv('label', L('الملصقات', 'Labels'))}
-        ${pv('report', L('التقارير', 'Reports'))}
-      </div>
       <p class="muted" style="font-size:12px;margin:6px 0 0">${L('الطابعة المختارة: ', 'Selected printer: ')}<b id="wp-chosen">${esc(chosenWin || L('الطابعة الافتراضية في Windows', 'Windows default printer'))}</b></p>
       ${chosenMissing ? `<p class="muted" style="font-size:12px;margin:4px 0 0">${L('الطابعة المختارة غير موجودة في قائمة Windows الآن. اختر طابعة أخرى من القائمة.', 'The selected printer is not in the Windows list now. Choose another printer from the list.')}</p>` : ''}
       ${needsReceiptChoice ? `<p class="muted" style="font-size:12px;margin:4px 0 0">${L('لم يتم اكتشاف طابعة إيصالات تلقائياً. اختر طابعتك من القائمة، أو ستمر الإيصالات إلى الطابعة الافتراضية في Windows.', 'No receipt printer was detected automatically. Choose your printer from the list, or receipts go to the Windows default printer.')}</p>` : ''}
@@ -381,10 +376,17 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
       const pl = state.settings?.receipt?.lang;
       const pAr = (pl === 'ar' || pl === 'en' ? pl : state.lang) === 'ar';
       const PT = (a, e) => (pAr ? a : e);
-      const html = `<!doctype html><html dir="${pAr ? 'rtl' : 'ltr'}" lang="${pAr ? 'ar' : 'en'}"><head><meta charset="utf-8"><style>*{box-sizing:border-box}html,body{margin:0;padding:0;background:#fff}@page{size:${pw}mm ${h}mm;margin:0}body{font-family:system-ui,'Segoe UI',Tahoma,sans-serif;width:${pw}mm;padding:4mm 3mm;box-sizing:border-box;font-size:13px;line-height:1.5;color:#000;text-align:center}h1{font-size:19px;margin:0 0 2px}.muted{font-size:11.5px}.line{border-top:1px dashed #000;margin:4mm 0}.row{display:flex;justify-content:space-between;font-size:12.5px}</style></head><body><h1>SnS POS</h1><div class="muted">${PT('اختبار طابعة الإيصالات', 'Receipt printer test')}</div><div class="line"></div><div>${PT('إذا قرأت هذا النص بوضوح كامل، الطابعة جاهزة.', 'If you can read this text clearly, the printer is ready.')}</div><div class="line"></div><div class="row"><span>${PT('عرض الورق', 'Paper width')}</span><b>${w} mm</b></div><div class="row"><span>${PT('حجم الخط', 'Text size')}</span><b>13 px</b></div><div class="line"></div><div class="muted">${PT('صفحة اختبار فقط. إيصال البيع يظهر من زر الطباعة في الفاتورة.', 'Test page only. A sale receipt prints from the Print button on the invoice.')}</div></body></html>`;
-      const res = await printing.printWithWindowsPrinter(html, { deviceName: name, widthMm: pw, heightMm: h, jobKind: 'receipt' });
-      const errText = res?.error || L('تعذرت الطباعة', 'The print did not start');
-      toast(res?.ok ? L('تم إرسال صفحة الاختبار', 'Test page sent') : errText, !res?.ok);
+      const seller = state.settings?.seller || {};
+      const storeName = seller.name || seller.name_ar || state.settings?.store?.name || '';
+      const html = `<!doctype html><html dir="${pAr ? 'rtl' : 'ltr'}" lang="${pAr ? 'ar' : 'en'}"><head><meta charset="utf-8"><style>*{box-sizing:border-box}html,body{margin:0;padding:0;background:#fff}@page{size:${pw}mm ${h}mm;margin:0}body{font-family:system-ui,'Segoe UI',Tahoma,sans-serif;width:${pw}mm;padding:4mm 3mm;box-sizing:border-box;font-size:13px;line-height:1.5;color:#000;text-align:center}h1{font-size:19px;margin:0 0 2px}.muted{font-size:11.5px}.line{border-top:1px dashed #000;margin:4mm 0}.row{display:flex;justify-content:space-between;font-size:12.5px}</style></head><body><h1>${esc(storeName)}</h1><div class="muted">${PT('اختبار طابعة الإيصالات', 'Receipt printer test')}</div><div class="line"></div><div>${PT('إذا قرأت هذا النص بوضوح كامل، الطابعة جاهزة.', 'If you can read this text clearly, the printer is ready.')}</div><div class="line"></div><div class="row"><span>${PT('عرض الورق', 'Paper width')}</span><b>${w} mm</b></div><div class="row"><span>${PT('حجم الخط', 'Text size')}</span><b>13 px</b></div><div class="line"></div><div class="muted">${PT('صفحة اختبار فقط. إيصال البيع يظهر من زر الطباعة في الفاتورة.', 'Test page only. A sale receipt prints from the Print button on the invoice.')}</div></body></html>`;
+      const send = async () => {
+        const res = await printing.printWithWindowsPrinter(html, { deviceName: name, widthMm: pw, heightMm: h, jobKind: 'receipt' });
+        const errText = res?.error || L('تعذرت الطباعة', 'The print did not start');
+        toast(res?.ok ? L('تم إرسال صفحة الاختبار', 'Test page sent') : errText, !res?.ok);
+      };
+      if (printing.getPreview?.('receipt')) {
+        showPrintPreview({ title: L('معاينة صفحة الاختبار', 'Test page preview'), html, lang: state.lang, onPrint: () => { send().catch((e) => toast(e?.message || L('تعذرت الطباعة', 'The print did not start'), true)); } });
+      } else await send();
     }));
     document.querySelectorAll('[data-print-preview]').forEach((el) => {
       if (el.dataset.ppBound) return;
@@ -426,6 +428,7 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
       if (!p) return;
       if (p.transport === 'browser') { toast(L('طابعة المتصفح تستخدم نافذة الطباعة العادية.', 'Browser printers use the normal print dialog.')); return; }
       const res = await printing.testReceipt(p);
+      if (res?.cancelled) return;
       if (res.ok) toast(L('تمت طباعة إيصال الاختبار', 'Test receipt printed'));
       await load(); renderPrintersSection();
     }));

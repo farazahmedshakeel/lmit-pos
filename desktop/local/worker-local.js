@@ -1678,7 +1678,9 @@ export class Pos extends DurableObject {
           name: user.name, role: user.role, permissions: user.permissions,
           employeeId: user.employeeId, branchId: user.branchId,
         } : null,
-        branches: user ? this.all('SELECT id,name,active FROM branches ORDER BY id') : [],
+        branches: user ? (user.branchId
+          ? this.all('SELECT id,name,active FROM branches WHERE id=? ORDER BY id', user.branchId)
+          : this.all('SELECT id,name,active FROM branches ORDER BY id')) : [],
         employees: user ? this.all('SELECT id,name,role,branch_id FROM employees WHERE active=1 ORDER BY name') : [],
       });
     }
@@ -1889,7 +1891,7 @@ export class Pos extends DurableObject {
       const delta = this.vInt(body.delta, 'delta', { min: -1_000_000, max: 1_000_000 });
       const branch = this.branchFor(user, body.branch_id);
       const current = this.stockAt(id, branch.id);
-      const next = body.absolute ? delta : Math.max(0, current + delta);
+      const next = body.absolute ? Math.max(0, delta) : Math.max(0, current + delta);
       this.setStock(id, branch.id, next, {
         kind: body.reason === 'damaged' ? 'damaged' : 'adjust',
         note: this.vStr(body.note ?? '', 'note', { max: 200 }), employee: user.name,
@@ -1905,7 +1907,9 @@ export class Pos extends DurableObject {
         const receipt = this.receiptSettings();
         return json({
           settings: { seller, store, receipt, prefix: this.getSetting('prefix') || 'SNS', alerts: this.alertSettings() },
-          branches: this.all('SELECT id,name,phone,address,active FROM branches ORDER BY id'),
+          branches: user.branchId
+            ? this.all('SELECT id,name,phone,address,active FROM branches WHERE id=? ORDER BY id', user.branchId)
+            : this.all('SELECT id,name,phone,address,active FROM branches ORDER BY id'),
         });
       }
       if (method === 'PUT') {
@@ -2435,6 +2439,8 @@ export class Pos extends DurableObject {
       }
       if (method === 'POST') {
         const body = await this.readBody(request);
+        // A cashier can add a customer at the till, but cannot set a credit limit.
+        if (!user.permissions.includes('customers.balance') && !user.permissions.includes('products.manage')) body.credit_limit = 0;
         const c = this.customerFields(body, {});
         const id = this.run('INSERT INTO customers(name,phone,email,address,tax_no,note,balance,credit_limit,active,created_at) VALUES(?,?,?,?,?,?,?,?,1,?)',
           c.name, c.phone, c.email, c.address, c.tax_no, c.note, 0, c.credit_limit, Date.now());
@@ -2459,6 +2465,8 @@ export class Pos extends DurableObject {
         return json({ customer: existing, sales, returns });
       }
       if (method === 'PUT') {
+        if (!user.permissions.includes('customers.balance') && !user.permissions.includes('products.manage'))
+          throw { status: 403, code: 'permission', message: 'You do not have permission to edit customers.' };
         const body = await this.readBody(request);
         const c = this.customerFields(body, existing);
         this.sql.exec('UPDATE customers SET name=?,phone=?,email=?,address=?,tax_no=?,note=?,credit_limit=?,active=? WHERE id=?',
@@ -2467,6 +2475,8 @@ export class Pos extends DurableObject {
         return json({ customer: this.one('SELECT * FROM customers WHERE id=?', id) });
       }
       if (method === 'DELETE') {
+        if (!user.permissions.includes('customers.balance') && !user.permissions.includes('products.manage'))
+          throw { status: 403, code: 'permission', message: 'You do not have permission to archive customers.' };
         this.sql.exec('UPDATE customers SET active=0 WHERE id=?', id);
         this.audit(user, 'customer.archive', 'customer', id, existing.name, this.branchFor(user).id);
         return json({ ok: true, archived: true });
@@ -2579,7 +2589,11 @@ export class Pos extends DurableObject {
       const amount = this.vInt(body.amount, 'amount', { min: 1, max: 100_000_000 });
       const payMethod = ['cash', 'card', 'mada', 'transfer'].includes(body.method) ? body.method : 'cash';
       const remaining = Math.max(0, Number(purchase.total) - Number(purchase.paid));
-      if (amount > remaining) throw { status: 400, code: 'overpaid', message: `The payment is more than the ${money(remaining)} still due.` };
+      // Direct supplier payments lower the supplier balance without touching each
+      // purchase. Never let a purchase payment take the supplier balance below zero.
+      const supplierRow = purchase.supplier_id ? this.one('SELECT balance FROM suppliers WHERE id=?', purchase.supplier_id) : null;
+      const due = supplierRow ? Math.min(remaining, Math.max(0, Number(supplierRow.balance) || 0)) : remaining;
+      if (amount > due) throw { status: 400, code: 'overpaid', message: `The payment is more than the ${money(due)} still due.` };
       this.ctx.storage.transactionSync(() => {
         this.sql.exec('UPDATE purchases SET paid=paid+? WHERE id=?', amount, purchase.id);
         this.sql.exec('INSERT INTO purchase_payments(purchase_id,ts,amount,method,note) VALUES(?,?,?,?,?)',
@@ -2713,6 +2727,9 @@ export class Pos extends DurableObject {
       if (!session) throw { status: 404, code: 'not_found', message: 'Register not found.' };
       if (user.branchId && Number(session.branch_id) !== Number(user.branchId)) throw { status: 404, code: 'not_found', message: 'Register not found.' };
       if (session.status === 'open') throw { status: 409, code: 'already_open', message: 'Register is open.' };
+      // Do not leave two open sessions for the same register in one branch.
+      if (this.one("SELECT id FROM cash_sessions WHERE status='open' AND branch_id=? AND register=? AND id<>?", session.branch_id, session.register, session.id))
+        throw { status: 409, code: 'another_open', message: 'Close the open register session first.' };
       const reason = this.vStr(body.reason ?? '', 'reason', { max: 300, req: true });
       this.sql.exec(`UPDATE cash_sessions SET status='open', closed_at=NULL, counted=NULL, expected=NULL, difference=NULL,
         reopened_at=?, reopen_reason=? WHERE id=?`, Date.now(), reason, session.id);
@@ -2739,6 +2756,8 @@ export class Pos extends DurableObject {
       const toRaw = body.to_employee ?? body.to_employee_id ?? '';
       const target = this.one('SELECT * FROM employees WHERE active=1 AND (id=? OR name=?)', Number(toRaw) || -1, String(toRaw).trim());
       if (!target) throw { status: 400, code: 'invalid', message: 'Choose an active employee for the handover.' };
+      if (Number(target.branch_id) !== Number(session.branch_id))
+        throw { status: 400, code: 'invalid', message: 'Choose an employee from the same branch.' };
       if ((target.name || '') === (session.employee || '')) throw { status: 400, code: 'invalid', message: 'The register is already with this employee.' };
       const counted = this.vInt(body.counted, 'counted', { max: 100_000_000 });
       const expected = this.sessionSummary(session).expectedCash;
@@ -2866,7 +2885,9 @@ export class Pos extends DurableObject {
     // ---------- branches ----------
     if (path === '/api/branches') {
       const user = await this.requireUser(request);
-      if (method === 'GET') return json({ branches: this.all('SELECT * FROM branches ORDER BY id') });
+      if (method === 'GET') return json({ branches: user.branchId
+        ? this.all('SELECT * FROM branches WHERE id=? ORDER BY id', user.branchId)
+        : this.all('SELECT * FROM branches ORDER BY id') });
       if (method === 'POST') {
         await this.requireUser(request, 'settings.manage');
         const body = await this.readBody(request);
@@ -3375,7 +3396,34 @@ export class Pos extends DurableObject {
           const qty = parseQty(raw.qty);
           wanted.set(pid, Math.round(((wanted.get(pid) || 0) + qty) * 1000) / 1000);
         }
-        const paidRatio = sale.gross > 0 ? sale.total / sale.gross : 1;
+        // Split the sale total and VAT across its products so the parts add up
+        // to the exact sale amount. Rounding each product on its own can drift
+        // by one halala per product on a discounted sale.
+        const groups = this.all(`SELECT product_id, COALESCE(SUM(line_total),0) AS value, COALESCE(SUM(line_vat),0) AS vat
+          FROM sale_items WHERE sale_id=? AND product_id IS NOT NULL GROUP BY product_id ORDER BY product_id`, sale.id);
+        const allocate = (amount, weights) => {
+          const out = new Map();
+          if (!weights.length) return out;
+          const totalWeight = weights.reduce((sum, g) => sum + g.weight, 0);
+          const target = Math.round(Number(amount) || 0);
+          if (totalWeight <= 0) {
+            for (const g of weights) out.set(g.id, 0);
+            out.set(weights[0].id, target);
+            return out;
+          }
+          const parts = weights.map((g) => {
+            const exact = (target * g.weight) / totalWeight;
+            const base = Math.floor(exact);
+            return { id: g.id, base, frac: exact - base };
+          });
+          let left = target - parts.reduce((sum, part) => sum + part.base, 0);
+          parts.sort((a, b) => b.frac - a.frac || a.id - b.id);
+          for (let i = 0; i < parts.length && left > 0; i++, left--) parts[i].base += 1;
+          for (const part of parts) out.set(part.id, part.base);
+          return out;
+        };
+        const paidValues = allocate(sale.total, groups.map((g) => ({ id: g.product_id, weight: Number(g.value) || 0 })));
+        const paidVats = allocate(sale.vat, groups.map((g) => ({ id: g.product_id, weight: Number(g.vat) || 0 })));
         for (const [pid, qty] of wanted) {
           const sold = this.one(`SELECT COUNT(*) AS n, COALESCE(SUM(qty),0) AS qty, COALESCE(SUM(line_total),0) AS value,
             COALESCE(SUM(line_vat),0) AS vat, MAX(name_ar) AS name_ar, MAX(name_en) AS name_en FROM sale_items WHERE sale_id=? AND product_id=?`, sale.id, pid);
@@ -3390,8 +3438,8 @@ export class Pos extends DurableObject {
           // A sale-level discount lowers what the customer actually paid, so a
           // refund has to come back at that same paid rate, never at list price.
           // Use cumulative totals so partial returns add up to the exact paid amount.
-          const paidValue = Number(sold.value) * paidRatio;
-          const paidVat = Number(sold.vat) * paidRatio;
+          const paidValue = paidValues.get(pid) ?? 0;
+          const paidVat = paidVats.get(pid) ?? 0;
           const doneQty = Math.min(soldQty, alreadyQty + qty);
           const lineTotal = Math.max(0, Math.round((paidValue * doneQty) / soldQty) - alreadyValue);
           // Refund the VAT that was charged on these items, so tax-free items and
@@ -3585,17 +3633,22 @@ export class Pos extends DurableObject {
         (SELECT COALESCE(SUM(COALESCE(si.cost, p.cost, 0) * ri.qty),0)
           FROM return_items ri
           JOIN returns r2 ON r2.id=ri.return_id
-          LEFT JOIN sale_items si ON si.sale_id=r2.sale_id AND si.product_id=ri.product_id
+          LEFT JOIN (SELECT sale_id, product_id, SUM(COALESCE(cost,0) * qty) / SUM(qty) AS cost,
+              SUM(price * qty) / SUM(qty) AS price FROM sale_items WHERE product_id IS NOT NULL GROUP BY sale_id, product_id) si
+            ON si.sale_id=r2.sale_id AND si.product_id=ri.product_id
           LEFT JOIN products p ON p.id=ri.product_id
           WHERE r2.ts BETWEEN ? AND ? AND r2.branch_id=?) AS cost,
         (SELECT COALESCE(SUM(COALESCE(si2.price, ri.price) * ri.qty),0)
           FROM return_items ri
           JOIN returns r3 ON r3.id=ri.return_id
-          LEFT JOIN sale_items si2 ON si2.sale_id=r3.sale_id AND si2.product_id=ri.product_id
+          LEFT JOIN (SELECT sale_id, product_id, SUM(COALESCE(cost,0) * qty) / SUM(qty) AS cost,
+              SUM(price * qty) / SUM(qty) AS price FROM sale_items WHERE product_id IS NOT NULL GROUP BY sale_id, product_id) si2
+            ON si2.sale_id=r3.sale_id AND si2.product_id=ri.product_id
           WHERE r3.ts BETWEEN ? AND ? AND r3.branch_id=?) AS gross`,
       from, to, branch.id, from, to, branch.id, from, to, branch.id);
-    totals.profit = items.reduce((sum, i) => sum + (i.line_net - (i.cost || 0) * i.qty), 0)
-      - Number(returned.net || 0) + Number(returned.cost || 0);
+    // Profit uses the sale net after any cart-level discount, not the listed item nets.
+    const itemsCost = items.reduce((sum, i) => sum + (i.cost || 0) * i.qty, 0);
+    totals.profit = totals.net - itemsCost - Number(returned.net || 0) + Number(returned.cost || 0);
     // Gross sales is what was sold at list price, so returned lines come back out
     // of it the same way they come out of sales, profit and cash.
     totals.returnedGross = Number(returned.gross || 0);
@@ -3688,9 +3741,13 @@ export class Pos extends DurableObject {
           return this.all(`SELECT s.payment AS method, COUNT(*) AS count, SUM(s.total) AS total FROM sales s WHERE ${scope}
             GROUP BY s.payment ORDER BY total DESC`, from, to, branch.id);
         case 'profit':
-          return this.all(`SELECT date((s.ts+10800000)/1000,'unixepoch') AS day, SUM(si.line_net) AS net,
-            SUM(COALESCE(si.cost,0)*si.qty) AS cost, SUM(si.line_net)-SUM(COALESCE(si.cost,0)*si.qty) AS profit
-            FROM sale_items si JOIN sales s ON s.id=si.sale_id WHERE ${scope} GROUP BY day ORDER BY day`, from, to, branch.id);
+          return this.all(`SELECT date((s.ts+10800000)/1000,'unixepoch') AS day,
+            SUM(si.line_net * (s.net * 1.0 / t.net)) AS net,
+            SUM(COALESCE(si.cost,0)*si.qty) AS cost,
+            SUM(si.line_net * (s.net * 1.0 / t.net)) - SUM(COALESCE(si.cost,0)*si.qty) AS profit
+            FROM sale_items si JOIN sales s ON s.id=si.sale_id
+            JOIN (SELECT sale_id, SUM(line_net) AS net FROM sale_items GROUP BY sale_id) t ON t.sale_id=s.id
+            WHERE ${scope} AND t.net > 0 GROUP BY day ORDER BY day`, from, to, branch.id);
         case 'expenses':
           return this.all(`SELECT date((ts+10800000)/1000,'unixepoch') AS day, category, SUM(amount) AS total FROM expenses
             WHERE ts BETWEEN ? AND ? AND branch_id=? GROUP BY day, category ORDER BY day DESC`, from, to, branch.id);
@@ -3743,6 +3800,27 @@ export class Pos extends DurableObject {
   // Every figure that is a money total comes out after refunds so the columns add up.
   netOfReturns(kind, rows, from, to, branchId) {
     const range = 'r.ts BETWEEN ? AND ? AND r.branch_id=?';
+    if (kind === 'profit') {
+      // Profit comes after returns: refunded net leaves profit and the returned cost comes back.
+      const refunds = this.all(`SELECT date((r.ts+10800000)/1000,'unixepoch') AS day, SUM(r.net) AS net
+        FROM returns r WHERE ${range} GROUP BY day`, from, to, branchId);
+      const costs = this.all(`SELECT date((r2.ts+10800000)/1000,'unixepoch') AS day, SUM(COALESCE(si.cost, p.cost, 0) * ri.qty) AS cost
+        FROM return_items ri JOIN returns r2 ON r2.id=ri.return_id
+        LEFT JOIN (SELECT sale_id, product_id, SUM(COALESCE(cost,0) * qty) / SUM(qty) AS cost
+            FROM sale_items WHERE product_id IS NOT NULL GROUP BY sale_id, product_id) si
+          ON si.sale_id=r2.sale_id AND si.product_id=ri.product_id
+        LEFT JOIN products p ON p.id=ri.product_id
+        WHERE r2.ts BETWEEN ? AND ? AND r2.branch_id=? GROUP BY day`, from, to, branchId);
+      const map = new Map(rows.map((r) => [r.day, { day: r.day, net: Number(r.net || 0), cost: Number(r.cost || 0), profit: Number(r.profit || 0) }]));
+      const rowFor = (day) => {
+        if (!map.has(day)) map.set(day, { day, net: 0, cost: 0, profit: 0 });
+        return map.get(day);
+      };
+      for (const f of refunds) rowFor(f.day).net -= Number(f.net || 0);
+      for (const c of costs) rowFor(c.day).cost -= Number(c.cost || 0);
+      return [...map.values()].map((r) => ({ ...r, profit: r.net - r.cost }))
+        .sort((a, b) => String(a.day).localeCompare(String(b.day)));
+    }
     if (kind === 'sales_daily' || kind === 'vat') {
       const refunds = this.all(`SELECT date((r.ts+10800000)/1000,'unixepoch') AS day, SUM(r.total) AS total, SUM(r.vat) AS vat, SUM(r.net) AS net
         FROM returns r WHERE ${range} GROUP BY day`, from, to, branchId);

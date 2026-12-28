@@ -55,6 +55,14 @@ export function routePrintJob(jobKind, ranked = [], requestedName = '') {
   const list = Array.isArray(ranked) ? ranked : [];
   const isReceiptKind = (p) => !!p && (p.kind === '80' || p.kind === '58');
 
+  if (jobKind === 'a4') {
+    if (!requested) {
+      const best = list.find((p) => p.active && p.kind === 'a4');
+      if (best) return { ok: true, deviceName: best.name };
+    }
+    return { ok: true, deviceName: requested };
+  }
+
   if (jobKind === 'label') {
     if (!requested) {
       const activeLabels = list.filter((p) => p.active && p.kind === 'label');

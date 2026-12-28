@@ -9,6 +9,7 @@
 // by job id, so retrying a job never prints the same receipt twice.
 
 import { buildReceiptBytes, receiptText, PAPER_COLUMNS } from './escpos.js';
+import { showPrintPreview } from './print-preview.js';
 
 const AGENT_KEY = 'pos_print_agent';
 
@@ -57,9 +58,10 @@ export function getPreview(kind) {
     const v = localStorage.getItem(key);
     if (v === '1') return true;
     if (v === '0') return false;
-    // First run after upgrade: keep the old receipt preview choice.
-    return kind === 'receipt' && getPrintMode() === 'preview';
-  } catch { return false; }
+    // Preview is on by default for receipts, reports and labels. The owner can
+    // turn it off for any kind in Settings > Printers.
+    return true;
+  } catch { return true; }
 }
 export function setPreview(kind, on) {
   try {
@@ -225,11 +227,13 @@ export function initPrinting(ctx) {
     const branch = (state.branches || []).find((b) => b.id === state.branchId);
     const years = (name) => String(name || '');
     void years;
+    const receipt = state.settings.receipt || {};
     return {
-      name: seller.name || 'SnS POS',
+      name: seller.name || seller.name_ar || store.name || '',
       branch: seller.branch_name || branch?.name || '',
-      address: seller.address || '',
-      phone: store.phone || '',
+      address: seller.address || [seller.street, seller.district, seller.city].filter(Boolean).join('، '),
+      phone: receipt.phone || seller.phone || store.phone || '',
+      email: seller.email || store.email || '',
       vat: seller.vat || '',
       crn: seller.crn || '',
     };
@@ -281,7 +285,17 @@ export function initPrinting(ctx) {
       footer: showThanks ? thanksText : '',
       footer2: '',
       footer_align: ['left', 'right'].includes(receipt.thank_you_pos) ? receipt.thank_you_pos : 'center',
-      store: storeBlock(),
+      store: (() => {
+        const s = storeBlock();
+        return {
+          ...s,
+          address: receipt.show_address === false ? '' : s.address,
+          phone: receipt.show_phone === false ? '' : s.phone,
+          email: receipt.show_email === false ? '' : s.email,
+          vat: receipt.show_vat_no === false ? '' : s.vat,
+          crn: receipt.show_crn === false ? '' : s.crn,
+        };
+      })(),
       invoice: { number: sale.number || '', iso: sale.iso || '' },
       hijri: receipt.show_hijri !== false ? sale.hijri || '' : '',
       meta,
@@ -344,7 +358,7 @@ export function initPrinting(ctx) {
       ],
       items: [{ name: label('صنف تجريبي', 'Test item'), qty: 1, price: 1000, total: 1000 }],
       totals: [{ label: label('الإجمالي', 'TOTAL'), value: '10.00', bold: true }],
-      footer: label('إيصال اختبار من نظام SnS', 'Test receipt from SnS POS'),
+      footer: label('إيصال اختبار', 'Test receipt'),
     };
   }
   function buildKitchenDoc(ticket) {
@@ -353,7 +367,7 @@ export function initPrinting(ctx) {
       kind: 'kitchen_ticket',
       lang,
       title: ticket?.title || (lang === 'ar' ? 'تذكرة المطبخ' : 'KITCHEN TICKET'),
-      store: { ...storeBlock(), address: '', phone: '', vat: '', crn: '' },
+      store: { ...storeBlock(), address: '', phone: '', email: '', vat: '', crn: '' },
       invoice: { number: ticket?.number || '', iso: new Date().toISOString() },
       meta: ticket?.meta || [],
       items: ticket?.items || [],
@@ -381,6 +395,7 @@ export function initPrinting(ctx) {
     if (s.branch) text(s.branch, { align: 'center' });
     if (s.address) text(s.address, { align: 'center' });
     if (s.phone) text(`${ar ? 'هاتف' : 'Tel'}: ${s.phone}`, { align: 'center' });
+    if (s.email) text(s.email, { align: 'center' });
     if (s.vat) text(`${ar ? 'الرقم الضريبي' : 'VAT'}: ${s.vat}`, { align: 'center' });
     if (s.crn) text(`${ar ? 'السجل التجاري' : 'CR'}: ${s.crn}`, { align: 'center' });
     text('------------------------------------------------');
@@ -429,6 +444,7 @@ export function initPrinting(ctx) {
     if (s.branch) text(s.branch, { align: 'center' });
     if (s.address) text(s.address, { align: 'center' });
     if (s.phone) text(`${ar ? 'هاتف' : 'Tel'}: ${s.phone}`, { align: 'center' });
+    if (s.email) text(s.email, { align: 'center' });
     if (s.vat) text(`${ar ? 'الرقم الضريبي' : 'VAT'}: ${s.vat}`, { align: 'center' });
     if (s.crn) text(`${ar ? 'السجل التجاري' : 'CR'}: ${s.crn}`, { align: 'center' });
     text('------------------------------------------------');
@@ -468,9 +484,25 @@ export function initPrinting(ctx) {
   }
 
   // Send one job to one printer. Returns { ok, message, error, duplicate }.
+  function isLocalServer() {
+    try { return window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost'; } catch { return false; }
+  }
   async function dispatch(printer, doc, jobId) {
     const transport = printer.transport || 'agent';
     const payloadDoc = { ...doc, openDrawer: !!printer.drawer && (doc.payment_method === 'cash' || doc.payment_method === 'split') };
+    if (isLocalServer()) {
+      try {
+        const res = await fetchWithTimeout('/local-print', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ job_id: jobId, printer: { name: printer.name, host: printer.host, port: Number(printer.port) || 9100, paper_width: printer.paper_width || '80', copies: printer.copies || 1, autocut: printer.autocut !== 0 && printer.autocut !== false, encoding: printer.encoding || 'cp1256', arabic: printer.arabic !== 0 && printer.arabic !== false }, doc: payloadDoc }),
+        }, 15000);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) return { ok: false, error: data.error || `Print HTTP ${res.status}` };
+        return { ok: true, confirmed: !!data.printed, message: L('تمت الطباعة', 'Printed') };
+      } catch (e) {
+        return { ok: false, error: e?.name === 'AbortError' ? 'Print timeout' : L(`تعذر الطباعة (${e?.message || e})`, `Could not print (${e?.message || e})`) };
+      }
+    }
     if (transport === 'agent') {
       const cfg = getAgentConfig();
       if (!cfg.token) return { ok: false, error: L('لم يتم إقران وكيل الطباعة بعد. افتح الإعدادات وأدخل رمز الوكيل.', 'The print agent is not paired yet. Open printer settings and enter the agent token.') };
@@ -594,8 +626,29 @@ export function initPrinting(ctx) {
       return result;
     } catch (e) { toast(e.message, true); return { ok: false, error: e.message }; }
   }
+  function testReceiptPreviewHtml(printer) {
+    const doc = buildTestDoc();
+    const narrow = String(printer?.paper_width) === '58';
+    const width = narrow ? 48 : 72;
+    const cols = narrow ? 32 : 48;
+    const text = receiptText(doc, cols).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+    const dir = doc.lang === 'ar' ? 'rtl' : 'ltr';
+    return `<!doctype html><html dir="${dir}" lang="${doc.lang}"><head><meta charset="utf-8"><style>@page{size:${width}mm auto;margin:0}html,body{margin:0;padding:0;background:#fff}body{width:${width}mm;padding:10px 6px;box-sizing:border-box;font-family:'IBM Plex Sans Arabic',Tahoma,system-ui,sans-serif;font-size:12px;line-height:1.4;color:#000}pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font-family:'IBM Plex Sans Arabic',Tahoma,ui-monospace,monospace;font-size:11px;line-height:1.45}</style></head><body><pre>${text}</pre></body></html>`;
+  }
   async function testReceipt(printer) {
-    return printDocument(printer, buildTestDoc(), { type: 'test' });
+    const run = () => printDocument(printer, buildTestDoc(), { type: 'test' });
+    if (getPreview('receipt')) {
+      const html = testReceiptPreviewHtml(printer);
+      return new Promise((resolve) => {
+        showPrintPreview({
+          title: state.lang === 'ar' ? 'معاينة إيصال الاختبار' : 'Test receipt preview',
+          html, lang: state.lang,
+          onPrint: async () => { resolve(await run()); },
+          onCancel: () => resolve({ ok: false, cancelled: true }),
+        });
+      });
+    }
+    return run();
   }
 
   return {

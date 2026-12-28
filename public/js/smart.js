@@ -1,4 +1,4 @@
-import { pickPaper, withPaper } from './paper.js';
+import { pickPaper, withPaper, reportBaseCss } from './paper.js';
 import { isDesktopPOS, getWindowsPrinter, printWithWindowsPrinter, printHtmlInFrame, getPreview } from './printing.js';
 import { showPrintPreview } from './print-preview.js';
 // Smart Center and Business Automation Center. Self-contained UI; the app passes in its helpers.
@@ -50,6 +50,16 @@ export function initSmart(ctx) {
   };
   const ar = () => state.lang === 'ar';
   const L = (a, e) => (ar() ? a : e);
+  const storeName = () => {
+    const s = state.settings?.seller || {};
+    const st = state.settings?.store || {};
+    return s.name || s.name_ar || st.name || '';
+  };
+  const fmtWhen = (ms) => {
+    if (!ms) return '-';
+    try { return new Date(Number(ms)).toLocaleString(printAr() ? 'ar-SA' : 'en-GB', { dateStyle: 'short', timeStyle: 'short' }); }
+    catch { return String(ms); }
+  };
   const printAr = () => { const l = state.settings?.receipt?.lang; return (l === 'ar' || l === 'en' ? l : state.lang) === 'ar'; };
   const LP = (a, e) => (printAr() ? a : e);
   const nmPrint = (x) => (printAr() ? x.name_ar : x.name_en || x.name_ar);
@@ -235,9 +245,8 @@ export function initSmart(ctx) {
     if (!paper) return;
     const pl = printAr() ? 'ar' : 'en';
     const html = `<!doctype html><html dir="${pl === 'ar' ? 'rtl' : 'ltr'}" lang="${pl}"><head><meta charset="utf-8"><title>${esc(title)}</title>
-      <style>@page{size:A4;margin:0}body{font-family:system-ui,sans-serif;margin:0;padding:12mm;color:#111;box-sizing:border-box}table{width:100%;border-collapse:collapse;margin:8px 0 16px}th,td{border-bottom:1px solid #ccc;padding:6px;text-align:start}
-      .riyal-icon{display:inline-block;width:.8em;height:1em;vertical-align:-.12em;margin-inline-start:.18em}td .riyal-icon{margin-inline-start:0}
-      td[data-l]{display:flex;justify-content:space-between;gap:12px}td[data-l]::before{content:attr(data-l) ': ';font-weight:600}.tot td{font-weight:700;border-top:2px solid #111}</style></head><body><h1>${esc(title)}</h1>${body}</body></html>`;
+      <style>@page{size:A4;margin:0}body{margin:0;padding:12mm;box-sizing:border-box}${reportBaseCss()}</style></head><body><div class="rep">
+      <div class="rep-head"><div class="rep-store">${esc(storeName())}</div><div class="rep-title">${esc(title)}</div></div>${body}</div></body></html>`;
     const styled = withPaper(html, paper, stack);
     const send = async () => {
       // Windows app: print straight to the chosen printer, without a pop-up window.
@@ -260,24 +269,59 @@ export function initSmart(ctx) {
     }
     await send();
   }
+  const kv = (label, value, bold = false) => `<div class="rep-kv${bold ? ' tot' : ''}"><span>${esc(label)}</span><b>${value}</b></div>`;
   function dailyReport(d) {
     const t = d.daily.today;
-    const rows = [[LP('عدد الفواتير', 'Invoices'), t.count], [LP('المبيعات', 'Sales'), sar(t.total)], [LP('صافي قبل الضريبة', 'Net before VAT'), sar(t.net)],
-      [LP('ضريبة القيمة المضافة', 'VAT'), sar(t.vat)], [LP('الخصومات', 'Discounts'), sar(t.discount)], [LP('المرتجعات', 'Refunds'), sar(t.refunds)],
-      [LP('تكلفة البضاعة', 'Cost of goods'), sar(t.cost)], [LP('المصروفات', 'Expenses'), sar(t.expenses)], [LP('الربح التقريبي', 'Estimated profit'), sar(t.profit)]];
-    const rec = d.reconcile[0];
-    const one = (label, value) => `<tr><td data-l="${esc(label)}">${value}</td></tr>`;
-    printHtml(`${LP('تقرير الإغلاق اليومي', 'Daily closing report')} ${d.daily.day}`, `
-      <table><tbody>${rows.map(([a, b]) => one(a, b)).join('')}</tbody></table>
+    const rec = d.reconcile?.[0] || { cash: 0, card: 0, transfer: 0, credit: 0 };
+    const body = `
+      ${kv(LP('عدد الفواتير', 'Invoices'), String(t.count ?? 0))}
+      ${kv(LP('المبيعات', 'Sales'), sar(t.total || 0))}
+      ${kv(LP('صافي قبل الضريبة', 'Net before VAT'), sar(t.net || 0))}
+      ${kv(LP('ضريبة القيمة المضافة', 'VAT'), sar(t.vat || 0))}
+      ${kv(LP('الخصومات', 'Discounts'), sar(t.discount || 0))}
+      ${kv(LP('المرتجعات', 'Refunds'), sar(t.refunds || 0))}
+      ${kv(LP('تكلفة البضاعة', 'Cost of goods'), sar(t.cost || 0))}
+      ${kv(LP('المصروفات', 'Expenses'), sar(t.expenses || 0))}
+      ${kv(LP('الربح التقريبي', 'Estimated profit'), sar(t.profit || 0), true)}
       <h3>${LP('طرق الدفع', 'Payment methods')}</h3>
-      <table><tbody>${one(LP('نقد', 'Cash'), sar(rec.cash))}${one(LP('شبكة وتحويل', 'Card and transfer'), sar(rec.card + rec.transfer))}
-      ${one(LP('آجل', 'Credit'), sar(rec.credit))}</tbody></table>
-      <h3>${LP('أبرز الأصناف', 'Top items')}</h3>
-      <table><tbody>${d.daily.top.map((p) => `<tr><td data-l="${esc(LP('الصنف', 'Item'))}">${esc(nmPrint(p))}</td><td data-l="${esc(LP('الكمية', 'Qty'))}">${p.qty}</td><td data-l="${esc(LP('الإجمالي', 'Total'))}">${sar(p.total)}</td></tr>`).join('') || one(LP('الصنف', 'Item'), '-')}</tbody></table>
-      <p>${LP('أصناف قاربت على النفاد', 'Low-stock items')}: ${d.daily.low_stock_count} | ${LP('قريبة الانتهاء', 'Expiring')}: ${d.daily.expiring_count} | ${LP('تنبيهات', 'Alerts')}: ${d.daily.open_alerts}</p>`, true, '80');
+      ${kv(LP('نقد', 'Cash'), sar(rec.cash || 0))}
+      ${kv(LP('شبكة وتحويل', 'Card and transfer'), sar((rec.card || 0) + (rec.transfer || 0)))}
+      ${kv(LP('آجل', 'Credit'), sar(rec.credit || 0))}
+      <div class="rep-note">${LP('أصناف قاربت على النفاد', 'Low-stock items')}: ${d.daily.low_stock_count} · ${LP('قريبة الانتهاء', 'Expiring')}: ${d.daily.expiring_count} · ${LP('تنبيهات', 'Alerts')}: ${d.daily.open_alerts}</div>`;
+    printHtml(`${LP('تقرير الإغلاق اليومي', 'Daily closing report')} · ${d.daily.day}`, body, false, '80');
+  }
+  function sessionReport(session) {
+    const body = `
+      <div class="rep-sub">${esc(session.register || '')}${session.employee ? ` · ${esc(session.employee)}` : ''}<br>${esc(fmtWhen(session.opened_at))} → ${esc(fmtWhen(session.closed_at))}</div>
+      ${kv(LP('الرصيد الافتتاحي', 'Opening'), sar(session.opening || 0))}
+      ${kv(LP('مبيعات نقدية', 'Cash sales'), sar(session.cashSales || 0))}
+      ${kv(LP('مبيعات بطاقة', 'Card sales'), sar(session.cardSales || 0))}
+      ${Number(session.otherSales) ? kv(LP('مبيعات أخرى', 'Other sales'), sar(session.otherSales)) : ''}
+      ${kv(LP('مرتجعات نقدية', 'Cash refunds'), sar(session.cashRefunds || 0))}
+      ${kv(LP('المصروفات', 'Expenses'), sar(session.expenses || 0))}
+      ${kv(LP('إجمالي المبيعات', 'Total sales'), sar(session.total || 0))}
+      ${kv(LP('الضريبة', 'VAT'), sar(session.vat || 0))}
+      ${kv(LP('النقد المتوقع', 'Expected cash'), sar(session.expectedCash || 0), true)}
+      ${session.counted === null || session.counted === undefined ? '' : kv(LP('النقد الفعلي', 'Counted cash'), sar(session.counted || 0))}
+      ${session.counted === null || session.counted === undefined ? '' : kv(LP('الفرق', 'Difference'), sar(session.difference || 0), true)}`;
+    printHtml(`${LP('تقرير إغلاق الصندوق', 'Register closing report')} · ${LP('نهاية اليوم', 'End of day')}`, body, false, '80');
   }
   function orderText(d) {
     return d.suggestions.map((f) => `${nm(f)}: ${f.suggest}${f.supplier ? ` (${f.supplier})` : ''}`).join('\n');
+  }
+
+  function eodPickerHtml(s) {
+    if (!Array.isArray(s.eodList)) return '';
+    const rows = s.eodList.map((r) => `<tr><td dir="ltr">${esc(fmtWhen(r.closed_at || r.opened_at))}</td><td>${esc(r.register || '')}</td><td>${esc(r.employee || '')}</td><td>${sar(r.expected || 0)}</td>
+      <td><button class="btn line sm" data-sm-closing="${r.id}">${L('طباعة 80 مم', 'Print 80mm')}</button></td></tr>`);
+    const list = s.eodList.length
+      ? table([L('التاريخ', 'Date'), L('الصندوق', 'Register'), L('الكاشير', 'Cashier'), L('النقد المتوقع', 'Expected cash'), ''], rows, L('لا توجد جلسات مغلقة.', 'No closed sessions.'))
+      : `<p class="muted">${L('لا توجد جلسات مغلقة.', 'No closed sessions.')}</p>`;
+    return `<section class="card" id="sm-eod-list">
+      <div class="sm-row"><h2>${L('اختر جلسة صندوق مغلقة', 'Choose a closed register session')}</h2>
+      <button class="btn line sm" id="sm-eod-close">${L('إغلاق', 'Close')}</button></div>
+      ${list}
+    </section>`;
   }
 
   function viewSmart() {
@@ -291,7 +335,9 @@ export function initSmart(ctx) {
     return `
       <div class="page-head"><h1>${L('المركز الذكي', 'Smart Center')}</h1>
         <div><button class="btn line sm" id="sm-refresh">${L('تحديث', 'Refresh')}</button>
-        <button class="btn sm" id="sm-daily">${L('طباعة تقرير الإغلاق', 'Print closing report')}</button></div></div>
+        <button class="btn line sm" id="sm-eod">${L('إعادة طباعة نهاية اليوم', 'Reprint end of day')}</button>
+        <button class="btn sm" id="sm-daily">${L('تقرير اليوم (80 مم)', 'Daily report (80mm)')}</button></div></div>
+      ${eodPickerHtml(s)}
       <nav class="sm-tabs" role="tablist">${TABS.map((tab) => `<button role="tab" data-sm-tab="${tab}" aria-selected="${s.tab === tab}">${esc(names[tab])}${badge(tab) ? `<i>${badge(tab)}</i>` : ''}</button>`).join('')}</nav>
       ${body}`;
   }
@@ -301,6 +347,20 @@ export function initSmart(ctx) {
     document.querySelectorAll('[data-sm-tab]').forEach((b) => b.addEventListener('click', () => { s.tab = b.dataset.smTab; ctx.render(); }));
     document.getElementById('sm-refresh')?.addEventListener('click', () => { s.data = null; load(true); ctx.render(); });
     document.getElementById('sm-daily')?.addEventListener('click', () => s.data && dailyReport(s.data));
+    document.getElementById('sm-eod')?.addEventListener('click', async () => {
+      try {
+        const res = await api('GET', `/api/cash?branch=${encodeURIComponent(state.branchId || '')}`);
+        s.eodList = (res.recent || []).filter((r) => r.status === 'closed');
+        ctx.render();
+      } catch (e) { toast(e.message, true); }
+    });
+    document.getElementById('sm-eod-close')?.addEventListener('click', () => { s.eodList = null; ctx.render(); });
+    document.querySelectorAll('[data-sm-closing]').forEach((b) => b.addEventListener('click', async () => {
+      try {
+        const res = await api('GET', `/api/cash/${b.dataset.smClosing}`);
+        sessionReport(res.session);
+      } catch (e) { toast(e.message, true); }
+    }));
     document.querySelectorAll('[data-sm-go]').forEach((b) => b.addEventListener('click', () => { state.view = b.dataset.smGo; ctx.render(); }));
     document.getElementById('sm-copy-order')?.addEventListener('click', async () => {
       try { await navigator.clipboard.writeText(orderText(s.data)); toast(L('تم نسخ القائمة', 'List copied')); } catch { toast(orderText(s.data)); }

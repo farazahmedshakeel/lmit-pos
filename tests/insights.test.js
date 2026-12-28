@@ -79,3 +79,36 @@ test('Smart Center answers the Arabic best-seller sample and alerts on refund-on
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Smart Center profit uses returned cost once when a product is on several sale lines', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-insights-dup-'));
+  let sqlite;
+  try {
+    const made = await makePos(dir);
+    const { pos } = made; sqlite = made.sqlite;
+    const login = await callPos(pos, 'POST', '/api/login', { identifier: 'owner@store.local', secret: 'secret123' });
+    const owner = { cookie: login.cookie, csrf: login.data.csrf };
+    let r = await callPos(pos, 'PUT', '/api/settings', { seller: { name: 'Test Market', vat: '300000000000003' }, store: { vat_enabled: true } }, owner);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    r = await callPos(pos, 'POST', '/api/products', { name_ar: 'ماء', name_en: 'Water', price: 100, cost: 40, stock: 10 }, owner);
+    const pid = r.data.product.id;
+    r = await callPos(pos, 'POST', '/api/sales', { items: [{ id: pid, qty: 1 }, { id: pid, qty: 1 }], payments: [{ method: 'cash', amount: 200 }], client_ref: 'dup-insight-1' }, owner);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const saleId = r.data.sale.id;
+    r = await callPos(pos, 'POST', '/api/returns', { sale_id: saleId, items: [{ product_id: pid, qty: 1 }], refund_method: 'cash' }, owner);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.return.total, 100);
+    r = await callPos(pos, 'GET', '/api/insights', undefined, owner);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    // One of two units returned: net kept 174 - 87 = 87, cost kept 80 - 40 = 40, profit 47.
+    assert.equal(r.data.daily.today.profit, 47);
+    r = await callPos(pos, 'POST', '/api/assistant', { question: 'today summary', lang: 'en' }, owner);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const profitRow = (r.data.rows || []).find((row) => row[0] === 'Estimated profit');
+    assert.ok(profitRow, JSON.stringify(r.data));
+    assert.equal(profitRow[1], '0.47 SAR');
+  } finally {
+    if (sqlite) sqlite.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

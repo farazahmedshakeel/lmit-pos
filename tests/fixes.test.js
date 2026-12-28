@@ -652,3 +652,112 @@ test('free sales, fractional returns, discounted refunds and branch reports stay
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('multi product returns, dashboard profit and customer permissions stay exact', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-fix-alloc-'));
+  let sqlite;
+  try {
+    const made = await makePos(dir);
+    const { pos } = made; sqlite = made.sqlite;
+    const login = await callPos(pos, 'POST', '/api/login', { identifier: 'owner@store.local', secret: 'secret123' });
+    const owner = { cookie: login.cookie, csrf: login.data.csrf };
+    let r = await callPos(pos, 'PUT', '/api/settings', { seller: { name: 'Test Market', vat: '300000000000003' }, store: { vat_enabled: true } }, owner);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+
+    // Three products on one discounted sale: a full return refunds the exact 290, never 291.
+    const ids = [];
+    for (const name of ['One', 'Two', 'Three']) {
+      r = await callPos(pos, 'POST', '/api/products', { name_ar: name, name_en: name, price: 100, stock: 5 }, owner);
+      ids.push(r.data.product.id);
+    }
+    r = await callPos(pos, 'POST', '/api/sales', { items: ids.map((id) => ({ id, qty: 1 })), discount: 10, payments: [{ method: 'cash', amount: 290 }], client_ref: 'split-product-1' }, owner);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.sale.total, 290);
+    const saleId = r.data.sale.id;
+    let refunded = 0;
+    let vatRefunded = 0;
+    for (const id of ids) {
+      r = await callPos(pos, 'POST', '/api/returns', { sale_id: saleId, items: [{ product_id: id, qty: 1 }], refund_method: 'cash' }, owner);
+      assert.equal(r.status, 201, JSON.stringify(r.data));
+      refunded += r.data.return.total;
+      vatRefunded += r.data.return.vat;
+    }
+    assert.equal(refunded, 290);
+    assert.equal(vatRefunded, 38);
+
+    // A sale with the same product on two lines must not double its returned cost or gross.
+    r = await callPos(pos, 'POST', '/api/products', { name_ar: 'ماء', name_en: 'Water', price: 100, cost: 40, stock: 10 }, owner);
+    const water = r.data.product.id;
+    r = await callPos(pos, 'POST', '/api/sales', { items: [{ id: water, qty: 1 }, { id: water, qty: 1 }], payments: [{ method: 'cash', amount: 200 }], client_ref: 'dup-line-1' }, owner);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const dupSale = r.data.sale.id;
+    r = await callPos(pos, 'POST', '/api/returns', { sale_id: dupSale, items: [{ product_id: water, qty: 2 }], refund_method: 'cash' }, owner);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.return.total, 200);
+    r = await callPos(pos, 'GET', '/api/dashboard', undefined, owner);
+    assert.equal(r.status, 200);
+    assert.equal(r.data.totals.returnedCost, 80);
+    assert.equal(r.data.totals.returnedGross, 500);
+    assert.equal(r.data.totals.profit, 0);
+    const to = Date.now() + 86400000;
+    r = await callPos(pos, 'GET', `/api/reports?kind=profit&from=0&to=${to}`, undefined, owner);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.total, 0);
+
+    // A cashier can add a customer at the till but cannot set credit, edit or archive customers.
+    r = await callPos(pos, 'POST', '/api/employees', { name: 'Cashier', role: 'cashier', pin: '1234' }, owner);
+    const cashierLogin = await callPos(pos, 'POST', '/api/login', { identifier: 'Cashier', secret: '1234' });
+    const cashier = { cookie: cashierLogin.cookie, csrf: cashierLogin.data.csrf };
+    r = await callPos(pos, 'POST', '/api/customers', { name: 'Walkin', phone: '0501111111', credit_limit: 99999999 }, cashier);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.customer.credit_limit, 0);
+    const custId = r.data.customer.id;
+    r = await callPos(pos, 'PUT', `/api/customers/${custId}`, { name: 'Changed', credit_limit: 500 }, cashier);
+    assert.equal(r.status, 403);
+    r = await callPos(pos, 'DELETE', `/api/customers/${custId}`, undefined, cashier);
+    assert.equal(r.status, 403);
+  } finally {
+    if (sqlite) sqlite.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('branch staff see only their branch and hand over only to their team', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-fix-branch-'));
+  let sqlite;
+  try {
+    const made = await makePos(dir);
+    const { pos } = made; sqlite = made.sqlite;
+    const login = await callPos(pos, 'POST', '/api/login', { identifier: 'owner@store.local', secret: 'secret123' });
+    const owner = { cookie: login.cookie, csrf: login.data.csrf };
+    let r = await callPos(pos, 'POST', '/api/branches', { name: 'Branch Two' }, owner);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const branchTwo = r.data.branch.id;
+    r = await callPos(pos, 'POST', '/api/employees', { name: 'Far Team', role: 'cashier', pin: '2222', branch_id: branchTwo }, owner);
+    assert.equal(r.status, 201);
+    r = await callPos(pos, 'POST', '/api/employees', { name: 'Near Manager', role: 'manager', pin: '1111' }, owner);
+    assert.equal(r.status, 201);
+    const mgrLogin = await callPos(pos, 'POST', '/api/login', { identifier: 'Near Manager', secret: '1111' });
+    const mgr = { cookie: mgrLogin.cookie, csrf: mgrLogin.data.csrf };
+    r = await callPos(pos, 'GET', '/api/state', undefined, mgr);
+    assert.equal(r.status, 200);
+    assert.equal(r.data.branches.length, 1);
+    assert.equal(r.data.branches[0].id, 1);
+    r = await callPos(pos, 'GET', '/api/branches', undefined, mgr);
+    assert.equal(r.data.branches.length, 1);
+    r = await callPos(pos, 'GET', '/api/settings', undefined, mgr);
+    assert.equal(r.data.branches.length, 1);
+
+    r = await callPos(pos, 'POST', '/api/cash/open', { opening: 1000 }, mgr);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const sessionId = r.data.session.id;
+    r = await callPos(pos, 'POST', '/api/cash/handover', { session_id: sessionId, to_employee: 'Far Team', counted: 1000 }, mgr);
+    assert.equal(r.status, 400);
+    assert.equal(r.data.error.code, 'invalid');
+    r = await callPos(pos, 'POST', '/api/cash/handover', { session_id: sessionId, to_employee: 'Near Manager', counted: 1000 }, mgr);
+    assert.equal(r.status, 400, 'cannot hand the register to the same employee');
+  } finally {
+    if (sqlite) sqlite.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

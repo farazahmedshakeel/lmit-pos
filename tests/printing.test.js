@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   buildReceiptBytes, receiptText, shapeArabic, visualArabic, encodeText, PAPER_COLUMNS, isArabic,
 } from '../public/js/escpos.js';
-import { thermalCss } from '../public/js/paper.js';
+import { thermalCss, withPaper } from '../public/js/paper.js';
 import { initPrinting, fitAutoPageHeight } from '../public/js/printing.js';
 
 test('thermal @page auto height becomes a real page height before browser print', () => {
@@ -67,9 +67,18 @@ test('thermal reports use the printable page width of the roll', () => {
   const css80 = thermalCss('80', true);
   const css58 = thermalCss('58', true);
   assert.match(css80, /@page\{size:72mm auto;margin:0\}/);
-  assert.match(css80, /body\{width:68mm/);
+  assert.match(css80, /body\{width:72mm/);
   assert.match(css58, /@page\{size:48mm auto;margin:0\}/);
-  assert.match(css58, /body\{width:44mm/);
+  assert.match(css58, /body\{width:48mm/);
+  // Thermal reports replace the report's A4 page rule. Keeping size:A4 with
+  // the desktop page size makes Chrome shrink or cut the report.
+  const a4Html = '<html><head><style>@page{size:A4;margin:14mm}h1{font-size:20px}</style></head><body>x</body></html>';
+  const styled = withPaper(a4Html, '80', true);
+  assert.equal(/size\s*:\s*A4/i.test(styled), false);
+  assert.match(styled, /@page\{size:72mm auto;margin:0\}/);
+  assert.match(styled, /body\{width:72mm/);
+  // A4 reports keep their own page rule.
+  assert.equal(withPaper(a4Html, 'a4', true), a4Html);
 });
 
 test('paper widths map to 32 and 48 columns', () => {
@@ -201,6 +210,37 @@ test('sale receipt respects the thank-you toggle and alignment', () => {
   assert.equal(doc2.footer_align, 'right');
   const epos = svc.eposXml(doc2, { copies: 1 });
   assert.match(epos, /<alignment align="right"\/><text >شكراً لزيارتكم/);
+});
+
+test('network receipts use receipt contact, composed address and display toggles', () => {
+  const state = {
+    lang: 'en',
+    settings: {
+      seller: { name: 'Shop', street: 'King St', district: 'Olaya', city: 'Riyadh', vat: '300000000000003' },
+      store: { phone: '0110000000', email: 'store@example.com' },
+      receipt: { phone: '0501112222', show_phone: true, show_address: true, show_email: true },
+    },
+    branches: [],
+  };
+  const svc = initPrinting({ state, api: async () => ({}), toast() {} });
+  const sale = { number: 'S-1', iso: '', gross: 115, discount: 0, net: 100, vat: 15, total: 115, payment: 'cash' };
+  let doc = svc.buildSaleDoc(sale, []);
+  assert.equal(doc.store.phone, '0501112222');
+  assert.equal(doc.store.address, 'King St، Olaya، Riyadh');
+  assert.equal(doc.store.email, 'store@example.com');
+  for (const xml of [svc.eposXml(doc, { copies: 1 }), svc.starXml(doc, { copies: 1 })]) {
+    assert.ok(xml.includes('0501112222'));
+    assert.ok(xml.includes('store@example.com'));
+  }
+  state.settings.receipt.show_phone = false;
+  state.settings.receipt.show_address = false;
+  state.settings.receipt.show_email = false;
+  state.settings.receipt.show_vat_no = false;
+  doc = svc.buildSaleDoc(sale, []);
+  assert.equal(doc.store.phone, '');
+  assert.equal(doc.store.address, '');
+  assert.equal(doc.store.email, '');
+  assert.equal(doc.store.vat, '');
 });
 
 test('register reports use the footer for the report language', () => {
