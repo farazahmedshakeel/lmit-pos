@@ -4686,6 +4686,10 @@ function viewSettings() {
           </select>
           <button class="btn" id="connector-save">${setupText('حفظ', 'Save')}</button>
         </div>
+        <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">
+          <input id="connector-secret" class="input" style="min-width:260px" placeholder="${setupText('المفتاح المشترك', 'Shared secret')}">
+          <button class="btn line" id="connector-gen">${setupText('توليد', 'Generate')}</button>
+        </div>
         <p class="muted" style="font-size:12px;margin-top:8px" id="connector-status">${setupText('الحالة: معطّل', 'Status: off')}</p>
       </div>
       <div class="card" style="margin-top:12px">${contactCard()}</div>
@@ -4865,19 +4869,28 @@ function wireConnector() {
   const roleEl = document.getElementById('connector-role');
   const statusEl = document.getElementById('connector-status');
   if (!roleEl) return;
+  const secretEl = document.getElementById('connector-secret');
   (async () => {
     try {
       const res = await api('GET', '/local-connector/status');
       if (statusEl) statusEl.textContent = `Status: ${res.role || 'off'} | peers: ${(res.peers || []).length}`;
+      if (secretEl && res.secret) secretEl.value = res.secret;
     } catch {}
   })();
+  document.getElementById('connector-gen')?.addEventListener('click', () => {
+    if (!secretEl) return;
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    secretEl.value = Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+  });
   document.getElementById('connector-save')?.addEventListener('click', async () => {
     try {
       const role = roleEl.value;
-      await api('POST', '/local-connector/config', { enabled: role !== 'off', role });
+      await api('POST', '/local-connector/config', { enabled: role !== 'off', role, secret: secretEl ? secretEl.value.trim() : '' });
       toast(t('saved'));
       const res = await api('GET', '/local-connector/status');
       if (statusEl) statusEl.textContent = `Status: ${res.role || 'off'} | peers: ${(res.peers || []).length}`;
+      if (secretEl && res.secret) secretEl.value = res.secret;
     } catch (e) { toast(e.message || 'error', true); }
   });
 }
