@@ -1,7 +1,7 @@
 import { qrSvg } from './qr.js';
 import { initSmart } from './smart.js';
 import { openLabelDesigner } from './labels.js';
-import { pickPaper, withPaper, thermalCss } from './paper.js';
+import { pickPaper, withPaper, thermalCss, reportBaseCss } from './paper.js';
 import { initOffline, newRef, enqueue, pendingCount } from './offline.js';
 import { parseProductRows } from './import.js';
 import { initPrinting, printHtmlInFrame, fitAutoPageHeight } from './printing.js';
@@ -1324,6 +1324,7 @@ async function renderOnboarding() {
       b.disabled = true;
       try {
         const res = await printing.testReceipt(p);
+        if (res?.cancelled) { b.disabled = false; return; }
         toast(res?.ok ? L('تمت طباعة إيصال الاختبار.', 'Test receipt printed.') : (res?.error || L('تعذر الوصول إلى الطابعة. تأكد من تشغيلها واتصالها ثم حاول مرة أخرى.', `We couldn't reach your receipt printer. Check that it is on and connected, then try again.`)), !res?.ok);
       } catch { toast(L('تعذر الوصول إلى الطابعة. تأكد من تشغيلها واتصالها ثم حاول مرة أخرى.', `We couldn't reach your receipt printer. Check that it is on and connected, then try again.`), true); }
       b.disabled = false;
@@ -5095,7 +5096,9 @@ function emptyRow(cols) {
   return `<tr><td colspan="${cols}" class="muted" style="text-align:center;padding:26px">${t('no_data')}</td></tr>`;
 }
 function when(ts) {
-  return ts ? `${new Date(ts).toLocaleDateString(state.lang === 'ar' ? 'ar-SA' : 'en-GB')} ${fmtTime(ts)}` : '';
+  // fmtTime already includes the short date and time. Adding a date again
+  // printed values like "27/12/2026 27/12/2026, 23:46".
+  return ts ? fmtTime(ts) : '';
 }
 
 // ---------- dashboard ----------
@@ -5721,7 +5724,7 @@ function viewCash() {
       <tbody>${closed.length ? closed.map((r) => `<tr>
         <td>${esc(r.register)}</td><td>${esc(r.employee || '')}</td><td>${when(r.opened_at)}</td><td>${when(r.closed_at)}</td>
         <td>${sar(r.expected || 0)}</td><td>${sar(r.counted || 0)}</td><td>${sar(r.difference || 0)}</td>
-        <td style="text-align:end"><button class="btn line sm" data-closing="${r.id}">${t('closing_report')}</button></td>
+        <td style="text-align:end"><button class="btn line sm" data-closing="${r.id}">${state.lang === 'ar' ? 'تقرير نهاية اليوم (80 مم)' : 'End of day report (80mm)'}</button></td>
       </tr>`).join('') : emptyRow(8)}</tbody></table>
     </div>
     <div class="card" style="margin-top:14px">
@@ -5796,7 +5799,8 @@ function closeRegisterForm(done) {
         session_id: s.id, counted: toHalalas(document.getElementById('cl-counted').value),
         note: document.getElementById('cl-note').value.trim(),
       });
-      closeModal(); await done(); printClosing(res.session);
+      closeModal(); await done();
+      toast(state.lang === 'ar' ? 'تم إغلاق الصندوق. يمكنك طباعة تقرير نهاية اليوم من جلسات الصندوق.' : 'Register closed. You can print the end of day report from Cash sessions.');
     } catch (e) { modalError('cl-err', e); }
   });
 }
@@ -5836,50 +5840,52 @@ async function handoverForm(done) {
   });
 }
 
+function reportStoreName() {
+  const seller = state.settings.seller || {};
+  const store = state.settings.store || {};
+  return seller.name || seller.name_ar || store.name || '';
+}
+
 async function printClosing(session) {
   if (!session) return;
-  const settings = state.settings.seller || {};
-  const html = `<!doctype html><html dir="${state.lang === 'ar' ? 'rtl' : 'ltr'}"><head><meta charset="utf-8">
-    <title>${t('closing_report')}</title><style>
-      @page { size: A4; margin: 14mm; }
-      body { font-family: 'IBM Plex Sans Arabic', system-ui, sans-serif; color: #111; }
-      h1 { font-size: 18px; margin: 0 0 4px; } .muted { color: #666; font-size: 12px; }
-      table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 13px; }
-      td, th { padding: 7px; border-bottom: 1px solid #ddd; text-align: start; }
-      td[data-l] { display: flex; justify-content: space-between; gap: 12px; }
-      td[data-l]::before { content: attr(data-l) ': '; font-weight: 600; }
-      .tot { font-weight: 700; }
-      .sns-doc-brand{display:flex;align-items:center;gap:8px;border-bottom:3px solid #c9a34e;padding-bottom:7px;margin-bottom:12px}.sns-doc-logo{background:#0E2B2D;color:#f7f6f1;font-weight:800;font-size:16px;padding:4px 9px;border-radius:7px}.sns-doc-pos{color:#0E2B2D;font-weight:700;letter-spacing:1px}.sns-doc-brand em{margin-inline-start:auto;font-style:normal;color:#6b6a5f;font-size:11px}.sns-doc-foot{margin-top:14px;border-top:1px solid #d9d4c3;padding-top:6px;color:#8b8776;font-size:10px;text-align:center}
-    </style></head><body>
-    <div class="sns-doc-brand"><span class="sns-doc-logo">SnS</span><span class="sns-doc-pos">POS</span><em>${t('closing_report')}</em></div>
-    <h1>${esc(settings.name_ar || settings.name || '')}: ${t('closing_report')}</h1>
-    <div class="muted">${esc(session.register || '')} · ${when(session.opened_at)} → ${when(session.closed_at)}</div>
-    <table>
-      <tr><td data-l="${esc(t('opening'))}">${money(session.opening)}</td></tr>
-      <tr><td data-l="${esc(t('cash_sales'))}">${money(session.cashSales)}</td></tr>
-      <tr><td data-l="${esc(t('card_sales'))}">${money(session.cardSales)}</td></tr>
-      <tr><td data-l="${esc(t('cash_refunds'))}">${money(session.cashRefunds)}</td></tr>
-      <tr><td data-l="${esc(t('expenses_t'))}">${money(session.expenses)}</td></tr>
-      <tr><td data-l="${esc(t('sales_total'))}">${money(session.total)}</td></tr>
-      <tr><td data-l="${esc(t('vat_total'))}">${money(session.vat)}</td></tr>
-      <tr class="tot"><td data-l="${esc(t('expected_cash'))}">${money(session.expectedCash)}</td></tr>
-      <tr><td data-l="${esc(t('counted_cash'))}">${money(session.counted || 0)}</td></tr>
-      <tr class="tot"><td data-l="${esc(t('cash_diff'))}">${money(session.difference || 0)}</td></tr>
-    </table>
-    <div class="sns-doc-foot">SnS POS · Every sale, clearly managed.</div>
-    <script>window.onload=()=>window.print();</script></body></html>`;
+  const ar = state.lang === 'ar';
+  const seller = state.settings.seller || {};
+  const storeName = reportStoreName();
+  const kv = (label, value, bold = false) => `<div class="rep-kv${bold ? ' tot' : ''}"><span>${esc(label)}</span><b>${value}</b></div>`;
+  const title = t('closing_report');
+  const html = `<!doctype html><html dir="${ar ? 'rtl' : 'ltr'}" lang="${ar ? 'ar' : 'en'}"><head><meta charset="utf-8">
+    <title>${esc(title)}</title><style>@page{size:A4;margin:14mm}${reportBaseCss()}</style></head><body><div class="rep">
+    <div class="rep-head">
+      <div class="rep-store">${esc(storeName)}</div>
+      <div class="rep-title">${esc(title)}</div>
+      <div class="rep-sub">${esc(session.register || '')}${session.employee ? ` · ${esc(session.employee)}` : ''}<br>${esc(when(session.opened_at))} → ${esc(when(session.closed_at))}</div>
+    </div>
+    ${kv(t('opening'), money(session.opening || 0))}
+    ${kv(t('cash_sales'), money(session.cashSales || 0))}
+    ${kv(t('card_sales'), money(session.cardSales || 0))}
+    ${Number(session.otherSales) ? kv(ar ? 'مبيعات أخرى' : 'Other sales', money(session.otherSales)) : ''}
+    ${kv(t('cash_refunds'), money(session.cashRefunds || 0))}
+    ${kv(t('expenses_t'), money(session.expenses || 0))}
+    ${kv(t('sales_total'), money(session.total || 0))}
+    ${kv(t('vat_total'), money(session.vat || 0))}
+    ${kv(t('expected_cash'), money(session.expectedCash || 0), true)}
+    ${session.counted === null || session.counted === undefined ? '' : kv(t('counted_cash'), money(session.counted || 0))}
+    ${session.counted === null || session.counted === undefined ? '' : kv(t('cash_diff'), signedMoney(session.difference || 0), true)}
+    </div></body></html>`;
   const previewOn = !!(printing && printing.getPreview && printing.getPreview('report'));
-  const fail = (e) => toast(e?.message || (state.lang === 'ar' ? 'تعذرت الطباعة' : 'The print did not start'), true);
+  const fail = (e) => toast(e?.message || (ar ? 'تعذرت الطباعة' : 'The print did not start'), true);
   // A network printer configured for this branch receives a structured register report.
   if (printing) {
     const printer = printing.defaultPrinter(state.branchId);
     if (printer && printer.transport !== 'browser') {
       const sendNet = async () => {
         const res = await printing.printDocument(printer, printing.buildReportDoc(session), { type: 'register_report' });
-        if (res.ok) toast(state.lang === 'ar' ? 'تمت طباعة تقرير الصندوق' : 'Register report printed');
+        if (res.ok) toast(ar ? 'تمت طباعة تقرير الصندوق' : 'Register report printed');
       };
       if (previewOn) {
-        showPrintPreview({ title: state.lang === 'ar' ? 'معاينة تقرير الصندوق' : 'Register report preview', html, lang: state.lang, onPrint: () => { sendNet().catch(fail); } });
+        // Show the same thermal width as the report sent to this printer.
+        const pvHtml = withPaper(html, String(printer.paper_width) === '58' ? '58' : '80', false);
+        showPrintPreview({ title: ar ? 'معاينة تقرير الصندوق' : 'Register report preview', html: pvHtml, lang: state.lang, onPrint: () => { sendNet().catch(fail); } });
         return;
       }
       await sendNet().catch(fail);
@@ -6088,7 +6094,7 @@ function reportFootRow(kind, rows, cols) {
   const sums = reportTotals(kind, rows, cols);
   let labelDone = false;
   const cells = cols.map((c) => {
-    if (c in sums) return `<td data-l="${esc(colLabel(c))}"><b>${MONEY_COLS.has(c) ? money(sums[c]) : esc(String(Math.round(sums[c] * 100) / 100))}</b></td>`;
+    if (c in sums) return `<td data-l="${esc(colLabel(c))}"><b>${MONEY_COLS.has(c) ? signedMoney(sums[c]) : esc(String(Math.round(sums[c] * 100) / 100))}</b></td>`;
     if (!labelDone) { labelDone = true; return `<td><b>${esc(t('total'))}</b></td>`; }
     return '<td></td>';
   });
@@ -6126,7 +6132,7 @@ function colLabel(key) {
 function reportCell(key, value) {
   if (value === null || value === undefined || value === '') return '';
   if (DATE_COLS.has(key)) return when(Number(value));
-  if (MONEY_COLS.has(key) && !isNaN(Number(value))) return money(Number(value));
+  if (MONEY_COLS.has(key) && !isNaN(Number(value))) return signedMoney(Number(value));
   if (['payment', 'refund_method'].includes(key)) return esc(payName(String(value)));
   return esc(value);
 }
@@ -6181,13 +6187,13 @@ function exportReportCsv() {
   const body = rows.map((r) => cols.map((c) => {
     const v = r[c];
     if (DATE_COLS.has(c) && v) return when(Number(v));
-    if (MONEY_COLS.has(c) && v !== null && v !== '') return money(Number(v));
+    if (MONEY_COLS.has(c) && v !== null && v !== '') return `${Number(v) < 0 ? '-' : ''}${money(Number(v))}`;
     return String(v ?? '');
   }));
   const sums = reportTotals(state.reportKind, rows, cols);
   let labeled = false;
   const foot = cols.map((c) => {
-    if (c in sums) return MONEY_COLS.has(c) ? money(sums[c]) : String(Math.round(sums[c] * 100) / 100);
+    if (c in sums) return MONEY_COLS.has(c) ? `${sums[c] < 0 ? '-' : ''}${money(sums[c])}` : String(Math.round(sums[c] * 100) / 100);
     if (!labeled) { labeled = true; return t('total'); }
     return '';
   });
@@ -6197,22 +6203,20 @@ function exportReportCsv() {
 function printReport() {
   const rows = state.reportRows?.rows || [];
   const cols = rows.length ? Object.keys(rows[0]) : [];
-  const seller = state.settings.seller || {};
-  const html = `<!doctype html><html dir="${state.lang === 'ar' ? 'rtl' : 'ltr'}"><head><meta charset="utf-8"><title>${reportLabel(state.reportKind)}</title>
-    <style>@page{size:A4;margin:12mm}body{font-family:'IBM Plex Sans Arabic',system-ui,sans-serif;color:#111;font-size:12px}
-    h1{font-size:17px;margin:0 0 2px}.muted{color:#666;font-size:11px}
-    table{width:100%;border-collapse:collapse;margin-top:10px}th,td{border-bottom:1px solid #ddd;padding:6px;text-align:start}
-    th{background:#f4f1ea}tfoot td{border-top:2px solid #111;background:#f4f1ea;padding:7px 6px}
-    .sns-doc-brand{display:flex;align-items:center;gap:8px;border-bottom:3px solid #c9a34e;padding-bottom:7px;margin-bottom:12px}.sns-doc-logo{background:#0E2B2D;color:#f7f6f1;font-weight:800;font-size:16px;padding:4px 9px;border-radius:7px}.sns-doc-pos{color:#0E2B2D;font-weight:700;letter-spacing:1px}.sns-doc-brand em{margin-inline-start:auto;font-style:normal;color:#6b6a5f;font-size:11px}.sns-doc-foot{margin-top:14px;border-top:1px solid #d9d4c3;padding-top:6px;color:#8b8776;font-size:10px;text-align:center}</style></head><body>
-    <div class="sns-doc-brand"><span class="sns-doc-logo">SnS</span><span class="sns-doc-pos">POS</span><em>${esc(reportLabel(state.reportKind))}</em></div>
-    <h1>${esc(seller.name || seller.name_ar || '')}: ${reportLabel(state.reportKind)}</h1>
-    <div class="muted">${state.reportRange.from} → ${state.reportRange.to}</div>
+  const ar = state.lang === 'ar';
+  const title = reportLabel(state.reportKind);
+  const html = `<!doctype html><html dir="${ar ? 'rtl' : 'ltr'}" lang="${ar ? 'ar' : 'en'}"><head><meta charset="utf-8"><title>${esc(title)}</title>
+    <style>@page{size:A4;margin:12mm}${reportBaseCss()}</style></head><body><div class="rep">
+    <div class="rep-head">
+      <div class="rep-store">${esc(reportStoreName())}</div>
+      <div class="rep-title">${esc(title)}</div>
+      <div class="rep-sub">${esc(state.reportRange.from)} → ${esc(state.reportRange.to)}</div>
+    </div>
     <table><thead><tr>${cols.map((c) => `<th>${esc(colLabel(c))}</th>`).join('')}</tr></thead><tbody>
     ${rows.map((r) => `<tr>${cols.map((c) => `<td data-l="${esc(colLabel(c))}">${reportCell(c, r[c])}</td>`).join('')}</tr>`).join('')}</tbody>
     ${reportFootRow(state.reportKind, rows, cols)}</table>
-    <div class="muted" style="margin-top:8px">${esc(t('transactions'))}: ${rows.length}</div>
-    <div class="sns-doc-foot">SnS POS · Every sale, clearly managed.</div>
-    <script>window.onload=()=>window.print();</script></body></html>`;
+    <div class="rep-note">${esc(t('transactions'))}: ${rows.length}</div>
+    </div></body></html>`;
   openPaperPrint(html, true, state.reportKind === 'sales_daily' ? '80' : '');
 }
 async function openPaperPrint(html, stack, forcedPaper = '') {
@@ -6474,26 +6478,23 @@ function taxReportHtml(report) {
   const rows = report.rows || [];
   const tot = taxTotals(rows);
   const arT = state.lang === 'ar';
-  return `<!doctype html><html dir="${arT ? 'rtl' : 'ltr'}"><head><meta charset="utf-8"><title>${arT ? 'الإقرار الضريبي' : 'Tax return'}</title>
-    <style>@page{size:A4;margin:12mm}body{font-family:'IBM Plex Sans Arabic',system-ui,sans-serif;color:#111;font-size:12px}
-    h1{font-size:18px;margin:0 0 2px}.muted{color:#555;font-size:11px}table{width:100%;border-collapse:collapse;margin-top:12px}
-    th,td{border-bottom:1px solid #ccc;padding:6px;text-align:start}th{background:#f2efe6}tfoot td{font-weight:700;border-top:2px solid #111}
-    .sum{margin-top:14px;display:grid;grid-template-columns:1fr 1fr;gap:4px 24px}.sum b{font-size:14px}
-    .sns-doc-brand{display:flex;align-items:center;gap:8px;border-bottom:3px solid #c9a34e;padding-bottom:7px;margin-bottom:12px}.sns-doc-logo{background:#0E2B2D;color:#f7f6f1;font-weight:800;font-size:16px;padding:4px 9px;border-radius:7px}.sns-doc-pos{color:#0E2B2D;font-weight:700;letter-spacing:1px}.sns-doc-brand em{margin-inline-start:auto;font-style:normal;color:#6b6a5f;font-size:11px}.sns-doc-foot{margin-top:14px;border-top:1px solid #d9d4c3;padding-top:6px;color:#8b8776;font-size:10px;text-align:center}</style></head><body>
-    <div class="sns-doc-brand"><span class="sns-doc-logo">SnS</span><span class="sns-doc-pos">POS</span><em>${arT ? 'الإقرار الضريبي' : 'VAT return'}</em></div>
-    <h1>${esc(seller.name || seller.name_ar || 'SnS POS')}</h1>
-    <div class="muted">${arT ? 'رقم الضريبة' : 'VAT no'}: ${esc(seller.vat || '-')} · ${esc(report.from)} → ${esc(report.to)}</div>
-    <div class="sum">
-      <div>${arT ? 'المبيعات قبل الضريبة' : 'Taxable sales'}: <b>${money(tot.net)}</b></div>
-      <div>${arT ? 'الضريبة المستحقة' : 'VAT due'}: <b>${money(tot.vat)}</b></div>
-      <div>${arT ? 'المرتجعات' : 'Refunds'}: <b>${money(tot.refunds)}</b></div>
-      <div>${arT ? 'الإجمالي مع الضريبة' : 'Gross total'}: <b>${money(tot.total)}</b></div>
+  const title = arT ? 'الإقرار الضريبي' : 'VAT return';
+  const kv = (label, value) => `<div class="rep-kv"><span>${esc(label)}</span><b>${value}</b></div>`;
+  return `<!doctype html><html dir="${arT ? 'rtl' : 'ltr'}" lang="${arT ? 'ar' : 'en'}"><head><meta charset="utf-8"><title>${title}</title>
+    <style>@page{size:A4;margin:12mm}${reportBaseCss()}</style></head><body><div class="rep">
+    <div class="rep-head">
+      <div class="rep-store">${esc(reportStoreName())}</div>
+      <div class="rep-title">${title}</div>
+      <div class="rep-sub">${arT ? 'رقم الضريبة' : 'VAT no'}: ${esc(seller.vat || '-')} · ${esc(report.from)} → ${esc(report.to)}</div>
     </div>
+    ${kv(arT ? 'المبيعات قبل الضريبة' : 'Taxable sales', money(tot.net))}
+    ${kv(arT ? 'الضريبة المستحقة' : 'VAT due', money(tot.vat))}
+    ${kv(arT ? 'المرتجعات' : 'Refunds', money(tot.refunds))}
+    ${kv(arT ? 'الإجمالي مع الضريبة' : 'Gross total', money(tot.total))}
     <table><thead><tr><th>${arT ? 'اليوم' : 'Day'}</th><th>${arT ? 'قبل الضريبة' : 'Net'}</th><th>${arT ? 'الضريبة' : 'VAT'}</th><th>${arT ? 'الإجمالي' : 'Total'}</th></tr></thead>
     <tbody>${rows.map((r) => `<tr><td data-l="${arT ? 'اليوم' : 'Day'}">${esc(r.day || '')}</td><td data-l="${arT ? 'قبل الضريبة' : 'Net'}">${money(r.net || 0)}</td><td data-l="${arT ? 'الضريبة' : 'VAT'}">${money(r.vat || 0)}</td><td data-l="${arT ? 'الإجمالي' : 'Total'}">${money(r.total || 0)}</td></tr>`).join('')}</tbody>
     <tfoot><tr><td>${arT ? 'الإجمالي' : 'Total'}</td><td data-l="${arT ? 'قبل الضريبة' : 'Net'}">${money(tot.net)}</td><td data-l="${arT ? 'الضريبة' : 'VAT'}">${money(tot.vat)}</td><td data-l="${arT ? 'الإجمالي' : 'Total'}">${money(tot.total)}</td></tr></tfoot></table>
-    <div class="sns-doc-foot">SnS POS · Every sale, clearly managed.</div>
-    </body></html>`;
+    </div></body></html>`;
 }
 function renderTaxReport() {
   const host = document.getElementById('tax-out');

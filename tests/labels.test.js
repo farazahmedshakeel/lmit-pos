@@ -57,8 +57,9 @@ test('label HTML and print CSS use the exact custom size, alignment, gap and bar
   assert.match(labelCss(cfg), /text-align:right/);
   const sheetCss = labelPageCss(cfg);
   assert.match(sheetCss, /@page\{size:A4;margin:0\}/);
-  assert.match(sheetCss, /gap:3mm/);
-  assert.match(sheetCss, /justify-content:flex-end/);
+  assert.match(sheetCss, /\.sheet \.lb\{display:inline-flex/);
+  assert.match(sheetCss, /margin:0 3mm 3mm 0/);
+  assert.match(sheetCss, /text-align:right/);
   const rollCss = labelPageCss({ ...cfg, layout: 'roll' });
   assert.match(rollCss, /@page\{size:60mm 40mm;margin:0\}/);
   assert.match(rollCss, /page-break-after:always/);
@@ -105,8 +106,13 @@ test('short labels keep one name line and a barcode that fits on the label', () 
   assert.match(labelCss(short), /min-height:8mm/);
   assert.match(labelCss(tall), /-webkit-line-clamp:2;/);
   assert.match(labelCss(tall), /min-height:9\.6mm/);
-  // A very short custom label shrinks the barcode floor so the price is not clipped.
-  assert.match(labelCss({ preset: 'custom', width: 40, height: 18 }), /min-height:5mm/);
+  // Very short custom labels use compact type and a short barcode so the price is not clipped.
+  assert.match(labelCss({ preset: 'custom', width: 40, height: 18 }), /min-height:3mm/);
+  assert.match(labelCss({ preset: 'custom', width: 40, height: 12 }), /min-height:1\.5mm/);
+  assert.match(labelCss({ preset: 'custom', width: 40, height: 12 }), /font-size:9pt/);
+  // The smallest allowed labels (10-11 mm) shrink further so the price stays visible.
+  assert.match(labelCss({ preset: 'custom', width: 40, height: 10 }), /min-height:0\.6mm/);
+  assert.match(labelCss({ preset: 'custom', width: 40, height: 10 }), /font-size:8pt/);
 });
 
 test('barcode SVG keeps a quiet zone and encodes long codes', () => {

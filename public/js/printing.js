@@ -9,6 +9,7 @@
 // by job id, so retrying a job never prints the same receipt twice.
 
 import { buildReceiptBytes, receiptText, PAPER_COLUMNS } from './escpos.js';
+import { showPrintPreview } from './print-preview.js';
 
 const AGENT_KEY = 'pos_print_agent';
 
@@ -57,9 +58,10 @@ export function getPreview(kind) {
     const v = localStorage.getItem(key);
     if (v === '1') return true;
     if (v === '0') return false;
-    // First run after upgrade: keep the old receipt preview choice.
-    return kind === 'receipt' && getPrintMode() === 'preview';
-  } catch { return false; }
+    // Preview is on by default for receipts, reports and labels. The owner can
+    // turn it off for any kind in Settings > Printers.
+    return true;
+  } catch { return true; }
 }
 export function setPreview(kind, on) {
   try {
@@ -227,7 +229,7 @@ export function initPrinting(ctx) {
     void years;
     const receipt = state.settings.receipt || {};
     return {
-      name: seller.name || 'SnS POS',
+      name: seller.name || seller.name_ar || store.name || '',
       branch: seller.branch_name || branch?.name || '',
       address: seller.address || [seller.street, seller.district, seller.city].filter(Boolean).join('، '),
       phone: receipt.phone || seller.phone || store.phone || '',
@@ -356,7 +358,7 @@ export function initPrinting(ctx) {
       ],
       items: [{ name: label('صنف تجريبي', 'Test item'), qty: 1, price: 1000, total: 1000 }],
       totals: [{ label: label('الإجمالي', 'TOTAL'), value: '10.00', bold: true }],
-      footer: label('إيصال اختبار من نظام SnS', 'Test receipt from SnS POS'),
+      footer: label('إيصال اختبار', 'Test receipt'),
     };
   }
   function buildKitchenDoc(ticket) {
@@ -624,8 +626,29 @@ export function initPrinting(ctx) {
       return result;
     } catch (e) { toast(e.message, true); return { ok: false, error: e.message }; }
   }
+  function testReceiptPreviewHtml(printer) {
+    const doc = buildTestDoc();
+    const narrow = String(printer?.paper_width) === '58';
+    const width = narrow ? 48 : 72;
+    const cols = narrow ? 32 : 48;
+    const text = receiptText(doc, cols).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+    const dir = doc.lang === 'ar' ? 'rtl' : 'ltr';
+    return `<!doctype html><html dir="${dir}" lang="${doc.lang}"><head><meta charset="utf-8"><style>@page{size:${width}mm auto;margin:0}html,body{margin:0;padding:0;background:#fff}body{width:${width}mm;padding:10px 6px;box-sizing:border-box;font-family:'IBM Plex Sans Arabic',Tahoma,system-ui,sans-serif;font-size:12px;line-height:1.4;color:#000}pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font-family:'IBM Plex Sans Arabic',Tahoma,ui-monospace,monospace;font-size:11px;line-height:1.45}</style></head><body><pre>${text}</pre></body></html>`;
+  }
   async function testReceipt(printer) {
-    return printDocument(printer, buildTestDoc(), { type: 'test' });
+    const run = () => printDocument(printer, buildTestDoc(), { type: 'test' });
+    if (getPreview('receipt')) {
+      const html = testReceiptPreviewHtml(printer);
+      return new Promise((resolve) => {
+        showPrintPreview({
+          title: state.lang === 'ar' ? 'معاينة إيصال الاختبار' : 'Test receipt preview',
+          html, lang: state.lang,
+          onPrint: async () => { resolve(await run()); },
+          onCancel: () => resolve({ ok: false, cancelled: true }),
+        });
+      });
+    }
+    return run();
   }
 
   return {

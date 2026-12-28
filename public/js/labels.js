@@ -121,23 +121,37 @@ export function labelCss(rawCfg) {
   const cfg = resolveLabelConfig(rawCfg);
   // Short labels get one name line so the barcode and price never clip.
   const nameLines = cfg.height < 30 ? 1 : 2;
-  const barMin = Math.max(5, Math.min(18, Math.round(Math.min(cfg.height * 0.32, cfg.height - 16.5) * 10) / 10));
+  // Very short labels (12-18 mm) need smaller type and a shorter barcode,
+  // otherwise the price is hidden below the label edge.
+  const compact = cfg.height < 19;
+  const tight = cfg.height < 14;
+  // 10-11 mm is the smallest allowed label. Use a smaller tier so the price
+  // still stays inside the label edge when the barcode is on.
+  const ultra = cfg.height < 12;
+  const pad = ultra ? '0.3mm 0.8mm' : compact ? (tight ? '0.5mm 1mm' : '0.8mm 1.2mm') : '1.2mm 1.6mm';
+  const nameFs = ultra ? '5pt' : compact ? (tight ? '6pt' : '7pt') : '8pt';
+  const priceFs = ultra ? '8pt' : compact ? (tight ? '9pt' : '10.5pt') : '12pt';
+  const codeFs = ultra ? '4pt' : compact ? (tight ? '5pt' : '5.8pt') : '6.5pt';
+  const barMin = compact ? (ultra ? 0.6 : tight ? 1.5 : 3) : Math.max(5, Math.min(18, Math.round(Math.min(cfg.height * 0.32, cfg.height - 16.5) * 10) / 10));
+  const barMargin = ultra ? '.2mm' : '.5mm';
   return `
-    .lb{box-sizing:border-box;padding:1.2mm 1.6mm;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;font-family:system-ui,sans-serif;color:#000;background:#fff;page-break-inside:avoid;text-align:${cfg.align}}
-    .lb-store{font-size:6pt;opacity:.7;width:100%}.lb-name{font-size:8pt;font-weight:700;line-height:1.1;max-height:${nameLines === 1 ? '1.2em' : '2.4em'};display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:${nameLines};overflow:hidden;overflow-wrap:anywhere;width:100%}
-    .lb-bars{flex:1 1 auto;min-height:${barMin}mm;margin:.5mm 0;width:100%}.lb-bars svg{width:100%;height:100%;display:block}.lb-code{font-size:6.5pt;letter-spacing:.08em;direction:ltr}
-    .lb-price{font-size:12pt;font-weight:800;width:100%}.lb-price small{font-size:8pt;font-weight:600}.lb-cur .riyal-icon{display:inline-block;width:1em;height:1.25em;vertical-align:-.2em;margin:0}`;
+    .lb{box-sizing:border-box;padding:${pad};display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;font-family:system-ui,sans-serif;color:#000;background:#fff;page-break-inside:avoid;break-inside:avoid;text-align:${cfg.align}}
+    .lb-store{font-size:6pt;opacity:.7;width:100%}.lb-name{font-size:${nameFs};font-weight:700;line-height:1.1;max-height:${nameLines === 1 ? '1.2em' : '2.4em'};display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:${nameLines};overflow:hidden;overflow-wrap:anywhere;width:100%}
+    .lb-bars{flex:1 1 auto;min-height:${barMin}mm;margin:${barMargin} 0;width:100%}.lb-bars svg{width:100%;height:100%;display:block}.lb-code{font-size:${codeFs};letter-spacing:.08em;direction:ltr}
+    .lb-price{font-size:${priceFs};font-weight:800;width:100%}.lb-price small{font-size:${compact ? '6.5pt' : '8pt'};font-weight:600}.lb-cur .riyal-icon{display:inline-block;width:1em;height:1.25em;vertical-align:-.2em;margin:0}`;
 }
 
 export function labelPageCss(rawCfg, single = false) {
   const cfg = resolveLabelConfig(rawCfg);
   if (cfg.layout === 'sheet' && !single) {
-    const justify = cfg.align === 'left' ? 'flex-start' : cfg.align === 'right' ? 'flex-end' : 'center';
-    return `@page{size:A4;margin:0}.sheet{padding:8mm;display:flex;flex-wrap:wrap;gap:${cfg.gap}mm;align-content:flex-start;justify-content:${justify}}.lb{border:.2mm dashed #bbb}`;
+    // Use inline-block labels on A4 sheets. Flex containers can split rows
+    // badly across pages in Chromium, which cuts labels at the page edge.
+    const align = cfg.align === 'left' ? 'left' : cfg.align === 'right' ? 'right' : 'center';
+    return `@page{size:A4;margin:0}html,body{margin:0;padding:0;background:#fff}.sheet{width:210mm;max-width:210mm;min-height:297mm;padding:8mm;box-sizing:border-box;font-size:0;line-height:0;text-align:${align}}.sheet .lb{display:inline-flex;vertical-align:top;margin:0 ${cfg.gap}mm ${cfg.gap}mm 0;border:.2mm dashed #bbb;break-inside:avoid;page-break-inside:avoid}`;
   }
   const gap = cfg.media === 'continuous' && !single ? cfg.gap : 0;
   const pageH = Math.round((cfg.height + gap) * 10) / 10;
-  return `@page{size:${cfg.width}mm ${pageH}mm;margin:0}.lb{page-break-after:always}.lb:last-child{page-break-after:auto}`;
+  return `@page{size:${cfg.width}mm ${pageH}mm;margin:0}html,body{margin:0;padding:0;background:#fff}.lb{margin:0;break-after:page;page-break-after:always}.lb:last-child{break-after:auto;page-break-after:auto}`;
 }
 
 // Page size in millimetres for one printed label. Continuous media adds the
@@ -393,7 +407,20 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
     sel.focus();
     sel.scrollIntoView?.({ block: 'center' });
   };
+  const sheetPrinterFallback = () => {
+    if (!Array.isArray(sysPrinters) || !sysPrinters.length) return null;
+    return sysPrinters.find((p) => p.active !== false && p.kind === 'a4')
+      || sysPrinters.find((p) => p.active !== false && p.kind !== 'label' && p.kind !== '80' && p.kind !== '58')
+      || null;
+  };
   const requireLabelPrinter = () => {
+    if (cfg.layout === 'sheet') {
+      if (desktop && sysLoaded && !cfg.printer) {
+        const a4 = sheetPrinterFallback();
+        if (a4) { cfg.printer = a4.name; persist(); fillPrinterSelect(); }
+      }
+      return true;
+    }
     if (!desktop || cfg.printer || !sysLoaded) return true;
     const choice = labelPrinterChoices(sysPrinters, cfg.printer);
     if (choice.chosen) {
@@ -411,11 +438,20 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
       // The Windows app prints straight to the selected printer without a pop-up window.
       if (isDesktopPOS() && window.snsDesktop?.printHtml) {
         const page = labelPageSize(cfg, single);
+        // An A4 label sheet must not go to a roll label printer. If the chosen
+        // printer is a label printer, use an active A4 printer instead.
+        let deviceName = cfg.printer || '';
+        if (sheet) {
+          const chosen = sysPrinters.find((p) => p.name === deviceName);
+          if (!deviceName || (chosen && chosen.kind === 'label')) {
+            deviceName = sheetPrinterFallback()?.name || '';
+          }
+        }
         const res = await printWithWindowsPrinter(html, {
-          deviceName: cfg.printer || '',
+          deviceName,
           widthMm: sheet ? 210 : page.width,
           pageSize: sheet ? 'A4' : { width: Math.round(page.width * 1000), height: Math.round(page.height * 1000) },
-          jobKind: 'label',
+          jobKind: sheet ? 'a4' : 'label',
         });
         if (res?.ok) toast(single ? L('تم إرسال الملصق التجريبي للطباعة', 'Test label sent to the printer') : L('تم إرسال الملصقات للطباعة', 'Labels sent to the printer'));
         else {
@@ -427,8 +463,8 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
       // Plain web page: print in a hidden frame, so pop-up blockers never stop it.
       await printHtmlInFrame(html);
     };
-    if (!single && getPreview('label')) {
-      showPrintPreview({ title: L('معاينة الملصقات', 'Label preview'), html, lang: ar ? 'ar' : 'en',
+    if (getPreview('label')) {
+      showPrintPreview({ title: single ? L('معاينة الملصق التجريبي', 'Test label preview') : L('معاينة الملصقات', 'Label preview'), html, lang: ar ? 'ar' : 'en',
         onPrint: () => { send().catch((e) => toast(e?.message || L('تعذرت الطباعة', 'The print did not start'), true)); } });
       return;
     }

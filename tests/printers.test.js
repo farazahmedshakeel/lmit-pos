@@ -96,6 +96,9 @@ test('receipt and report routing allows any chosen printer, including a label pr
   const labelDefault = [mk('Zebra ZD220', 'label', { isDefault: true }), mk('Front Counter', 'other')];
   assert.deepEqual(routePrintJob('receipt', labelDefault, ''), { ok: true, deviceName: '' });
   assert.deepEqual(routePrintJob('label', labelDefault, 'Zebra ZD220'), { ok: true, deviceName: 'Zebra ZD220' });
+  // A4 label sheets prefer an A4 printer instead of a roll label printer.
+  assert.deepEqual(routePrintJob('a4', ranked, ''), { ok: true, deviceName: 'HP LaserJet' });
+  assert.deepEqual(routePrintJob('a4', ranked, 'HP LaserJet'), { ok: true, deviceName: 'HP LaserJet' });
 });
 
 test('label printer list offers every installed printer, including receipt printers', () => {

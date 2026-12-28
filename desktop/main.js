@@ -127,7 +127,7 @@ function registerDesktopIpc() {
     const widthMm = Number(payload.widthMm) || 80;
     const heightMm = Number(payload.heightMm) || 0;
     const requestedPageSize = payload.pageSize || null;
-    const jobKind = ['receipt', 'report', 'label'].includes(payload.jobKind) ? payload.jobKind : '';
+    const jobKind = ['receipt', 'report', 'label', 'a4'].includes(payload.jobKind) ? payload.jobKind : '';
     const contentPx = Math.max(120, Math.round((widthMm * 96) / 25.4));
     let deviceName = String(payload.deviceName || '');
     // Any selected printer is allowed. Only automatic choice prefers a printer

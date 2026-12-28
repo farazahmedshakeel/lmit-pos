@@ -1888,7 +1888,7 @@ export class Pos extends DurableObject {
       const delta = this.vInt(body.delta, 'delta', { min: -1_000_000, max: 1_000_000 });
       const branch = this.branchFor(user, body.branch_id);
       const current = this.stockAt(id, branch.id);
-      const next = body.absolute ? delta : Math.max(0, current + delta);
+      const next = body.absolute ? Math.max(0, delta) : Math.max(0, current + delta);
       this.setStock(id, branch.id, next, {
         kind: body.reason === 'damaged' ? 'damaged' : 'adjust',
         note: this.vStr(body.note ?? '', 'note', { max: 200 }), employee: user.name,
@@ -2586,7 +2586,11 @@ export class Pos extends DurableObject {
       const amount = this.vInt(body.amount, 'amount', { min: 1, max: 100_000_000 });
       const payMethod = ['cash', 'card', 'mada', 'transfer'].includes(body.method) ? body.method : 'cash';
       const remaining = Math.max(0, Number(purchase.total) - Number(purchase.paid));
-      if (amount > remaining) throw { status: 400, code: 'overpaid', message: `The payment is more than the ${money(remaining)} still due.` };
+      // Direct supplier payments lower the supplier balance without touching each
+      // purchase. Never let a purchase payment take the supplier balance below zero.
+      const supplierRow = purchase.supplier_id ? this.one('SELECT balance FROM suppliers WHERE id=?', purchase.supplier_id) : null;
+      const due = supplierRow ? Math.min(remaining, Math.max(0, Number(supplierRow.balance) || 0)) : remaining;
+      if (amount > due) throw { status: 400, code: 'overpaid', message: `The payment is more than the ${money(due)} still due.` };
       this.ctx.storage.transactionSync(() => {
         this.sql.exec('UPDATE purchases SET paid=paid+? WHERE id=?', amount, purchase.id);
         this.sql.exec('INSERT INTO purchase_payments(purchase_id,ts,amount,method,note) VALUES(?,?,?,?,?)',
@@ -2720,6 +2724,9 @@ export class Pos extends DurableObject {
       if (!session) throw { status: 404, code: 'not_found', message: 'Register not found.' };
       if (user.branchId && Number(session.branch_id) !== Number(user.branchId)) throw { status: 404, code: 'not_found', message: 'Register not found.' };
       if (session.status === 'open') throw { status: 409, code: 'already_open', message: 'Register is open.' };
+      // Do not leave two open sessions for the same register in one branch.
+      if (this.one("SELECT id FROM cash_sessions WHERE status='open' AND branch_id=? AND register=? AND id<>?", session.branch_id, session.register, session.id))
+        throw { status: 409, code: 'another_open', message: 'Close the open register session first.' };
       const reason = this.vStr(body.reason ?? '', 'reason', { max: 300, req: true });
       this.sql.exec(`UPDATE cash_sessions SET status='open', closed_at=NULL, counted=NULL, expected=NULL, difference=NULL,
         reopened_at=?, reopen_reason=? WHERE id=?`, Date.now(), reason, session.id);

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   buildReceiptBytes, receiptText, shapeArabic, visualArabic, encodeText, PAPER_COLUMNS, isArabic,
 } from '../public/js/escpos.js';
-import { thermalCss } from '../public/js/paper.js';
+import { thermalCss, withPaper } from '../public/js/paper.js';
 import { initPrinting, fitAutoPageHeight } from '../public/js/printing.js';
 
 test('thermal @page auto height becomes a real page height before browser print', () => {
@@ -67,9 +67,18 @@ test('thermal reports use the printable page width of the roll', () => {
   const css80 = thermalCss('80', true);
   const css58 = thermalCss('58', true);
   assert.match(css80, /@page\{size:72mm auto;margin:0\}/);
-  assert.match(css80, /body\{width:68mm/);
+  assert.match(css80, /body\{width:72mm/);
   assert.match(css58, /@page\{size:48mm auto;margin:0\}/);
-  assert.match(css58, /body\{width:44mm/);
+  assert.match(css58, /body\{width:48mm/);
+  // Thermal reports replace the report's A4 page rule. Keeping size:A4 with
+  // the desktop page size makes Chrome shrink or cut the report.
+  const a4Html = '<html><head><style>@page{size:A4;margin:14mm}h1{font-size:20px}</style></head><body>x</body></html>';
+  const styled = withPaper(a4Html, '80', true);
+  assert.equal(/size\s*:\s*A4/i.test(styled), false);
+  assert.match(styled, /@page\{size:72mm auto;margin:0\}/);
+  assert.match(styled, /body\{width:72mm/);
+  // A4 reports keep their own page rule.
+  assert.equal(withPaper(a4Html, 'a4', true), a4Html);
 });
 
 test('paper widths map to 32 and 48 columns', () => {
