@@ -161,10 +161,18 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - uses: android-actions/setup-android@v3
-
       - name: Install Android SDK packages
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+        shell: bash
+        run: |
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          if [ ! -d "$SDK/platforms/android-35" ] || [ ! -d "$SDK/build-tools/35.0.0" ]; then
+            SM="$(command -v sdkmanager || true)"
+            if [ -z "$SM" ] && [ -x "$SDK/cmdline-tools/latest/bin/sdkmanager" ]; then SM="$SDK/cmdline-tools/latest/bin/sdkmanager"; fi
+            if [ -z "$SM" ]; then echo "sdkmanager not found"; exit 1; fi
+            yes | "$SM" --sdk_root="$SDK" "platforms;android-35" "build-tools;35.0.0" > /dev/null
+          fi
+          ls "$SDK/platforms" "$SDK/build-tools"
 
       - name: Resolve version
         id: ver
