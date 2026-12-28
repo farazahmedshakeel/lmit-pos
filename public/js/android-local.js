@@ -1,0 +1,155 @@
+// Android bootstrap: activates only inside the SnS PoS Android app.
+// The Android shell injects window.snsAndroid before the page loads. This file
+// runs the same worker logic locally (see android-runtime.js), exposes the
+// desktop printer bridge (window.snsDesktop) backed by native device printing,
+// and routes internet requests through the native HTTP client.
+import { patchResponse, createAndroidRuntime } from './android-runtime.js';
+import { buildReceiptBytes } from './escpos.js';
+
+(function startAndroidLocal() {
+  const bridge = typeof window !== 'undefined' ? window.snsAndroid : null;
+  if (!bridge) return;
+  // Older Android WebView builds have no crypto.randomUUID. Same format as the browser.
+  if (window.crypto && typeof window.crypto.randomUUID !== 'function') {
+    window.crypto.randomUUID = () => {
+      const b = new Uint8Array(16);
+      crypto.getRandomValues(b);
+      b[6] = (b[6] & 0x0f) | 0x40;
+      b[8] = (b[8] & 0x3f) | 0x80;
+      const h = [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+      return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+    };
+  }
+  patchResponse(window);
+  const webFetch = window.fetch.bind(window);
+  const origin = location.origin;
+
+  const pending = new Map();
+  let seq = 0;
+  window.__snsNativeDone = (id, payload) => {
+    const done = pending.get(String(id));
+    if (!done) return;
+    pending.delete(String(id));
+    let data = null;
+    try { data = typeof payload === 'string' ? JSON.parse(payload) : payload; } catch { data = null; }
+    done(data || { ok: false, error: 'The device did not answer.' });
+  };
+  function requestNative(kind, payload) {
+    return new Promise((resolve) => {
+      const id = `n${++seq}`;
+      pending.set(id, resolve);
+      try {
+        const fn = bridge[kind];
+        if (typeof fn !== 'function') { pending.delete(id); resolve({ ok: false, error: `${kind} is not available on this device.` }); return; }
+        fn.call(bridge, id, JSON.stringify(payload || {}));
+      } catch (error) {
+        pending.delete(id);
+        resolve({ ok: false, error: error && error.message ? error.message : String(error) });
+      }
+    });
+  }
+  // Cross-origin web requests (LAN printers, ePOS, WebPRNT, agents) use native HTTP.
+  async function nativeWebFetch(input, init = {}) {
+    const raw = typeof input === 'string' ? input : (input && input.url ? input.url : String(input));
+    const method = String(init.method || (input && input.method) || 'GET').toUpperCase();
+    const headers = {};
+    const srcHeaders = init.headers || (input && input.headers);
+    if (srcHeaders) { try { new Headers(srcHeaders).forEach((value, key) => { headers[key] = value; }); } catch { /* ignore */ } }
+    const body = init.body === undefined || init.body === null ? null : (typeof init.body === 'string' ? init.body : String(init.body));
+    const result = await requestNative('httpRequest', { method, url: raw, headers, body, timeoutMs: 15000 });
+    if (!result || result.failed) throw new TypeError(result?.error || 'Network request failed');
+    const text = result.body == null ? '' : String(result.body);
+    const headerMap = result.headers && typeof result.headers === 'object' ? result.headers : {};
+    const setCookies = Array.isArray(result.setCookies) ? result.setCookies : [];
+    const getHeader = (name) => {
+      const want = String(name).toLowerCase();
+      for (const key of Object.keys(headerMap)) if (key.toLowerCase() === want) return headerMap[key];
+      return null;
+    };
+    const response = {
+      ok: !!result.ok, status: Number(result.status) || 0, statusText: result.statusText || '', redirected: false, url: raw, type: 'basic',
+      headers: { get: getHeader, getSetCookie: () => setCookies },
+      getSetCookie: () => setCookies,
+      async text() { return text; },
+      async json() { return JSON.parse(text || '{}'); },
+      async arrayBuffer() { return new TextEncoder().encode(text).buffer; },
+      clone() { return response; },
+    };
+    return response;
+  }
+
+  let runtime = null;
+  const ready = (async () => {
+    let worker = null;
+    try { worker = await import('/worker-local.js'); }
+    catch (error) { console.error('Android worker failed to load', error); throw error; }
+    runtime = await createAndroidRuntime({
+      bridge, PosClass: worker.Pos, origin,
+      storage: (() => { try { return window.localStorage; } catch { return null; } })(),
+      webFetch, requestNative, buildReceiptBytes, startTimers: true, onlineLock: true,
+    });
+    window.__snsRuntime = runtime;
+    return runtime;
+  })();
+
+  window.fetch = async (input, init = {}) => {
+    const raw = typeof input === 'string' ? input : (input && input.url ? input.url : String(input));
+    let url;
+    try { url = new URL(raw, origin); } catch { return webFetch(input, init); }
+    if (url.origin !== origin) {
+      if (url.protocol === 'http:' || url.protocol === 'https:') {
+        try { return await nativeWebFetch(input, init); } catch (error) { throw error; }
+      }
+      return webFetch(input, init);
+    }
+    const p = url.pathname;
+    const isLocal = p === '/api' || p.startsWith('/api/') || p.startsWith('/local-licence/') || p.startsWith('/local-cloud/')
+      || p === '/local-print' || p === '/local-print/' || p.startsWith('/local-connector/');
+    if (!isLocal) return webFetch(input, init);
+    try { await ready; } catch { return new Response(JSON.stringify({ error: { code: 'server_error', message: 'The local store could not start.' } }), { status: 500, headers: { 'content-type': 'application/json' } }); }
+    const res = await runtime.fetch(url.pathname + url.search, init);
+    if (res) return res;
+    return webFetch(input, init);
+  };
+
+  // Same bridge the Windows app exposes. Only printer listing and printing differ.
+  window.snsDesktop = {
+    isDesktop: true,
+    platform: 'android',
+    async listPrinters() {
+      const res = await requestNative('listPrinters', {});
+      return {
+        ok: res.ok !== false,
+        printers: Array.isArray(res.printers) ? res.printers : [],
+        bluetoothPermission: res.bluetoothPermission !== false,
+        adapters: Array.isArray(res.adapters) ? res.adapters : [],
+        device: res.device || '',
+        error: res.error || '',
+      };
+    },
+    async printHtml(payload = {}) {
+      await ready.catch(() => {});
+      const req = {
+        html: String(payload.html || ''),
+        deviceName: String(payload.deviceName || ''),
+        widthMm: Number(payload.widthMm) || 80,
+        heightMm: Number(payload.heightMm) || 0,
+        pageSize: payload.pageSize || null,
+        jobKind: String(payload.jobKind || ''),
+      };
+      if (payload.target && typeof payload.target === 'object') req.target = payload.target;
+      // Temporary USB permission and Bluetooth prompts need the UI thread, so
+      // printHtml posts to it natively; nothing else is needed here.
+      return requestNative('printHtml', req);
+    },
+    nativeCall(kind, payload = {}) { return requestNative(kind, payload); },
+    async saveFile(name, base64, mime) {
+      await ready.catch(() => {});
+      return requestNative('saveBase64File', { name: String(name || 'file'), base64: String(base64 || ''), mime: String(mime || 'application/octet-stream') });
+    },
+    probeTarget(target) { return requestNative('probeTarget', { target: target || null }); },
+    pairedBluetooth() { return requestNative('pairedBluetooth', {}); },
+    ensureBluetoothPermission() { return requestNative('ensureBluetoothPermission', {}); },
+  };
+  window.snsAndroidReady = ready;
+})();

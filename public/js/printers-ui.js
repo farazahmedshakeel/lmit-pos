@@ -1,5 +1,6 @@
 // Settings > Devices > Printers interface.
 import { showPrintPreview } from './print-preview.js';
+import { initAndroidPrintersUI } from './android-printers-ui.js';
 
 const TRANSPORTS = [
   ['agent', 'Windows Agent (ESC/POS TCP)', 'وكيل Windows (ESC/POS عبر الشبكة)'],
@@ -20,6 +21,10 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
   let sysLoaded = false;
   let sysError = '';
   const isDesktop = () => !!(printing.isDesktop && printing.isDesktop());
+  const isAndroid = () => !!(window.snsDesktop && window.snsDesktop.platform === 'android');
+  const deviceWord = () => (isAndroid() ? L('طابعات الجهاز', 'Device printers') : L('طابعات Windows', 'Windows printers'));
+  // Android uses the universal printer manager (built-in adapters, USB, Bluetooth, network).
+  const androidUI = isAndroid() ? initAndroidPrintersUI({ state, api, esc, toast, openModal, closeModal, can, printing }) : null;
   const savedLabelPrinter = () => {
     try { return String(JSON.parse(localStorage.getItem('label_cfg') || '{}').printer || '').trim(); } catch { return ''; }
   };
@@ -34,9 +39,9 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
   function winListHtml() {
     const chosen = printing.getWindowsPrinter?.() || '';
     const labelName = savedLabelPrinter();
-    if (sysLoading) return `<p class="muted">${L('جار قراءة طابعات Windows...', 'Reading Windows printers...')}</p>`;
+    if (sysLoading) return `<p class="muted">${isAndroid() ? L('جار البحث عن الطابعات المدمجة وطابعات النظام...', 'Scanning built-in and system printers...') : L('جار قراءة طابعات Windows...', 'Reading Windows printers...')}</p>`;
     if (sysError) return `<p class="err">${esc(sysError)}</p>`;
-    if (!sysPrinters.length) return `<p class="muted">${L('لا توجد طابعات. ثبّت تعريف الطابعة في Windows ثم اضغط تحديث.', 'No printers found. Install the printer driver in Windows, then tap Refresh.')}</p>`;
+    if (!sysPrinters.length) return `<p class="muted">${isAndroid() ? L('لم يتم العثور على طابعة مدمجة. أضف طابعة شبكة (IP) أو استخدم خدمة طباعة النظام.', 'No built-in printer found. Add a network printer (IP) or use the system print service.') : L('لا توجد طابعات. ثبّت تعريف الطابعة في Windows ثم اضغط تحديث.', 'No printers found. Install the printer driver in Windows, then tap Refresh.')}</p>`;
     return sysPrinters.map((p) => {
       const selected = chosen ? chosen === p.name : false;
       const labelLike = p.kind === 'label' || (!!labelName && p.name === labelName);
@@ -58,12 +63,16 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
   }
   function quickHint(kind) {
     const rows = {
-      device: ar()
-        ? ['اضغط طباعة على أي إيصال.', 'اختر الطابعة في النافذة التي تفتح.', 'اجعلها الطابعة الافتراضية في إعدادات الجهاز حتى لا تختارها كل مرة.']
-        : ['Tap Print on any receipt.', 'Pick your printer in the window that opens.', 'Set it as the default printer in device settings to skip the picker.'],
+      device: isAndroid()
+        ? (ar()
+          ? ['تُكتشف الطابعة المدمجة تلقائياً (Sunmi وiMin وغيرها من خدمات الطباعة الداخلية).', 'اضغط تحديث واختر الطابعة المقترحة مرة واحدة.', 'اضغط طباعة اختبار للتأكد. يتم اختيار أفضل طابعة تلقائياً عند الطباعة.'].map((s) => s)
+          : ['The built-in printer is detected automatically (Sunmi, iMin and other built-in print services).', 'Tap Refresh and pick the recommended printer once.', 'Tap Test print to confirm. The best printer is chosen automatically when printing.'])
+        : ar()
+          ? ['اضغط طباعة على أي إيصال.', 'اختر الطابعة في النافذة التي تفتح.', 'اجعلها الطابعة الافتراضية في إعدادات الجهاز حتى لا تختارها كل مرة.']
+          : ['Tap Print on any receipt.', 'Pick your printer in the window that opens.', 'Set it as the default printer in device settings to skip the picker.'],
       network: ar()
-        ? ['اضغط إضافة طابعة بالأسفل.', 'اختر Windows agent أو Epson ePOS أو Star WebPRNT.', 'أدخل عنوان IP للطابعة مثل 192.168.1.50 ثم احفظ.']
-        : ['Tap Add printer below.', 'Choose Windows agent, Epson ePOS or Star WebPRNT.', 'Enter the printer IP address, for example 192.168.1.50, then save.'],
+        ? ['اضغط إضافة طابعة بالأسفل.', 'اختر ESC/POS عبر الشبكة أو Epson ePOS أو Star WebPRNT.', 'أدخل عنوان IP للطابعة مثل 192.168.1.50 ثم احفظ.']
+        : ['Tap Add printer below.', 'Choose network ESC/POS, Epson ePOS or Star WebPRNT.', 'Enter the printer IP address, for example 192.168.1.50, then save.'],
       airprint: ar()
         ? ['صل الجهاز بنفس شبكة الواي فاي للطابعة.', 'اضغط طباعة على أي إيصال.', 'اختر طابعة AirPrint في النافذة التي تفتح.']
         : ['Connect the device to the same Wi-Fi as the printer.', 'Tap Print on any receipt.', 'Pick the AirPrint printer in the window that opens.'],
@@ -130,6 +139,7 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
     </tr>`).join('');
   }
   function sectionHtml() {
+    if (androidUI) return androidUI.sectionHtml();
     if (!can('settings.manage')) return '';
     const list = state.printers || [];
     const desktop = isDesktop();
@@ -141,14 +151,14 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
     const pv = (kind, label) => `<label><input type="checkbox" data-print-preview="${kind}" ${printing.getPreview?.(kind) ? 'checked' : ''}> ${label}</label>`;
     const winCard = desktop ? `<div class="card" id="win-printers-card">
       <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
-        <div><h2 style="margin:0">${L('طابعات Windows', 'Windows printers')}</h2>
-          <p class="muted" style="font-size:12.5px;margin:2px 0 0">${L('الطابعات المثبتة في لوحة تحكم Windows. اختر طابعة الإيصالات مرة واحدة.', 'Printers installed in Windows Control Panel. Pick the receipt printer once.')}</p></div>
+        <div><h2 style="margin:0">${deviceWord()}</h2>
+          <p class="muted" style="font-size:12.5px;margin:2px 0 0">${isAndroid() ? L('طابعات مدمجة وطابعات النظام تُكتشف تلقائياً. اختر طابعة الإيصالات مرة واحدة.', 'Built-in and system printers are detected automatically. Pick the receipt printer once.') : L('الطابعات المثبتة في لوحة تحكم Windows. اختر طابعة الإيصالات مرة واحدة.', 'Printers installed in Windows Control Panel. Pick the receipt printer once.')}</p></div>
         <button class="btn line sm" id="wp-refresh">${L('تحديث', 'Refresh')}</button>
       </div>
-      <div class="wpr-list" id="wp-list">${sysLoaded || sysLoading ? winListHtml() : `<p class="muted">${L('جار قراءة طابعات Windows...', 'Reading Windows printers...')}</p>`}</div>
-      <p class="muted" style="font-size:12px;margin:6px 0 0">${L('الطابعة المختارة: ', 'Selected printer: ')}<b id="wp-chosen">${esc(chosenWin || L('الطابعة الافتراضية في Windows', 'Windows default printer'))}</b></p>
-      ${chosenMissing ? `<p class="muted" style="font-size:12px;margin:4px 0 0">${L('الطابعة المختارة غير موجودة في قائمة Windows الآن. اختر طابعة أخرى من القائمة.', 'The selected printer is not in the Windows list now. Choose another printer from the list.')}</p>` : ''}
-      ${needsReceiptChoice ? `<p class="muted" style="font-size:12px;margin:4px 0 0">${L('لم يتم اكتشاف طابعة إيصالات تلقائياً. اختر طابعتك من القائمة، أو ستمر الإيصالات إلى الطابعة الافتراضية في Windows.', 'No receipt printer was detected automatically. Choose your printer from the list, or receipts go to the Windows default printer.')}</p>` : ''}
+      <div class="wpr-list" id="wp-list">${sysLoaded || sysLoading ? winListHtml() : `<p class="muted">${isAndroid() ? L('جار البحث عن الطابعات المدمجة وطابعات النظام...', 'Scanning built-in and system printers...') : L('جار قراءة طابعات Windows...', 'Reading Windows printers...')}</p>`}</div>
+      <p class="muted" style="font-size:12px;margin:6px 0 0">${L('الطابعة المختارة: ', 'Selected printer: ')}<b id="wp-chosen">${esc(chosenWin || (isAndroid() ? L('تلقائي', 'Automatic') : L('الطابعة الافتراضية في Windows', 'Windows default printer')))}</b></p>
+      ${chosenMissing ? `<p class="muted" style="font-size:12px;margin:4px 0 0">${isAndroid() ? L('الطابعة المختارة غير موجودة الآن. اختر طابعة أخرى من القائمة.', 'The selected printer is not available now. Choose another printer from the list.') : L('الطابعة المختارة غير موجودة في قائمة Windows الآن. اختر طابعة أخرى من القائمة.', 'The selected printer is not in the Windows list now. Choose another printer from the list.')}</p>` : ''}
+      ${needsReceiptChoice ? `<p class="muted" style="font-size:12px;margin:4px 0 0">${isAndroid() ? L('اختر طابعة من القائمة، أو ستتم الطباعة على أفضل طابعة مدمجة تلقائياً.', 'Choose a printer from the list, or printing uses the best built-in printer automatically.') : L('لم يتم اكتشاف طابعة إيصالات تلقائياً. اختر طابعتك من القائمة، أو ستمر الإيصالات إلى الطابعة الافتراضية في Windows.', 'No receipt printer was detected automatically. Choose your printer from the list, or receipts go to the Windows default printer.')}</p>` : ''}
     </div>` : '';
     const quickCard = `<div class="card print-quick" id="quick-setup">
       <h2>${L('توصيل طابعة', 'Connect a printer')}</h2>
@@ -359,6 +369,7 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
   }
 
   function wire() {
+    if (androidUI) { androidUI.wire(); return; }
     document.getElementById('wp-refresh')?.addEventListener('click', () => loadSystem());
     document.querySelectorAll('[data-wp-pick]').forEach((b) => b.addEventListener('click', () => {
       printing.setWindowsPrinter(b.dataset.wpPick);
@@ -441,6 +452,7 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
   }
 
   async function initSection() {
+    if (androidUI) { await load(); await androidUI.initSection(); return; }
     await load();
     renderPrintersSection();
     loadSystem();

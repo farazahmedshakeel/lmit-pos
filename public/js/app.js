@@ -10,6 +10,7 @@ import { initPrintersUI } from './printers-ui.js';
 import { initAlerts } from './alerts.js';
 import { initRecovery } from './recovery.js';
 import { friendlyMessage, isTechnicalText } from './friendly.js';
+import { configReady, siteConfig } from './site-config.js';
 
 // ---------- state ----------
 const state = {
@@ -566,6 +567,17 @@ const signedSar = (h) => `${signedMoney(h)} ${riyal()}`;
 const sar = signedSar;
 const toHalalas = (s) => Math.round(Number(String(s).replace(',', '.')) * 100) || 0;
 function downloadBlob(blob, filename) {
+  // Android has no browser download shelf: save the file into Downloads directly.
+  if (window.snsDesktop?.platform === 'android' && typeof window.snsDesktop.saveFile === 'function') {
+    blob.arrayBuffer().then((buffer) => {
+      const bytes = new Uint8Array(buffer);
+      let binary = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      return window.snsDesktop.saveFile(String(filename || 'sns-file'), btoa(binary), blob.type || 'application/octet-stream');
+    }).then((res) => { if (res && res.ok === false) toast(res.error || 'Could not save the file.', true); })
+      .catch(() => { toast('Could not save the file.', true); });
+    return;
+  }
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url; a.download = filename; a.click();
@@ -670,6 +682,10 @@ async function api(method, path, body, _retried = false) {
 
 // ---------- boot ----------
 async function boot() {
+  // Apply /config.json (colours, brand name, hidden menu items) at runtime.
+  await configReady;
+  if (siteConfig.brand.name) T.en.app = siteConfig.brand.name;
+  if (siteConfig.brand.nameAr || siteConfig.brand.name) T.ar.app = siteConfig.brand.nameAr || siteConfig.brand.name;
   applyUiFont();
   document.documentElement.lang = state.lang;
   document.documentElement.dir = state.lang === 'ar' ? 'rtl' : 'ltr';
@@ -1505,7 +1521,8 @@ function render() {
     ['nav_stock_group', ['inventory', 'purchases', 'suppliers']],
     ['nav_money_group', ['cash', 'expenses', 'reports', 'insights']],
     ['nav_admin_group', ['employees', 'branches', 'settings', 'advanced']],
-  ].map(([title, ids]) => [title, ids.filter((id) => allowed(id) && (id !== 'insights' || can('reports.view')) && (id !== 'advanced' || can('settings.manage')))]).filter(([, ids]) => ids.length);
+  ].map(([title, ids]) => [title, ids.filter((id) => allowed(id) && !siteConfig.menu.hidden.includes(id) && (id !== 'insights' || can('reports.view')) && (id !== 'advanced' || can('settings.manage')))])
+    .filter(([title, ids]) => ids.length && !siteConfig.menu.hidden.includes(title));
   const labels = {
     dashboard: t('dashboard'), pos: t('pos'), sales: t('sales'), customers: t('customers'),
     inventory: t('inventory'), purchases: t('purchases'), suppliers: t('suppliers'),

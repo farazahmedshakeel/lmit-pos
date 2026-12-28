@@ -1,0 +1,22 @@
+{
+  "brand": {
+    "name": "SnS POS",
+    "nameAr": "نقطة بيع SnS"
+  },
+  "theme": {
+    "--forest-900": "#10282c",
+    "--forest-800": "#174a4e",
+    "--forest-700": "#14615f",
+    "--forest-600": "#2c7c74",
+    "--cream-50": "#f7f6f1",
+    "--cream-100": "#ecebe4",
+    "--cream-200": "#e2e0d6",
+    "--brass-500": "#9b7626",
+    "--brass-300": "#e8cfa4",
+    "--ink": "#1c2523",
+    "--muted": "#5e6b66"
+  },
+  "menu": {
+    "hidden": []
+  }
+}

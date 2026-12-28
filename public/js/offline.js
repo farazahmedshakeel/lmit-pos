@@ -87,7 +87,8 @@ export function initOffline({ state, api, toast, render, loadData, openModal, cl
   window.addEventListener('online', () => { paint(); flush(); });
   window.addEventListener('offline', paint);
   setInterval(() => { if (pendingCount()) flush(); }, 20000);
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').then((reg) => reg.update()).catch(() => {});
+  // The Android app bundles its files and runs the local server in the page, so it does not use a service worker.
+  if ('serviceWorker' in navigator && !window.snsAndroid) navigator.serviceWorker.register('/sw.js').then((reg) => reg.update()).catch(() => {});
   paint();
   return { flush, paint };
 }

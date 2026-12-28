@@ -6,6 +6,7 @@ on:
     tags: ['v*']
     paths:
       - 'desktop/**'
+      - 'android/**'
       - 'tests/local-pos.test.js'
       - 'worker.js'
       - 'public/**'
@@ -118,7 +119,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = '${{ steps.ver.outputs.tag }}'
-          $notes = "SnS PoS Windows desktop edition. The app contains its own local server and SQLite database, so all store operations work without internet access.`n`n- SnS-PoS-Setup-User.exe: offline supermarket POS with local SQLite database and automatic verified backups.`n- SnS-PoS-Setup-Admin.exe: offline local backup console to check store data and restore backups. No account and no internet needed.`n- SnS-PoS-Setup-Test.exe: same offline POS, but opens straight into the store without any sign-in screen. For testing only. It keeps its own separate data folder."
+          $notes = "SnS PoS Windows desktop edition. The app contains its own local server and SQLite database, so all store operations work without internet access.`n`n- SnS-PoS-Setup-User.exe: offline supermarket POS with local SQLite database and automatic verified backups.`n- SnS-PoS-Setup-Admin.exe: offline local backup console to check store data and restore backups. No account and no internet needed.`n- SnS-PoS-Setup-Test.exe: same offline POS, but opens straight into the store without any sign-in screen. For testing only. It keeps its own separate data folder.`n- Android APK (SnS-PoS-<version>.apk): added to the same release by the Android build job. Works on Android POS terminals and phones with built-in printer support (SUNMI, iMin, PAX, Topwise/Hala, generic iPOS), USB, Bluetooth ESC/POS and network ESC/POS printers."
           $existing = gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag desktop/dist-user/SnS-PoS-Setup-User.exe desktop/dist-admin/SnS-PoS-Setup-Admin.exe desktop/dist-test/SnS-PoS-Setup-Test.exe --clobber
@@ -144,3 +145,58 @@ jobs:
               gh release delete $r.tagName --yes --cleanup-tag
             }
           }
+
+  android:
+    if: github.event_name != 'push' || github.ref_type == 'tag' || github.ref_name != 'master'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Resolve version
+        id: ver
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          raw="$INPUT_VERSION"
+          if [ "$EVENT_NAME" != "workflow_dispatch" ]; then
+            if [ "$REF_TYPE" = "tag" ]; then raw="$REF_NAME"; else raw="1.0.$RUN_NUMBER"; fi
+          fi
+          if [ -z "$raw" ]; then raw="1.0.$RUN_NUMBER"; fi
+          version="${raw#v}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+
+      - name: Build Android APK (universal printer manager)
+        run: node android/build.mjs --version "${{ steps.ver.outputs.version }}"
+
+      - name: Upload APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="${{ steps.ver.outputs.tag }}"
+          apk="android/dist/SnS-PoS-${{ steps.ver.outputs.version }}.apk"
+          ls -lh "$apk"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$apk" --clobber
+          else
+            gh release create "$tag" "$apk" --target "$GITHUB_SHA" --title "SnS PoS $tag" --notes "SnS PoS Android edition (APK) for Android POS terminals and phones. Universal printer manager: SUNMI, iMin, PAX, Topwise/Hala, generic iPOS, USB, Bluetooth and network ESC/POS, plus the Android print service."
+          fi
