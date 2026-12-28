@@ -482,9 +482,25 @@ export function initPrinting(ctx) {
   }
 
   // Send one job to one printer. Returns { ok, message, error, duplicate }.
+  function isLocalServer() {
+    try { return window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost'; } catch { return false; }
+  }
   async function dispatch(printer, doc, jobId) {
     const transport = printer.transport || 'agent';
     const payloadDoc = { ...doc, openDrawer: !!printer.drawer && (doc.payment_method === 'cash' || doc.payment_method === 'split') };
+    if (isLocalServer()) {
+      try {
+        const res = await fetchWithTimeout('/local-print', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ job_id: jobId, printer: { name: printer.name, host: printer.host, port: Number(printer.port) || 9100, paper_width: printer.paper_width || '80', copies: printer.copies || 1, autocut: printer.autocut !== 0 && printer.autocut !== false, encoding: printer.encoding || 'cp1256', arabic: printer.arabic !== 0 && printer.arabic !== false }, doc: payloadDoc }),
+        }, 15000);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) return { ok: false, error: data.error || `Print HTTP ${res.status}` };
+        return { ok: true, confirmed: !!data.printed, message: L('تمت الطباعة', 'Printed') };
+      } catch (e) {
+        return { ok: false, error: e?.name === 'AbortError' ? 'Print timeout' : L(`تعذر الطباعة (${e?.message || e})`, `Could not print (${e?.message || e})`) };
+      }
+    }
     if (transport === 'agent') {
       const cfg = getAgentConfig();
       if (!cfg.token) return { ok: false, error: L('لم يتم إقران وكيل الطباعة بعد. افتح الإعدادات وأدخل رمز الوكيل.', 'The print agent is not paired yet. Open printer settings and enter the agent token.') };

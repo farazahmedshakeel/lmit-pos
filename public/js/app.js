@@ -4687,9 +4687,14 @@ function viewSettings() {
           <button class="btn" id="connector-save">${setupText('حفظ', 'Save')}</button>
         </div>
         <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">
+          <select id="connector-mode" class="input" style="min-width:180px">
+            <option value="builtin">${setupText('مدمج (في التطبيق)', 'Built-in (in app)')}</option>
+            <option value="external">${setupText('خارجي (sidecar)', 'External (sidecar)')}</option>
+          </select>
           <input id="connector-secret" class="input" style="min-width:260px" placeholder="${setupText('المفتاح المشترك', 'Shared secret')}">
           <button class="btn line" id="connector-gen">${setupText('توليد', 'Generate')}</button>
         </div>
+        <p class="muted" style="font-size:12px;margin-top:4px" id="connector-mode-hint">${setupText('مدمج: يستخدم المزامنة المدمجة. خارجي: شغل local-sync.exe على كل جهاز.', 'Built-in uses the in-app sync. External: run local-sync.exe on each device.')}</p>
         <p class="muted" style="font-size:12px;margin-top:8px" id="connector-status">${setupText('الحالة: معطّل', 'Status: off')}</p>
       </div>
       <div class="card" style="margin-top:12px">${contactCard()}</div>

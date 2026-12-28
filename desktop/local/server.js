@@ -11,6 +11,8 @@ import { fileURLToPath } from 'node:url';
 import { openSqlite } from './sqlite.js';
 import * as worker from './worker-local.js';
 import dgram from 'node:dgram';
+import net from 'node:net';
+import { buildReceiptBytes } from '../../public/js/escpos.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BACKUP_KEEP = 30;
@@ -429,6 +431,42 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
         req.end();
       } catch { resolve({ ok: false, status: 0, data: null }); }
     });
+  }
+
+  async function handleLocalPrint(req, res) {
+    const send = (status, data) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(data)); };
+    if (req.method !== 'POST') { send(405, { error: 'method not allowed' }); return true; }
+    let body = '';
+    for await (const c of req) body += c;
+    let parsed;
+    try { parsed = JSON.parse(body || '{}'); } catch { send(400, { error: 'bad json' }); return true; }
+    const printer = parsed.printer || {};
+    const doc = parsed.doc || {};
+    const host = String(printer.host || '').trim();
+    const port = Number(printer.port) || 9100;
+    if (!host) { send(400, { error: 'missing printer host' }); return true; }
+    const bytes = buildReceiptBytes(doc, {
+      encoding: printer.encoding || 'cp1256',
+      paperWidth: printer.paper_width || '80',
+      arabic: printer.arabic !== 0 && printer.arabic !== false,
+      autocut: printer.autocut !== 0 && printer.autocut !== false,
+      copies: printer.copies || 1,
+    });
+    try {
+      await new Promise((resolve, reject) => {
+        const sock = net.createConnection({ host, port, timeout: 8000 }, () => {
+          sock.write(Buffer.from(bytes));
+          sock.end();
+        });
+        sock.on('close', () => resolve());
+        sock.on('error', reject);
+        sock.on('timeout', () => { sock.destroy(); reject(new Error('timeout')); });
+      });
+      send(200, { ok: true, printed: true });
+    } catch (e) {
+      send(502, { ok: false, error: String(e?.message || e) });
+    }
+    return true;
   }
 
   async function handleConnector(req, res, url) {
@@ -1414,6 +1452,9 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
         res.writeHead(404, { 'content-type': 'text/plain' });
         res.end('Not found');
         return;
+      }
+      if (url.pathname === '/local-print' || url.pathname === '/local-print/') {
+        if (await handleLocalPrint(req, res)) return;
       }
       if (url.pathname.startsWith('/local-connector/')) {
         if (await handleConnector(req, res, url)) return;

@@ -1681,7 +1681,9 @@ export class Pos extends DurableObject {
         branches: user ? (user.branchId
           ? this.all('SELECT id,name,active FROM branches WHERE id=? ORDER BY id', user.branchId)
           : this.all('SELECT id,name,active FROM branches ORDER BY id')) : [],
-        employees: user ? this.all('SELECT id,name,role,branch_id FROM employees WHERE active=1 ORDER BY name') : [],
+        employees: user ? (user.branchId
+          ? this.all('SELECT id,name,role,branch_id FROM employees WHERE active=1 AND branch_id=? ORDER BY name', user.branchId)
+          : this.all('SELECT id,name,role,branch_id FROM employees WHERE active=1 ORDER BY name')) : [],
       });
     }
 
