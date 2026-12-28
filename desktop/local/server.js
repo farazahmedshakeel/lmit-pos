@@ -597,7 +597,8 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       purchases: all('purchases'), purchase_items: all('purchase_items'), purchase_payments: all('purchase_payments'),
       expenses: all('expenses'),
       settings: { seller: get('seller'), store: get('store'), receipt: get('receipt'), alerts: get('alerts'),
-        prefix: get('prefix') || 'SNS', sequence: Number(get('sequence')) || 0 },
+        prefix: get('prefix') || 'SNS', sequence: Number(get('sequence')) || 0,
+        purchase_sequence: Number(get('purchase_sequence')) || 0, return_sequence: Number(get('return_sequence')) || 0 },
     };
   }
   function localSalesCount() {
