@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { transform } from 'esbuild';
 
 const androidDir = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(androidDir, '..');
@@ -30,6 +31,50 @@ for (const [from, to] of [['public', 'public'], ['lib', 'lib']]) {
   fs.cpSync(src, dst, { recursive: true });
 }
 
+// Sunmi and other Android POS devices can have WebView 62, which has no BigInt.
+// Replace the BigInt crypto ZATCA modules (not used unless ZATCA is enabled)
+// with small stubs that show a clear message. The rest of the app is lowered
+// to Chrome 62 syntax so one APK runs on new and old WebView builds.
+const stubDir = path.join(androidDir, 'stubs', 'zatca');
+for (const name of ['ec.js', 'csr.js', 'service.js']) {
+  fs.copyFileSync(path.join(stubDir, name), path.join(assetsDir, 'lib', 'zatca', name));
+}
+
+// Older WebView has no dynamic import() (Chrome 63+). android-local.js loads
+// worker-local.js with a static import in the Android build.
+const androidLocal = path.join(assetsDir, 'public', 'js', 'android-local.js');
+let localSource = fs.readFileSync(androidLocal, 'utf8');
+const importLine = "import { patchResponse, createAndroidRuntime } from './android-runtime.js';";
+if (!localSource.includes(importLine)) throw new Error('android-local.js import line not found.');
+localSource = localSource.replace(importLine, "import * as __androidWorker from '/worker-local.js';\n" + importLine);
+const dynamicLoad = "    let worker = null;\n    try { worker = await import('/worker-local.js'); }\n    catch (error) { console.error('Android worker failed to load', error); throw error; }";
+if (!localSource.includes(dynamicLoad)) throw new Error('android-local.js dynamic import not found.');
+localSource = localSource.replace(dynamicLoad, '    const worker = __androidWorker;');
+fs.writeFileSync(androidLocal, localSource, 'utf8');
+
+async function transpile(file) {
+  const code = fs.readFileSync(file, 'utf8');
+  const out = await transform(code, { loader: 'js', target: 'chrome62', sourcefile: file, legalComments: 'none', charset: 'utf8' });
+  fs.writeFileSync(file, out.code, 'utf8');
+}
+function jsFiles(dir) {
+  const files = [];
+  if (!fs.existsSync(dir)) return files;
+  for (const name of fs.readdirSync(dir)) {
+    const full = path.join(dir, name);
+    if (fs.statSync(full).isDirectory()) files.push(...jsFiles(full));
+    else if (name.endsWith('.js')) files.push(full);
+  }
+  return files;
+}
+
+const files = [
+  path.join(assetsDir, 'worker-local.js'),
+  ...jsFiles(path.join(assetsDir, 'public', 'js')),
+  ...jsFiles(path.join(assetsDir, 'lib')),
+];
+for (const file of files) await transpile(file);
+
 // Launcher icons from the same brand set as the Windows app and website.
 const icons = [
   ['mipmap-mdpi', 'app-icon-48x48.png'],
@@ -46,4 +91,4 @@ for (const [folder, file] of icons) {
   fs.copyFileSync(src, path.join(dir, 'ic_launcher.png'));
 }
 
-console.log('Android assets synced from the shared POS files.');
+console.log('Android assets synced from the shared POS files and compiled for Chrome 62 WebView.');

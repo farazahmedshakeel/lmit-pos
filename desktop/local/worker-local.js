@@ -2290,7 +2290,7 @@ export class Pos extends DurableObject {
         const next = {
           ...zatca, env,
           egs: { serial, commonName: egs.commonName || 'SNS-POS', orgUnit: egs.orgUnit || seller.name, location: egs.location || seller.address, industry: egs.industry || 'Retail', invoiceType: '0100' },
-          keyHex: bytesToHex(new Uint8Array(32).map((_, i) => Number((key.d >> BigInt((31 - i) * 8)) & 0xffn))),
+          keyHex: bytesToHex(new Uint8Array(32).map((_, i) => Number((key.d >> BigInt((31 - i) * 8)) & BigInt(255)))),
           csrPem: csr.csrPem, csrB64: csr.csrB64,
           step: 'prepared', ccsid: null, compliance: null, pcsid: null,
           samples: null, icv: 0, pih: PIH_SEED,

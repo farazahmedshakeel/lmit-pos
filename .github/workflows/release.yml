@@ -142,6 +142,9 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      - name: Install JS build tools
+        run: npm ci --no-audit --no-fund
+
       - name: Install Android SDK packages
         shell: bash
         run: |

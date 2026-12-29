@@ -157,7 +157,7 @@ table.list tr.voided td { opacity: .55; text-decoration: line-through; }
 .cloud-day-row:hover, .cloud-day-row:focus-visible { background: var(--cream-200); outline: none; }
 
 /* Print preview overlay */
-.print-preview-back { position: fixed; inset: 0; background: #10211add; display: grid; place-items: center; z-index: 90; padding: 14px; }
+.print-preview-back { position: fixed; top: 0; right: 0; bottom: 0; left: 0; background: #10211add; display: grid; place-items: center; z-index: 90; padding: 14px; }
 .print-preview { background: var(--cream-50); border-radius: 16px; width: min(940px, 100%); max-height: 95vh; display: flex; flex-direction: column; gap: 10px; padding: 14px; box-shadow: 0 18px 50px #0006; }
 .print-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .print-preview-head h2 { margin: 0; font-size: 18px; }
@@ -167,7 +167,7 @@ table.list tr.voided td { opacity: .55; text-decoration: line-through; }
 .print-preview-hint { margin: 0; font-size: 12px; }
 
 /* Modal */
-.modal-back { position: fixed; inset: 0; background: #10211acc; display: grid; place-items: center; z-index: 50; padding: 14px; }
+.modal-back { position: fixed; top: 0; right: 0; bottom: 0; left: 0; background: #10211acc; display: grid; place-items: center; z-index: 50; padding: 14px; }
 .modal { background: var(--cream-50); border-radius: 16px; max-width: 720px; width: 100%; max-height: 92vh; overflow: auto; padding: 18px; }
 .modal h2 { margin-bottom: 12px; }
 .modal.modal-wide { max-width: min(920px, calc(100vw - 28px)); }
@@ -607,7 +607,7 @@ html[dir="rtl"] body { text-align: right; }
     transform: translateX(-100%); transition: transform .2s ease; }
   [dir="rtl"] .sidebar { transform: translateX(100%); }
   .sidebar.open { transform: none !important; }
-  .side-scrim.show { display: block; position: fixed; inset: 0; background: #10211a80; z-index: 60; }
+  .side-scrim.show { display: block; position: fixed; top: 0; right: 0; bottom: 0; left: 0; background: #10211a80; z-index: 60; }
   .mobile-bar { display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: var(--forest-900);
     color: var(--cream-50); position: sticky; top: 0; z-index: 30; }
   .mobile-bar .brand { font-family: 'Jost', sans-serif; }
@@ -929,7 +929,7 @@ kbd { font-family: inherit; }
 }
 
 /* First paint: logo mark fades in, then the app shows through. */
-.splash { position: fixed; inset: 0; z-index: 9000; display: grid; place-items: center; background: var(--cream-50, #f7f6f1); pointer-events: none; opacity: 1; transition: opacity .45s ease; }
+.splash { position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 9000; display: grid; place-items: center; background: var(--cream-50, #f7f6f1); pointer-events: none; opacity: 1; transition: opacity .45s ease; }
 .splash img { width: min(260px, 62vw); height: auto; opacity: 0; transform: translateY(10px) scale(.97); animation: splash-in .65s cubic-bezier(.2, .8, .2, 1) .05s forwards; }
 .splash.out { opacity: 0; }
 @keyframes splash-in { to { opacity: 1; transform: none; } }
@@ -1159,8 +1159,8 @@ kbd { font-family: inherit; }
 .sm-auto-body { padding: 0 12px 12px; display: grid; gap: 8px; }
 .sm-pref { border-top: 1px dashed var(--line); padding-top: 8px; display: grid; gap: 6px; }
 .sm-switch { position: relative; width: 44px; height: 24px; flex: none; }
-.sm-switch input { opacity: 0; position: absolute; inset: 0; margin: 0; cursor: pointer; z-index: 1; }
-.sm-switch span { position: absolute; inset: 0; background: #c9c6bd; border-radius: 999px; transition: background .15s; }
+.sm-switch input { opacity: 0; position: absolute; top: 0; right: 0; bottom: 0; left: 0; margin: 0; cursor: pointer; z-index: 1; }
+.sm-switch span { position: absolute; top: 0; right: 0; bottom: 0; left: 0; background: #c9c6bd; border-radius: 999px; transition: background .15s; }
 .sm-switch span::after { content: ''; position: absolute; top: 3px; inset-inline-start: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; transition: transform .15s; }
 .sm-switch input:checked + span { background: #1f5e5b; }
 .sm-switch input:checked + span::after { transform: translateX(20px); }
@@ -1215,7 +1215,7 @@ kbd { font-family: inherit; }
 .adv-diag { margin-top: 10px; padding: 12px; border-radius: 10px; border: 1px solid var(--line); background: #0e2b2d; color: #e9f3ef; font-size: 12px; line-height: 1.55; overflow: auto; text-align: left; }
 
 /* Paper size picker */
-.paper-back{position:fixed;inset:0;z-index:10000;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;padding:16px}
+.paper-back{position:fixed;top:0;right:0;bottom:0;left:0;z-index:10000;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;padding:16px}
 .paper-box{background:var(--paper,#fff);color:inherit;border-radius:14px;padding:18px;width:min(360px,100%);display:grid;gap:12px;text-align:center;box-shadow:0 10px 40px rgba(0,0,0,.3)}
 .paper-opts{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
 .paper-opts .btn{display:flex;flex-direction:column;gap:2px;padding:12px 4px;font-weight:700}
@@ -1317,7 +1317,7 @@ kbd { font-family: inherit; }
 .pos-cust-btn b { color: var(--forest-900); }
 .pos-cust-btn:hover { background: var(--pos-tint); border-color: var(--pos-line-strong); }
 
-.pos-screen .pos-workspace { display: grid; grid-template-columns: minmax(0, 1fr) clamp(340px, 27vw, 400px); gap: 8px; min-height: 0; align-items: stretch; }
+.pos-screen .pos-workspace { display: grid; grid-template-columns: minmax(0, 1fr) 360px; grid-template-columns: minmax(0, 1fr) clamp(340px, 27vw, 400px); gap: 8px; min-height: 0; align-items: stretch; }
 .pos-screen .pos-catalog-panel { order: 0; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; background: #fff; border: 1px solid var(--line); border-radius: 12px; position: relative; top: auto; max-height: none; box-shadow: 0 1px 3px #10282c08; }
 .pos-screen .pos-cat-row { display: flex; gap: 5px; overflow-x: auto; padding: 7px 10px 6px; border-bottom: 1px solid var(--pos-line); flex: 0 0 auto; scrollbar-width: none; margin: 0; flex-wrap: nowrap; }
 .pos-screen .pos-cat-row::-webkit-scrollbar, .pos-screen .pos-subcats::-webkit-scrollbar { display: none; }

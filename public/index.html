@@ -25,6 +25,8 @@
   </svg>
   <div id="app"></div>
   <div id="modal-root"></div>
+  <!-- Runtime helpers for older Android WebView builds. Does nothing elsewhere. -->
+  <script src="/js/android-polyfills.js"></script>
   <!-- Classic guard so a blank page shows a clear message if a module fails. -->
   <script src="/js/boot-guard.js"></script>
   <!-- Android bootstrap: does nothing in browsers and the Windows app. -->
