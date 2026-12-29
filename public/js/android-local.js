@@ -6,20 +6,54 @@
 import { patchResponse, createAndroidRuntime } from './android-runtime.js';
 import { buildReceiptBytes } from './escpos.js';
 
+// Older Android WebView builds have no crypto.randomUUID. Same format as the browser.
+if (typeof window !== 'undefined' && window.crypto && typeof window.crypto.randomUUID !== 'function') {
+  window.crypto.randomUUID = () => {
+    const b = new Uint8Array(16);
+    crypto.getRandomValues(b);
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    const h = [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+    return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+  };
+}
+// Older Android WebView builds (Chrome 80-84) lack replaceAll and flatMap.
+if (typeof String.prototype.replaceAll !== 'function') {
+  String.prototype.replaceAll = function (search, replacement) {
+    if (search instanceof RegExp) {
+      if (!search.global) throw new TypeError('replaceAll needs a global RegExp.');
+      return this.replace(search, replacement);
+    }
+    const src = String(this);
+    const text = String(search);
+    const replace = (match, at) => (typeof replacement === 'function' ? replacement(match, at, src) : String(replacement));
+    let out = '';
+    let pos = 0;
+    for (;;) {
+      const at = text === '' ? pos : src.indexOf(text, pos);
+      if (at < 0 || (text === '' && at > src.length)) break;
+      out += src.slice(pos, at) + replace(text, at);
+      if (text === '') { if (at < src.length) out += src[at]; pos = at + 1; }
+      else pos = at + text.length;
+    }
+    return out + (text === '' ? '' : src.slice(pos));
+  };
+}
+if (typeof Array.prototype.flatMap !== 'function') {
+  Array.prototype.flatMap = function (fn, thisArg) {
+    const out = [];
+    for (let i = 0; i < this.length; i++) {
+      const value = fn.call(thisArg, this[i], i, this);
+      if (Array.isArray(value)) for (let j = 0; j < value.length; j++) out.push(value[j]);
+      else out.push(value);
+    }
+    return out;
+  };
+}
+
 (function startAndroidLocal() {
   const bridge = typeof window !== 'undefined' ? window.snsAndroid : null;
   if (!bridge) return;
-  // Older Android WebView builds have no crypto.randomUUID. Same format as the browser.
-  if (window.crypto && typeof window.crypto.randomUUID !== 'function') {
-    window.crypto.randomUUID = () => {
-      const b = new Uint8Array(16);
-      crypto.getRandomValues(b);
-      b[6] = (b[6] & 0x0f) | 0x40;
-      b[8] = (b[8] & 0x3f) | 0x80;
-      const h = [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
-      return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
-    };
-  }
   patchResponse(window);
   const webFetch = window.fetch.bind(window);
   const origin = location.origin;

@@ -659,7 +659,9 @@ export async function createAndroidRuntime({
     }
     const method = String(init.method || 'GET').toUpperCase();
     const headers = new Headers(init.headers || {});
-    if (sessionCookie) headers.set('cookie', `pos_sid=${sessionCookie}`);
+    // Browsers drop the Cookie header from a Request made in the page. The local
+    // worker reads the Android session from x-pos-session instead.
+    if (sessionCookie) headers.set('x-pos-session', sessionCookie);
     if (init.body !== undefined && init.body !== null && !headers.has('content-type')) headers.set('content-type', 'application/json');
     const body = init.body === undefined || init.body === null ? undefined : (typeof init.body === 'string' ? init.body : JSON.stringify(init.body));
     const request = new Request(origin + url.pathname + url.search, { method, headers, body });
@@ -687,7 +689,7 @@ export async function createAndroidRuntime({
         const code = err?.error?.code || '';
         if ([ 'bad_credentials', 'email_required' ].includes(code) && await onlineOwnerLogin(identifier, secret)) {
           const retryHeaders = new Headers(init.headers || {});
-          if (sessionCookie) retryHeaders.set('cookie', `pos_sid=${sessionCookie}`);
+          if (sessionCookie) retryHeaders.set('x-pos-session', sessionCookie);
           const retry = new Request(origin + url.pathname + url.search, { method, headers: retryHeaders, body });
           response = await runRoute(retry);
           for (const line of (response && response._snsCookies) || []) applyCookieHeader(line);
