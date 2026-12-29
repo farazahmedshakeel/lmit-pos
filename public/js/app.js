@@ -32,6 +32,7 @@ const state = {
   range: { from: todayStr(), to: todayStr() },
   settingsTab: localStorage.getItem('pos_settings_tab') || 'store', taxReport: null, taxRange: null,
   businessCategory: '', needsDesktop: false, desktopPromptShown: false, onlineReadOnly: false, cloudSummaries: null,
+  onlineOptions: null, cloudOffline: false, cloudEmployee: '',
   internetOnline: typeof navigator === 'undefined' ? true : navigator.onLine,
 };
 
@@ -683,6 +684,7 @@ async function boot() {
     state.businessCategory = s.businessCategory || '';
     state.needsDesktop = !!s.needsDesktop;
     state.onlineReadOnly = !!s.onlineReadOnly;
+    state.onlineOptions = s.onlineOptions || null;
     state.authed = s.authed;
     state.features = Array.isArray(s.features) ? s.features : null;
     state.subscription = s.subscription || null;
@@ -1485,7 +1487,12 @@ function render() {
     sales: 'sales', customers: 'sales', suppliers: 'sales', purchases: 'sales', expenses: 'sales', cash: 'sales',
     employees: 'settings', branches: 'settings', settings: 'settings',
   };
-  const onlineTabs = ['dashboard', 'sales', 'reports'];
+  // Online dashboard sections follow the switches the platform admin set for this store.
+  const onlineTabs = [];
+  if (onlineOpt('totals') || onlineOpt('sales_table') || onlineOpt('employees') || onlineOpt('smart')) onlineTabs.push('dashboard');
+  if (onlineOpt('sales_table')) onlineTabs.push('sales');
+  if (onlineOpt('reports')) onlineTabs.push('reports');
+  if (onlineOpt('smart')) onlineTabs.push('insights');
   const onlineEmployee = state.onlineReadOnly && !!state.user?.employeeId;
   const allowed = (id) => state.onlineReadOnly
     ? (!onlineEmployee && onlineTabs.includes(id))
@@ -1565,6 +1572,8 @@ function render() {
   });
   document.getElementById('logout-btn').addEventListener('click', async () => {
     try { await api('POST', '/api/logout'); } catch { /* ignore */ }
+    // Signing out removes this store's saved online copy from this device.
+    if (state.onlineReadOnly && onlineOpt('offline_cache')) await clearCloudCache(cloudScope());
     navigator.serviceWorker?.controller?.postMessage('clear-api'); state.authed = false; state.csrf = null; localStorage.removeItem(csrfKey); localStorage.removeItem(logoKey);
     location.reload();
   });
@@ -1577,6 +1586,7 @@ function renderView() {
   if (state.onlineReadOnly) {
     if (state.view === 'sales') return viewCloudSales();
     if (state.view === 'reports') return viewReportsPro();
+    if (state.view === 'insights') return viewCloudSmart();
     return viewCloudDashboard();
   }
   if (state.view === 'pos') return viewPos();
@@ -1727,6 +1737,8 @@ function renderAuth() {
       const session = await api('GET', '/api/state');
       state.needsOnboarding = !!session.needsOnboarding;
       state.onlineReadOnly = !!session.onlineReadOnly;
+      state.onlineOptions = session.onlineOptions || state.onlineOptions;
+      state.cloudSummaries = null; state.cloudOffline = false; state.cloudEmployee = '';
       state.subscription = session.subscription || state.subscription;
       state.user = session.user || state.user;
       state.branches = Array.isArray(session.branches) ? session.branches : state.branches;
@@ -4939,6 +4951,13 @@ function when(ts) {
 // ---------- dashboard ----------
 async function loadDashboard() {
   const [from, to] = [dayStart(state.range.from), dayEnd(state.range.to)];
+  // A store with the admin offline switch builds the dashboard from its small
+  // daily rows, so it needs no dashboard call and works without internet.
+  if (state.onlineReadOnly && onlineOpt('offline_cache')) {
+    if (!state.cloudSummaries) await loadCloudSummaries();
+    state.dashboard = cloudDashboardFromRows(state.cloudSummaries || [], from, to);
+    return;
+  }
   const q = `?branch=${state.branchId}&from=${from}&to=${to}`;
   state.dashboard = await api('GET', `/api/dashboard${q}`);
 }
@@ -5026,9 +5045,253 @@ function viewDashboard() {
 }
 
 // ---------- online read-only view for stores that run on the Windows app ----------
-async function loadCloudSummaries() {
-  const res = await api('GET', '/api/sync/summary');
-  state.cloudSummaries = Array.isArray(res.summaries) ? res.summaries : [];
+const CLOUD_TZ = 3 * 3600_000, CLOUD_DAY = 86_400_000;
+function onlineOpt(key) {
+  if (!state.onlineReadOnly) return true;
+  const o = state.onlineOptions;
+  if (!o) return ['totals', 'sales_table', 'reports', 'employees'].includes(key);
+  return o[key] !== false;
+}
+function cloudScope() {
+  return (location.pathname.match(/^\/s\/([a-z0-9-]+)/) || [])[1] || 'sns';
+}
+// On-device copy of the synced daily summary rows. The cache is a copy only:
+// it never changes server data. Every save is one transaction that writes the
+// changed days and the sync marker together, so a day is never half-written.
+const CLOUD_CACHE_DB = 'sns-online-cache-v1';
+function openCloudDb() {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') { reject(new Error('no-idb')); return; }
+    let rq;
+    try { rq = indexedDB.open(CLOUD_CACHE_DB, 1); } catch (e) { reject(e); return; }
+    rq.onupgradeneeded = () => {
+      const db = rq.result;
+      if (!db.objectStoreNames.contains('days')) db.createObjectStore('days', { keyPath: 'id' });
+      if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta', { keyPath: 'id' });
+    };
+    rq.onsuccess = () => resolve(rq.result);
+    rq.onerror = () => reject(rq.error || new Error('idb'));
+    rq.onblocked = () => reject(new Error('idb-blocked'));
+  });
+}
+function idbAll(db, store) {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(store, 'readonly');
+    const rq = tx.objectStore(store).getAll();
+    rq.onsuccess = () => resolve(rq.result || []);
+    rq.onerror = () => reject(rq.error || new Error('idb'));
+  });
+}
+function idbSaveDays(db, scope, rows, lastSync, optKey) {
+  return new Promise((resolve, reject) => {
+    let tx;
+    try { tx = db.transaction(['days', 'meta'], 'readwrite'); } catch (e) { reject(e); return; }
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('idb'));
+    tx.onabort = () => reject(tx.error || new Error('idb'));
+    const days = tx.objectStore('days');
+    for (const r of rows) days.put({ ...r, id: `${scope}|${r.day}`, scope });
+    if (lastSync || optKey !== undefined) {
+      const meta = tx.objectStore('meta');
+      const rq = meta.get(scope);
+      rq.onsuccess = () => {
+        const prev = rq.result || {};
+        const next = { id: scope, lastSync: Math.max(Number(prev.lastSync) || 0, Number(lastSync) || 0) };
+        const key = optKey !== undefined ? optKey : prev.optKey;
+        if (key !== undefined) next.optKey = key;
+        meta.put(next);
+      };
+    }
+  });
+}
+// Remove every saved day row of one store (used when the user signs out).
+function clearCloudCache(scope) {
+  return openCloudDb().then((db) => new Promise((resolve) => {
+    const done = () => { try { db.close(); } catch { /* ignore */ } resolve(); };
+    let tx;
+    try { tx = db.transaction(['days', 'meta'], 'readwrite'); } catch { done(); return; }
+    tx.oncomplete = done; tx.onerror = done; tx.onabort = done;
+    const rq = tx.objectStore('days').openCursor();
+    rq.onsuccess = () => {
+      const cur = rq.result;
+      if (!cur) return;
+      if (cur.value && cur.value.scope === scope) cur.delete();
+      cur.continue();
+    };
+    tx.objectStore('meta').delete(scope);
+  })).catch(() => {});
+}
+// Fields each switch may show, matching the server list. A row from an older
+// saved copy is cut to the same fields, so a section that is off stays hidden.
+const CLOUD_ROW_FIELDS = {
+  totals: ['currency', 'sales_count', 'gross', 'discount', 'net', 'vat', 'total', 'cash', 'card', 'other', 'refunds', 'returns_count', 'expenses', 'items_sold'],
+  sales_table: ['currency', 'sales_count', 'gross', 'discount', 'net', 'vat', 'total', 'cash', 'card', 'other', 'refunds', 'returns_count', 'expenses', 'items_sold', 'avg_sale'],
+  reports: ['currency', 'sales_count', 'gross', 'discount', 'net', 'vat', 'total', 'cash', 'card', 'other', 'refunds', 'returns_count', 'expenses', 'items_sold', 'avg_sale'],
+  smart: ['currency', 'sales_count', 'total', 'refunds'],
+};
+function cleanCloudRow(r) {
+  if (!r || !/^\d{4}-\d{2}-\d{2}$/.test(String(r.day || ''))) return null;
+  const out = { day: r.day };
+  if (r.updatedAt !== undefined) out.updatedAt = r.updatedAt;
+  const keep = new Set();
+  for (const key of Object.keys(CLOUD_ROW_FIELDS)) if (onlineOpt(key)) for (const f of CLOUD_ROW_FIELDS[key]) keep.add(f);
+  for (const f of keep) if (r[f] !== undefined) out[f] = r[f];
+  if (onlineOpt('smart') && Array.isArray(r.hours)) out.hours = r.hours;
+  if (onlineOpt('employees') && Array.isArray(r.employees)) out.employees = r.employees;
+  return out;
+}
+let cloudLoadPromise = null;
+function loadCloudSummaries() {
+  // One load at a time, so the dashboard and the table never double-fetch.
+  if (cloudLoadPromise) return cloudLoadPromise;
+  cloudLoadPromise = doLoadCloudSummaries().finally(() => { cloudLoadPromise = null; });
+  return cloudLoadPromise;
+}
+async function doLoadCloudSummaries() {
+  if (!(state.onlineReadOnly && onlineOpt('offline_cache'))) {
+    const res = await api('GET', '/api/sync/summary');
+    state.cloudSummaries = (Array.isArray(res.summaries) ? res.summaries : []).map(cleanCloudRow).filter(Boolean);
+    state.cloudOffline = false;
+    return;
+  }
+  const scope = cloudScope();
+  const optKey = JSON.stringify(state.onlineOptions || null);
+  let db = null, rawCached = [], meta = null;
+  try {
+    db = await openCloudDb();
+    rawCached = (await idbAll(db, 'days')).filter((r) => r.scope === scope);
+    meta = (await idbAll(db, 'meta')).find((m) => m.id === scope) || null;
+  } catch { rawCached = []; meta = null; }
+  const cached = rawCached.map(cleanCloudRow).filter(Boolean);
+  // When an admin switch turns data off, write the cleaned rows now so the
+  // hidden fields do not stay in the saved copy on this device.
+  const stripCache = rawCached.some((raw) => {
+    const clean = cleanCloudRow(raw);
+    return clean && Object.keys(raw).some((k) => !['id', 'scope', 'day', 'updatedAt'].includes(k) && !(k in clean));
+  });
+  const optsChanged = !!meta && meta.optKey !== optKey;
+  if (cached.length) {
+    state.cloudSummaries = cached.sort((a, b) => String(a.day).localeCompare(String(b.day)));
+    state.cloudOffline = true;
+  }
+  if (stripCache) {
+    try { await idbSaveDays(db, scope, cached, 0, undefined); } catch { /* try again on the next load */ }
+  }
+  // A switch change needs the full list again, so fields turned back on return.
+  const since = cached.length && meta && !optsChanged ? Math.max(0, Number(meta.lastSync) || 0) : 0;
+  try {
+    // Ask only for days that changed after the saved sync marker.
+    const res = await api('GET', `/api/sync/summary${since ? `?since=${since}` : ''}`);
+    const got = (Array.isArray(res.summaries) ? res.summaries : []).map(cleanCloudRow).filter(Boolean);
+    const byDay = new Map((state.cloudSummaries || []).map((r) => [r.day, r]));
+    let latest = since;
+    for (const r of got) {
+      byDay.set(r.day, r);
+      latest = Math.max(latest, Number(r.updatedAt) || 0);
+    }
+    state.cloudSummaries = [...byDay.values()].sort((a, b) => String(a.day).localeCompare(String(b.day)));
+    state.cloudOffline = false;
+    // With 400 changed days the list is cut, so the next load continues from
+    // the last changed day instead of skipping the rest.
+    const marker = since && got.length >= 400 ? latest : Math.max(latest, Number(res.serverTime) || 0);
+    try {
+      if (!db) db = await openCloudDb();
+      const rewrite = optsChanged || stripCache || !meta;
+      if (got.length || rewrite || marker > (Number(meta?.lastSync) || 0))
+        await idbSaveDays(db, scope, rewrite ? state.cloudSummaries : got, marker, optKey);
+    } catch { /* keep the old copy; the next load tries again */ }
+  } catch (e) {
+    if (!cached.length) { state.cloudSummaries = []; throw e; }
+    state.cloudOffline = true;
+  } finally {
+    try { db?.close(); } catch { /* ignore */ }
+  }
+}
+function cloudDayOf(ts) { return new Date(Number(ts) + CLOUD_TZ).toISOString().slice(0, 10); }
+function cloudEmployeesFromRows(rows) {
+  const map = new Map();
+  for (const r of rows) {
+    for (const e of Array.isArray(r.employees) ? r.employees : []) {
+      const name = String(e?.name || '').trim().slice(0, 80) || 'owner';
+      const count = Math.round(Number(e.count) || 0), total = Math.round(Number(e.total) || 0), last = Number(e.last_ts) || 0;
+      const row = map.get(name) || { name, count: 0, total: 0, last_ts: 0, days: [] };
+      row.count += count; row.total += total; if (last > row.last_ts) row.last_ts = last;
+      row.days.push({ day: r.day, count, total, last_ts: last });
+      map.set(name, row);
+    }
+  }
+  return [...map.values()].map((e) => ({
+    ...e, avg_sale: e.count ? Math.round(e.total / e.count) : 0,
+    days: e.days.sort((a, b) => (a.day < b.day ? 1 : -1)),
+  })).sort((a, b) => b.total - a.total);
+}
+function cloudDashboardFromRows(list, from, to) {
+  const showTotals = onlineOpt('totals');
+  const fromDay = cloudDayOf(from), toDay = cloudDayOf(to);
+  const byDay = new Map(list.map((r) => [r.day, r]));
+  const rangeRows = list.filter((r) => r.day >= fromDay && r.day <= toDay);
+  const totals = { count: 0, gross: 0, discount: 0, total: 0, net: 0, vat: 0, cash: 0, card: 0, other: 0,
+    returns: 0, returnCount: 0, expenses: 0, itemsSold: 0 };
+  for (const r of rangeRows) {
+    totals.count += Number(r.sales_count) || 0;
+    totals.gross += Number(r.gross) || 0;
+    totals.discount += Number(r.discount) || 0;
+    totals.total += Number(r.total) || 0;
+    totals.net += Number(r.net) || 0;
+    totals.vat += Number(r.vat) || 0;
+    totals.cash += Number(r.cash) || 0;
+    totals.card += Number(r.card) || 0;
+    totals.other += Number(r.other) || 0;
+    totals.returns += Number(r.refunds) || 0;
+    totals.returnCount += Number(r.returns_count) || 0;
+    totals.expenses += Number(r.expenses) || 0;
+    totals.itemsSold += Number(r.items_sold) || 0;
+  }
+  totals.netSales = totals.total - totals.returns;
+  totals.grossNet = totals.gross;
+  const todayStart = Math.floor((Date.now() + CLOUD_TZ) / CLOUD_DAY) * CLOUD_DAY;
+  const days = [];
+  for (let i = 6; i >= 0; i--) {
+    const key = new Date(todayStart - i * CLOUD_DAY).toISOString().slice(0, 10);
+    const row = byDay.get(key);
+    days.push({ date: key, count: Number(row?.sales_count) || 0, total: (Number(row?.total) || 0) - (Number(row?.refunds) || 0),
+      items: Number(row?.items_sold) || 0, expenses: Number(row?.expenses) || 0 });
+  }
+  const employees = onlineOpt('employees') ? cloudEmployeesFromRows(rangeRows) : [];
+  return {
+    from, to, cloud: true, totals: showTotals ? totals : {}, days: showTotals ? days : [], employees,
+    byPayment: showTotals ? [['cash', totals.cash], ['card', totals.card], ['other', totals.other]]
+      .filter(([, total]) => total > 0).map(([method, total]) => ({ method, count: 0, total })) : [],
+  };
+}
+function cloudReportFromRows(kind, from, to) {
+  const fromDay = cloudDayOf(from), toDay = cloudDayOf(to);
+  const rows = (state.cloudSummaries || []).filter((r) => r.day >= fromDay && r.day <= toDay);
+  const currency = String(state.settings?.store?.currency || 'SAR').slice(0, 12);
+  const base = { kind, from, to, branch: '', currency };
+  if (kind === 'sales_daily') {
+    const out = rows.map((r) => ({
+      day: r.day, count: Number(r.sales_count) || 0, sales: Number(r.total) || 0, refunds: Number(r.refunds) || 0,
+      total: (Number(r.total) || 0) - (Number(r.refunds) || 0), net: Number(r.net) || 0,
+      vat: Number(r.vat) || 0, discount: Number(r.discount) || 0, returns_count: Number(r.returns_count) || 0,
+      expenses: Number(r.expenses) || 0, items_sold: Number(r.items_sold) || 0, avg_sale: Number(r.avg_sale) || 0,
+    }));
+    return { ...base, rows: out, total: out.reduce((sum, r) => sum + r.total, 0) };
+  }
+  if (kind === 'vat') {
+    const out = rows.map((r) => ({
+      day: r.day, sales: Number(r.total) || 0, refunds: Number(r.refunds) || 0,
+      net: Number(r.net) || 0, vat: Number(r.vat) || 0, total: (Number(r.total) || 0) - (Number(r.refunds) || 0),
+    }));
+    return { ...base, rows: out, total: out.reduce((sum, r) => sum + r.total, 0) };
+  }
+  if (kind === 'payments') {
+    const sum = (key) => rows.reduce((acc, r) => acc + (Number(r[key]) || 0), 0);
+    const out = [['cash', sum('cash')], ['card', sum('card')], ['other', sum('other')]]
+      .filter(([, total]) => total > 0).map(([method, total]) => ({ method, count: 0, sales: total, refunds: 0, total }));
+    return { ...base, rows: out, total: out.reduce((sum, r) => sum + r.total, 0) };
+  }
+  return { ...base, rows: [], total: 0 };
 }
 function cloudSummaryRows() {
   return (state.cloudSummaries || []).filter((r) => r.day >= state.range.from && r.day <= state.range.to);
@@ -5060,6 +5323,37 @@ function cloudSalesTable(rows) {
       <th>${t('cash')}</th><th>${t('card')}</th><th>${t('other')}</th></tr></thead>
     <tbody>${body}</tbody>${foot}</table></div>`;
 }
+function cloudEmployeeCard(rows) {
+  const emps = cloudEmployeesFromRows(rows);
+  if (!emps.length) return '';
+  const total = emps.reduce((sum, e) => sum + e.total, 0);
+  const active = state.cloudEmployee || '';
+  const detail = active ? emps.find((e) => e.name === active) : null;
+  const rowsHtml = emps.map((e) => `<tr>
+      <td><button class="ghost" data-cloud-emp="${esc(e.name)}" style="font-weight:700;padding:0">${esc(e.name)}</button></td>
+      <td>${e.count}</td><td>${money(e.total)}</td><td>${money(e.avg_sale)}</td>
+      <td>${total ? Math.round((e.total / total) * 100) : 0}%</td><td>${e.last_ts ? fmtTime(e.last_ts) : '-'}</td>
+    </tr>`).join('');
+  const detailHtml = detail ? `<div style="margin-top:12px">
+      <h3 style="margin:0 0 6px">${setupText('مبيعات', 'Sales for')} ${esc(detail.name)}</h3>
+      <table class="list"><thead><tr><th>${setupText('اليوم', 'Day')}</th><th>${t('sales_count')}</th><th>${t('total')}</th><th>${setupText('آخر فاتورة', 'Last sale')}</th></tr></thead><tbody>
+        ${detail.days.slice(0, 31).map((d) => `<tr><td>${esc(d.day)}</td><td>${d.count}</td><td>${money(d.total)}</td><td>${d.last_ts ? fmtTime(d.last_ts) : '-'}</td></tr>`).join('')}
+      </tbody></table></div>` : '';
+  return `<section class="card" style="margin-top:12px">
+      <h2>${setupText('أداء الموظفين', 'Employee performance')}</h2>
+      <p class="muted" style="margin-top:0">${setupText('اضغط على الاسم لعرض مبيعات الموظف حسب اليوم.', 'Tap a name to see that employee’s sales by day.')}</p>
+      <div style="overflow:auto"><table class="list">
+        <thead><tr><th>${t('employee')}</th><th>${t('sales_count')}</th><th>${t('total')}</th><th>${setupText('متوسط الفاتورة', 'Avg sale')}</th><th>${setupText('النسبة', 'Share')}</th><th>${setupText('آخر فاتورة', 'Last sale')}</th></tr></thead>
+        <tbody>${rowsHtml}</tbody>
+      </table></div>${detailHtml}
+    </section>`;
+}
+function wireCloudEmployeeClicks() {
+  document.querySelectorAll('[data-cloud-emp]').forEach((b) => b.addEventListener('click', () => {
+    state.cloudEmployee = state.cloudEmployee === b.dataset.cloudEmp ? '' : b.dataset.cloudEmp;
+    render();
+  }));
+}
 function viewCloudDashboard() {
   const L = setupText;
   const d = state.dashboard;
@@ -5070,16 +5364,21 @@ function viewCloudDashboard() {
     <div class="card" style="margin-bottom:12px"><p class="muted" style="margin:0">${L('هذه الصفحة للعرض فقط. يرسل تطبيق SnS PoS لـ Windows إجمالي المبيعات في نهاية كل يوم.', 'This page is for viewing only. The SnS PoS Windows app sends the sales totals at the end of each day.')}</p></div>`;
   if (!d) return `${head}<div class="card muted">${t('loading') || '...'}</div>`;
   const T2 = d.totals || {};
-  const max = Math.max(1, ...d.days.map((x) => x.total));
-  const weekTotal = d.days.reduce((sum, x) => sum + x.total, 0);
-  const weekAvg = d.days.length ? Math.round(weekTotal / d.days.length) : 0;
-  const bars = d.days.map((x, i) => `<div class="bar-col${i === d.days.length - 1 ? ' today' : ''}" title="${esc(x.date)} · ${signedMoney(x.total)}">
+  const showTotals = onlineOpt('totals');
+  const showTable = onlineOpt('sales_table');
+  const showEmployees = onlineOpt('employees');
+  const days = Array.isArray(d.days) ? d.days : [];
+  const max = Math.max(1, ...days.map((x) => x.total));
+  const weekTotal = days.reduce((sum, x) => sum + x.total, 0);
+  const weekAvg = days.length ? Math.round(weekTotal / days.length) : 0;
+  const bars = days.map((x, i) => `<div class="bar-col${i === days.length - 1 ? ' today' : ''}" title="${esc(x.date)} · ${signedMoney(x.total)}">
       <em>${x.total ? money(Math.abs(x.total)) : ''}</em>
       <div class="bar" style="height:${Math.max(3, Math.round((Math.max(0, x.total) / max) * 100))}%"></div>
       <span>${esc(String(x.date || '').slice(5))}</span></div>`).join('');
   const kpi = (label, value, sub = '') => `<div class="stat"><div class="k">${esc(label)}</div><div class="v">${value}</div>${sub ? `<div class="k">${sub}</div>` : ''}</div>`;
-  return `${head}
-    <div class="stats">
+  const offlineNote = state.cloudOffline ? `<div class="card" style="margin-bottom:12px"><p class="muted" style="margin:0">${L('تعرض الصفحة نسخة محفوظة على هذا الجهاز. يتم التحديث تلقائياً عند توفر الإنترنت.', 'This page shows a saved copy on this device. It updates by itself when the internet is available.')}</p></div>` : '';
+  const items = cloudSummaryRows();
+  const stats = showTotals ? `<div class="stats">
       ${kpi(t('today_sales'), signedSar(T2.netSales ?? T2.total ?? 0), `${T2.count || 0} ${t('transactions')}`)}
       ${kpi(t('gross_sales'), signedSar(T2.grossNet ?? T2.gross ?? 0))}
       ${kpi(t('returns_t'), sar(T2.returns || 0))}
@@ -5088,22 +5387,26 @@ function viewCloudDashboard() {
       ${kpi(t('vat_t'), sar(T2.vat || 0))}
       ${kpi(setupText('القطع المباعة', 'Items sold'), String(T2.itemsSold || 0), setupText('عدد المرتجعات', 'Return count') + ': ' + String(T2.returnCount || 0))}
       ${kpi(setupText('المصروفات', 'Expenses'), signedSar(T2.expenses || 0), setupText('صافي المبيعات', 'Net sales') + ': ' + signedSar(T2.netSales ?? T2.total ?? 0))}
-    </div>
-    <section class="card" style="margin-bottom:12px">
+    </div>` : '';
+  const week = showTotals ? `<section class="card" style="margin-bottom:12px">
       <h2>${t('sales')} · 7</h2>
       <div class="week-sum"><div><span>${t('total')}</span><b>${signedSar(weekTotal)}</b></div><div><span>${state.lang === 'ar' ? 'المتوسط اليومي' : 'Daily average'}</span><b>${signedSar(weekAvg)}</b></div></div>
       <div class="bars">${bars}</div>
-    </section>
-    <section class="card">
+    </section>` : '';
+  const table = showTable ? `<section class="card">
       <h2>${t('sales')}</h2>
-      ${cloudSalesTable(cloudSummaryRows())}
-    </section>`;
+      ${cloudSalesTable(items)}
+    </section>` : '';
+  return `${head}${offlineNote}${stats}${week}${table}${showEmployees ? cloudEmployeeCard(items) : ''}`;
 }
 function wireCloudDashboard() {
   if (!state.dashboard || !state.cloudSummaries) {
-    Promise.all([loadDashboard(), loadCloudSummaries()]).then(() => render()).catch((e) => toast(e.message, true));
+    Promise.all([loadDashboard(), loadCloudSummaries()]).then(() => render()).catch((e) => {
+      toast(e.message, true); state.dashboard = state.dashboard || {}; state.cloudSummaries = state.cloudSummaries || []; render();
+    });
     return;
   }
+  wireCloudEmployeeClicks();
   document.getElementById('dash-apply')?.addEventListener('click', async () => {
     state.range.from = document.getElementById('dash-from').value || todayStr();
     state.range.to = document.getElementById('dash-to').value || todayStr();
@@ -5134,6 +5437,51 @@ function wireCloudSales() {
     state.range.to = document.getElementById('sale-to').value || todayStr();
     render();
   });
+}
+// Online Smart Center for Windows-app stores: a short summary made only from
+// the daily rows, so it works from the device copy too.
+function viewCloudSmart() {
+  const L = setupText;
+  const list = state.cloudSummaries || [];
+  const todayStart = Math.floor((Date.now() + CLOUD_TZ) / CLOUD_DAY) * CLOUD_DAY;
+  const fromDay = new Date(todayStart - 6 * CLOUD_DAY).toISOString().slice(0, 10);
+  const toDay = new Date(todayStart).toISOString().slice(0, 10);
+  const rows = list.filter((r) => r.day >= fromDay && r.day <= toDay);
+  const days = rows.filter((r) => (Number(r.sales_count) || 0) > 0 || (Number(r.total) || 0) > 0);
+  // Count from the rows, so Smart Center works even when dashboard totals are off.
+  const count = rows.reduce((sum, r) => sum + (Number(r.sales_count) || 0), 0);
+  const total = rows.reduce((sum, r) => sum + (Number(r.total) || 0), 0);
+  const refunds = rows.reduce((sum, r) => sum + (Number(r.refunds) || 0), 0);
+  const netOf = (r) => (Number(r.total) || 0) - (Number(r.refunds) || 0);
+  const best = days.slice().sort((a, b) => netOf(b) - netOf(a))[0];
+  const avgDay = days.length ? Math.round(days.reduce((sum, r) => sum + netOf(r), 0) / days.length) : 0;
+  const showEmployees = onlineOpt('employees');
+  const emps = showEmployees ? cloudEmployeesFromRows(rows) : [];
+  const top = emps[0];
+  const hourTotals = Array.from({ length: 24 }, () => 0);
+  for (const r of rows) if (Array.isArray(r.hours) && r.hours.length === 24) for (let i = 0; i < 24; i++) hourTotals[i] += Number(r.hours[i]) || 0;
+  const busyHour = hourTotals.some((v) => v > 0) ? hourTotals.indexOf(Math.max(...hourTotals)) : -1;
+  const avgSale = count ? Math.round(total / count) : 0;
+  const returnRate = total ? Math.round((refunds / total) * 1000) / 10 : 0;
+  const card = (label, value, sub = '') => `<div class="stat"><div class="k">${esc(label)}</div><div class="v">${value}</div>${sub ? `<div class="k">${sub}</div>` : ''}</div>`;
+  const offlineNote = state.cloudOffline ? `<div class="card" style="margin-bottom:12px"><p class="muted" style="margin:0">${L('تعرض الصفحة نسخة محفوظة على هذا الجهاز. يتم التحديث تلقائياً عند توفر الإنترنت.', 'This page shows a saved copy on this device. It updates by itself when the internet is available.')}</p></div>` : '';
+  return `${pageHead(L('المركز الذكي', 'Smart Center'))}${offlineNote}
+    <div class="stats">
+      ${card(L('أفضل يوم', 'Best day'), best ? signedSar(netOf(best)) : '-', best ? esc(best.day) : '')}
+      ${card(L('المتوسط اليومي', 'Daily average'), signedSar(avgDay))}
+      ${card(L('متوسط الفاتورة', 'Avg sale'), sar(avgSale))}
+      ${card(L('نسبة المرتجعات', 'Return rate'), `${returnRate}%`)}
+      ${showEmployees ? card(L('أعلى موظف', 'Top employee'), top ? esc(top.name) : '-', top ? money(top.total) : '') : ''}
+      ${card(L('أكثر ساعة', 'Busiest hour'), busyHour >= 0 ? `${String(busyHour).padStart(2, '0')}:00` : '-')}
+    </div>
+    ${showEmployees ? cloudEmployeeCard(rows) : ''}`;
+}
+function wireCloudSmart() {
+  if (!state.cloudSummaries) {
+    loadCloudSummaries().then(() => render()).catch((e) => { state.cloudSummaries = []; toast(e.message, true); render(); });
+    return;
+  }
+  wireCloudEmployeeClicks();
 }
 
 function wireDashboard() {
@@ -5954,6 +6302,13 @@ function reportCell(key, value) {
 }
 async function loadReport() {
   const from = dayStart(state.reportRange.from), to = dayEnd(state.reportRange.to);
+  if (state.onlineReadOnly && !onlineOpt('reports'))
+    throw new Error(state.lang === 'ar' ? 'التقارير غير مفعّلة لهذا المتجر.' : 'Reports are not enabled for this store.');
+  if (state.onlineReadOnly && onlineOpt('offline_cache')) {
+    if (!state.cloudSummaries) await loadCloudSummaries();
+    state.reportRows = cloudReportFromRows(state.reportKind, from, to);
+    return;
+  }
   state.reportRows = await api('GET', `/api/reports?kind=${state.reportKind}&from=${from}&to=${to}&branch=${state.branchId}`);
 }
 function viewReportsPro() {
@@ -6534,7 +6889,11 @@ render = function () {
     if (state.user?.employeeId) return;
     if (state.view === 'sales') wireCloudSales();
     else if (state.view === 'reports') wireReportsPro();
+    else if (state.view === 'insights') wireCloudSmart();
     else if (state.view === 'dashboard') wireCloudDashboard();
+    // No visible section still syncs the saved copy, so switched-off fields are
+    // removed from the device.
+    else if (state.view === 'none' && onlineOpt('offline_cache') && !state.cloudSummaries) loadCloudSummaries().catch(() => {});
     return;
   }
   document.querySelector('.workspace')?.classList.toggle('pos-wide', state.view === 'pos');

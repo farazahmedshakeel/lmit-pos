@@ -87,16 +87,32 @@ test('platform admin creates a store account and the owner can sign in', async (
       name: 'Test Store', slug: 'test-store', owner: 'Owner', email: 'owner@store.local', phone: '',
       amount: 25000, plan: 'Standard', category: 'supermarket', subscription_ends_at: '2027-01-30',
       features: ['dashboard', 'pos'], password: 'secret123',
+      online: { smart: true, offline_cache: true, employees: false },
     });
     assert.equal(created.status, 201, JSON.stringify(created.data));
     assert.equal(created.data.tenant.slug, 'test-store');
     assert.equal(created.data.tenant.amount, 25000);
     assert.equal(created.data.tenant.category, 'supermarket');
     assert.equal(created.data.password, 'secret123');
+    assert.equal(created.data.tenant.online.smart, true);
+    assert.equal(created.data.tenant.online.offline_cache, true);
+    assert.equal(created.data.tenant.online.employees, false);
+    assert.equal(created.data.tenant.online.totals, true, 'online switches not set keep their default');
 
     const list = await call('GET', '/api/admin/tenants');
     assert.equal(list.status, 200);
     assert.ok(list.data.tenants.some((t) => t.slug === 'test-store'));
+    assert.ok(list.data.onlineOptionDefs.some((o) => o.key === 'offline_cache'), 'the admin gets the online switch list');
+
+    // The platform admin can turn each online dashboard part on or off per store.
+    const toggled = await call('POST', `/api/admin/tenants/${created.data.tenant.id}/online`, {
+      online: { totals: false, sales_table: true, reports: false, employees: true, smart: false, offline_cache: true },
+    });
+    assert.equal(toggled.status, 200, JSON.stringify(toggled.data));
+    assert.equal(toggled.data.tenant.online.totals, false);
+    assert.equal(toggled.data.tenant.online.reports, false);
+    assert.equal(toggled.data.tenant.online.employees, true);
+    assert.equal(toggled.data.tenant.online.offline_cache, true);
 
     // Updating the subscription also uses the numeric amount check.
     const updated = await call('POST', `/api/admin/tenants/${created.data.tenant.id}/subscription`, {

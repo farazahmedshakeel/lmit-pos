@@ -30,7 +30,7 @@ async function makeStore(dir, name, category) {
   }
   const login = await call('POST', '/api/login', { identifier: 'owner@store.local', secret: 'secret123' });
   assert.equal(login.status, 200, JSON.stringify(login.data));
-  return { sqlite, pos, call };
+  return { sqlite, pos, call, getCookie: () => cookie };
 }
 
 const DAY = '2026-12-23';
@@ -200,6 +200,106 @@ test('cloud store never creates accounts from the public page; the platform admi
     assert.equal(r.data.employee, null);
   } finally {
     if (sqlite) sqlite.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('daily summaries carry employees, sync incrementally and follow the admin online switches', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-online-emp-'));
+  let store;
+  try {
+    store = await makeStore(dir, 'market', 'supermarket');
+    const { call } = store;
+    const day1 = '2026-12-22', day2 = '2026-12-23';
+    const empA = { name: 'Ahmad', count: 2, total: 2000, last_ts: Date.parse('2026-12-22T10:15:00Z') };
+    const empB = { name: 'Sara', count: 1, total: 500, last_ts: Date.parse('2026-12-22T11:00:00Z') };
+    let r = await call('POST', '/api/sync/summary', {
+      day: day1, sales_count: 3, gross: 3000, net: 2609, vat: 391, total: 2500, cash: 2500, employees: [empA, empB],
+    });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.summary.employees.length, 2);
+    r = await call('POST', '/api/sync/summary', {
+      day: day2, sales_count: 1, gross: 1000, net: 870, vat: 130, total: 1000, cash: 1000, hours: Array.from({ length: 24 }, (_, i) => (i === 9 ? 1000 : 0)),
+      employees: [{ name: 'Ahmad', count: 1, total: 1000, last_ts: Date.parse('2026-12-23T09:00:00Z') }, { name: '', count: 999, total: 999 }],
+    });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.summary.employees.length, 2, 'bad employee rows are kept inside the same small list');
+    assert.equal(r.data.summary.employees[1].name, 'owner', 'a missing name falls back to owner');
+
+    const full = await call('GET', '/api/sync/summary');
+    assert.equal(full.status, 200);
+    assert.equal(full.data.summaries.length, 2);
+    assert.equal(full.data.summaries.find((x) => x.day === day1).employees.length, 2);
+    assert.ok(full.data.serverTime > 0);
+
+    // Incremental sync sends only the day that changed after the marker.
+    await new Promise((resolve) => setTimeout(resolve, 8));
+    r = await call('POST', '/api/sync/summary', {
+      day: day2, sales_count: 2, gross: 2000, net: 1740, vat: 260, total: 2000, cash: 2000, hours: Array.from({ length: 24 }, (_, i) => (i === 9 ? 2000 : 0)),
+      employees: [{ name: 'Ahmad', count: 2, total: 2000, last_ts: Date.parse('2026-12-23T12:00:00Z') }],
+    });
+    assert.equal(r.status, 200);
+    const inc = await call('GET', `/api/sync/summary?since=${full.data.serverTime}`);
+    assert.equal(inc.status, 200);
+    assert.equal(inc.data.summaries.length, 1, 'only the changed day is sent');
+    assert.equal(inc.data.summaries[0].day, day2);
+    assert.equal(inc.data.summaries[0].total, 2000);
+
+    // The dashboard aggregates employee days from the same summary rows.
+    r = await call('GET', `/api/dashboard?from=${FROM - 86400000}&to=${TO}`);
+    assert.equal(r.status, 200);
+    const ahmad = r.data.employees.find((e) => e.name === 'Ahmad');
+    assert.ok(ahmad, 'Ahmad is listed');
+    assert.equal(ahmad.count, 4);
+    assert.equal(ahmad.total, 4000);
+    assert.equal(ahmad.days.length, 2);
+    assert.equal(ahmad.days[0].day, day2, 'latest day comes first');
+    assert.equal(ahmad.last_ts, Date.parse('2026-12-23T12:00:00Z'));
+
+    // Admin online switches are enforced by the server per store.
+    const rawFetch = (url, online) => store.pos.fetch(new Request(`https://store.test${url}`, {
+      headers: { cookie: store.getCookie(), 'x-tenant-online': JSON.stringify(online) },
+    }));
+    let res = await rawFetch('/api/state', { totals: false, sales_table: true, reports: false, employees: false, smart: true, offline_cache: true });
+    let stateData = await res.json();
+    assert.equal(stateData.onlineOptions.totals, false);
+    assert.equal(stateData.onlineOptions.reports, false);
+    assert.equal(stateData.onlineOptions.employees, false);
+    assert.equal(stateData.onlineOptions.smart, true);
+    assert.equal(stateData.onlineOptions.offline_cache, true);
+    assert.equal(stateData.onlineOptions.sales_table, true);
+
+    res = await rawFetch(`/api/dashboard?from=${FROM}&to=${TO}`, { totals: false, sales_table: true, reports: false, employees: false, smart: true, offline_cache: true });
+    const dash = await res.json();
+    assert.deepEqual(dash.totals, {}, 'totals are hidden when the admin turns them off');
+    assert.deepEqual(dash.employees, [], 'employee names are hidden when the admin turns them off');
+
+    res = await rawFetch(`/api/reports?kind=sales_daily&from=${FROM}&to=${TO}`, { reports: false });
+    assert.equal(res.status, 403);
+    assert.equal((await res.json()).error.code, 'feature_disabled');
+
+    res = await rawFetch('/api/sync/summary', { employees: false });
+    const hidden = await res.json();
+    assert.ok(hidden.summaries.length > 0);
+    assert.ok(hidden.summaries.every((x) => x.employees === undefined), 'employee rows are removed from the summary when off');
+    res = await rawFetch('/api/sync/summary', { employees: true });
+    const shown = await res.json();
+    assert.ok(shown.summaries.some((x) => Array.isArray(x.employees) && x.employees.length), 'employee rows stay when on');
+
+    // Switched-off sections get no figures in the summary either. The day and
+    // sync marker stay, so incremental sync and saved copies still line up.
+    res = await rawFetch('/api/sync/summary', { totals: false, sales_table: false, reports: false, smart: false, employees: true, offline_cache: true });
+    const onlyEmployees = await res.json();
+    assert.ok(onlyEmployees.summaries.length > 0);
+    assert.ok(onlyEmployees.summaries.every((x) => x.day && x.updatedAt > 0), 'day and sync marker stay');
+    assert.ok(onlyEmployees.summaries.every((x) => x.total === undefined && x.gross === undefined && x.hours === undefined), 'sales figures are removed when their sections are off');
+    assert.ok(onlyEmployees.summaries.some((x) => Array.isArray(x.employees) && x.employees.length), 'employee rows stay when only employees is on');
+    res = await rawFetch('/api/sync/summary', { totals: false, sales_table: false, reports: false, smart: true, employees: false });
+    const smartOnly = await res.json();
+    assert.ok(smartOnly.summaries.some((x) => x.total !== undefined && Array.isArray(x.hours)), 'Smart Center keeps its fields when on');
+    assert.ok(smartOnly.summaries.every((x) => x.vat === undefined && x.employees === undefined), 'fields of off sections are removed');
+  } finally {
+    if (store) store.sqlite.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

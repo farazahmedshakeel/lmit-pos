@@ -174,6 +174,7 @@ CREATE TABLE IF NOT EXISTS print_jobs(
 CREATE TABLE IF NOT EXISTS cloud_summaries(
   day TEXT PRIMARY KEY, updated_at INTEGER NOT NULL, payload TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_cloud_summaries_updated ON cloud_summaries(updated_at);
 CREATE TABLE IF NOT EXISTS devices(
   id INTEGER PRIMARY KEY AUTOINCREMENT, device_id TEXT NOT NULL UNIQUE, name TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'pending', requested_at INTEGER NOT NULL, approved_at INTEGER,
@@ -228,6 +229,45 @@ const FEATURE_DEFS = [
 ];
 const FEATURE_KEYS = FEATURE_DEFS.map((f) => f.key);
 const DEFAULT_FEATURE_KEYS = FEATURE_DEFS.filter((f) => !f.defaultOff).map((f) => f.key);
+// Platform admin switches for what the owner sees on the read-only online
+// dashboard for Windows-app stores. Each store keeps its own list.
+const ONLINE_OPTION_DEFS = [
+  { key: 'totals', label: 'Dashboard totals and 7-day chart' },
+  { key: 'sales_table', label: 'Daily sales table and sales page' },
+  { key: 'reports', label: 'Reports page' },
+  { key: 'employees', label: 'Employees, names and employee sales' },
+  { key: 'smart', label: 'Smart Center', defaultOff: true },
+  { key: 'offline_cache', label: 'Offline copy on the device and incremental sync', defaultOff: true },
+];
+const ONLINE_OPTION_KEYS = ONLINE_OPTION_DEFS.map((o) => o.key);
+function cleanOnlineOptions(value) {
+  const raw = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  const out = {};
+  for (const def of ONLINE_OPTION_DEFS) out[def.key] = typeof raw[def.key] === 'boolean' ? raw[def.key] : !def.defaultOff;
+  return out;
+}
+function tenantOnline(raw) {
+  if (raw === null || raw === undefined || raw === '') return cleanOnlineOptions({});
+  try { return cleanOnlineOptions(JSON.parse(raw)); } catch { return cleanOnlineOptions({}); }
+}
+// Online summary fields follow the admin switches, so a section that is off
+// gets no figures from the server and nothing new is saved on the device.
+const SUMMARY_FIELDS = {
+  totals: ['currency', 'sales_count', 'gross', 'discount', 'net', 'vat', 'total', 'cash', 'card', 'other', 'refunds', 'returns_count', 'expenses', 'items_sold'],
+  sales_table: ['currency', 'sales_count', 'gross', 'discount', 'net', 'vat', 'total', 'cash', 'card', 'other', 'refunds', 'returns_count', 'expenses', 'items_sold', 'avg_sale'],
+  reports: ['currency', 'sales_count', 'gross', 'discount', 'net', 'vat', 'total', 'cash', 'card', 'other', 'refunds', 'returns_count', 'expenses', 'items_sold', 'avg_sale'],
+  smart: ['currency', 'sales_count', 'total', 'refunds'],
+};
+function onlineSummaryRow(day, updatedAt, data, opts) {
+  if (!opts) return { day, updatedAt, ...data };
+  const keep = new Set();
+  for (const key of Object.keys(SUMMARY_FIELDS)) if (opts[key] === true) for (const f of SUMMARY_FIELDS[key]) keep.add(f);
+  const out = { day, updatedAt };
+  for (const f of keep) if (data[f] !== undefined) out[f] = data[f];
+  if (opts.smart === true && Array.isArray(data.hours)) out.hours = data.hours;
+  if (opts.employees === true && Array.isArray(data.employees)) out.employees = data.employees;
+  return out;
+}
 
 // Permissions are additive per employee. Roles are presets the owner can adjust.
 const PERMISSIONS = [
@@ -362,6 +402,7 @@ async function tenantRequest(env, request, url, slug, apiPath) {
   headers.set('x-tenant-plan', encodeURIComponent(tenant.plan || ''));
   headers.set('x-tenant-expires', tenant.subscription_ends_at ? String(tenant.subscription_ends_at) : '');
   headers.set('x-tenant-category', encodeURIComponent(tenant.category || ''));
+  headers.set('x-tenant-online', JSON.stringify(tenantOnline(tenant.online_opts)));
   const stub = env.POS.get(env.POS.idFromName(tenant.do_name));
   return secureResponse(await stub.fetch(new Request(target.toString(), { method: request.method, headers, body: request.body, duplex: 'half' })));
 }
@@ -1639,6 +1680,7 @@ export class Pos extends DurableObject {
         businessCategory,
         needsDesktop: needsDesktopApp(businessCategory, productCount),
         onlineReadOnly: readOnlyOnline,
+        onlineOptions: this.onlineOptions(request),
         features: raw === null ? null : raw.split(',').filter(Boolean),
         subscription,
         csrf: user?.csrf || '',
@@ -2344,7 +2386,7 @@ export class Pos extends DurableObject {
     // ---------- dashboard ----------
     if (path === '/api/dashboard' && method === 'GET') {
       const user = await this.requireUser(request, 'reports.view');
-      return json(this.dashboard(user, url));
+      return json(this.dashboard(user, url, this.onlineOptions(request)));
     }
 
     if (path === '/api/insights' && method === 'GET') {
@@ -3093,8 +3135,21 @@ export class Pos extends DurableObject {
     if (path === '/api/sync/summary') {
       const user = await this.requireUser(request, 'reports.view');
       if (method === 'GET') {
-        const rows = this.all('SELECT day,updated_at,payload FROM cloud_summaries ORDER BY day DESC LIMIT 31');
-        return json({ summaries: rows.map((r) => { let data = {}; try { data = JSON.parse(r.payload); } catch { data = {}; } return { day: r.day, updatedAt: r.updated_at, ...data }; }) });
+        const opts = this.onlineOptions(request);
+        const since = Math.max(0, Number(url.searchParams.get('since')) || 0);
+        // Incremental sync: with ?since=<updatedAt> only the days changed after
+        // the device copy are sent, so the online page does not read every row.
+        const rows = since
+          ? this.all('SELECT day,updated_at,payload FROM cloud_summaries WHERE updated_at>? ORDER BY updated_at, day LIMIT 400', since)
+          : this.all('SELECT day,updated_at,payload FROM cloud_summaries ORDER BY day DESC LIMIT 400');
+        return json({
+          since, serverTime: Date.now(),
+          summaries: rows.map((r) => {
+            let data = {};
+            try { data = JSON.parse(r.payload); } catch { data = {}; }
+            return onlineSummaryRow(r.day, r.updated_at, data, opts);
+          }),
+        });
       }
       if (method === 'POST') {
         const body = await this.readBody(request);
@@ -3102,6 +3157,11 @@ export class Pos extends DurableObject {
         if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw { status: 400, code: 'invalid', message: 'Choose a valid day.' };
         const num = (v) => { const n = Number(v); if (!Number.isFinite(n) || n < 0 || n > 1e12) throw { status: 400, code: 'invalid', message: 'Summary value is out of range.' }; return Math.round(n); };
         const hours = Array.isArray(body.hours) ? body.hours.slice(0, 24).map(num) : [];
+        const stamp = (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 && n < 4e12 ? Math.round(n) : 0; };
+        const employees = Array.isArray(body.employees) ? body.employees.slice(0, 60).map((e) => ({
+          name: String(e?.name || 'owner').trim().slice(0, 80) || 'owner',
+          count: num(e?.count ?? 0), total: num(e?.total ?? 0), last_ts: stamp(e?.last_ts),
+        })) : [];
         const payload = {
           currency: String(body.currency || 'SAR').slice(0, 12),
           sales_count: num(body.sales_count), gross: num(body.gross), discount: num(body.discount ?? 0),
@@ -3111,6 +3171,7 @@ export class Pos extends DurableObject {
           expenses: num(body.expenses ?? 0), items_sold: num(body.items_sold ?? 0),
           avg_sale: num(body.avg_sale ?? 0), cashiers: num(body.cashiers ?? 0),
           ...(hours.length === 24 ? { hours } : {}),
+          ...(employees.length ? { employees } : {}),
         };
         this.sql.exec('INSERT INTO cloud_summaries(day,updated_at,payload) VALUES(?,?,?) ON CONFLICT(day) DO UPDATE SET updated_at=excluded.updated_at,payload=excluded.payload',
           day, Date.now(), JSON.stringify(payload));
@@ -3137,7 +3198,7 @@ export class Pos extends DurableObject {
     }
     if (path === '/api/reports' && method === 'GET') {
       const user = await this.requireUser(request, 'reports.view');
-      return json(this.reportData(user, url));
+      return json(this.reportData(user, url, this.onlineOptions(request)));
     }
 
     return bad(404, 'not_found', 'Unknown API route.');
@@ -3366,6 +3427,12 @@ export class Pos extends DurableObject {
     if (this.env.LOCAL_POS === '1') return false;
     return isDesktopCategory((this.getSetting('tenant_meta') || {}).category || '');
   }
+  onlineOptions(request) {
+    let raw = null;
+    try { raw = JSON.parse(request.headers.get('x-tenant-online') || 'null'); } catch { raw = null; }
+    if (!raw || typeof raw !== 'object') return null;
+    return cleanOnlineOptions(raw);
+  }
   cloudSummaries() {
     return this.all('SELECT day,updated_at,payload FROM cloud_summaries ORDER BY day').map((r) => {
       let data = {};
@@ -3373,7 +3440,9 @@ export class Pos extends DurableObject {
       return { day: r.day, updatedAt: r.updated_at, ...data };
     });
   }
-  cloudDashboard(url) {
+  cloudDashboard(url, opts = null) {
+    const showTotals = !opts || opts.totals !== false;
+    const showEmployees = !opts || opts.employees !== false;
     const TZ = 3 * 3600_000, DAY = 86_400_000;
     const to = Number(url.searchParams.get('to')) || Date.now() + 1;
     const from = Number(url.searchParams.get('from')) || (to - DAY);
@@ -3381,10 +3450,10 @@ export class Pos extends DurableObject {
     const fromDay = dayOf(from), toDay = dayOf(to);
     const list = this.cloudSummaries();
     const byDay = new Map(list.map((r) => [r.day, r]));
+    const rangeRows = list.filter((r) => r.day >= fromDay && r.day <= toDay);
     const totals = { count: 0, gross: 0, discount: 0, total: 0, net: 0, vat: 0, cash: 0, card: 0, other: 0,
       returns: 0, returnCount: 0, expenses: 0, itemsSold: 0, profit: 0, refundsCash: 0, refundsCard: 0, refundsAccount: 0 };
-    for (const r of list) {
-      if (r.day < fromDay || r.day > toDay) continue;
+    for (const r of rangeRows) {
       totals.count += Number(r.sales_count) || 0;
       totals.gross += Number(r.gross) || 0;
       totals.discount += Number(r.discount) || 0;
@@ -3409,16 +3478,34 @@ export class Pos extends DurableObject {
       days.push({ date: key, count: Number(row?.sales_count) || 0, total: (Number(row?.total) || 0) - (Number(row?.refunds) || 0),
         items: Number(row?.items_sold) || 0, expenses: Number(row?.expenses) || 0 });
     }
+    const empMap = new Map();
+    for (const r of rangeRows) {
+      for (const e of Array.isArray(r.employees) ? r.employees : []) {
+        const name = String(e?.name || '').trim().slice(0, 80) || 'owner';
+        const count = Number(e.count) || 0, total = Number(e.total) || 0, last = Number(e.last_ts) || 0;
+        const row = empMap.get(name) || { name, count: 0, total: 0, last_ts: 0, days: [] };
+        row.count += count; row.total += total; if (last > row.last_ts) row.last_ts = last;
+        row.days.push({ day: r.day, count, total, last_ts: last });
+        empMap.set(name, row);
+      }
+    }
+    const employees = showEmployees ? [...empMap.values()].map((e) => ({
+      ...e, avg_sale: e.count ? Math.round(e.total / e.count) : 0,
+      days: e.days.sort((a, b) => (a.day < b.day ? 1 : -1)),
+    })).sort((a, b) => b.total - a.total) : [];
+    const visibleTotals = showTotals ? totals : {};
     const branch = this.defaultBranch() || { id: 1, name: '' };
     return {
-      from, to, branch: { id: branch.id, name: branch.name || '' }, totals, cloud: true,
-      byPayment: [['cash', totals.cash], ['card', totals.card], ['other', totals.other]]
-        .filter(([, total]) => total > 0).map(([method, total]) => ({ method, count: 0, total })),
+      from, to, branch: { id: branch.id, name: branch.name || '' }, totals: visibleTotals, cloud: true,
+      byPayment: showTotals ? [['cash', totals.cash], ['card', totals.card], ['other', totals.other]]
+        .filter(([, total]) => total > 0).map(([method, total]) => ({ method, count: 0, total })) : [],
       top: [], recent: [], lowStock: [], expiring: [], customerBalance: 0, supplierBalance: 0,
-      days, session: null, branches: this.all('SELECT id,name FROM branches WHERE active=1 ORDER BY id'),
+      days: showTotals ? days : [], employees, session: null, branches: this.all('SELECT id,name FROM branches WHERE active=1 ORDER BY id'),
     };
   }
-  cloudReport(kind, from, to) {
+  cloudReport(kind, from, to, opts = null) {
+    if (opts && opts.reports === false)
+      throw { status: 403, code: 'feature_disabled', message: 'Reports are not enabled for this store.' };
     const TZ = 3 * 3600_000;
     const dayOf = (ts) => new Date(Number(ts) + TZ).toISOString().slice(0, 10);
     const fromDay = dayOf(from), toDay = dayOf(to);
@@ -3450,8 +3537,8 @@ export class Pos extends DurableObject {
     return { ...base, rows: [], total: 0 };
   }
 
-  dashboard(user, url) {
-    if (this.cloudSalesOnly()) return this.cloudDashboard(url);
+  dashboard(user, url, opts = null) {
+    if (this.cloudSalesOnly()) return this.cloudDashboard(url, opts);
     const branch = this.branchFor(user, url.searchParams.get('branch'));
     const to = Number(url.searchParams.get('to')) || Date.now() + 1;
     const from = Number(url.searchParams.get('from')) || (to - 24 * 3600_000);
@@ -3550,12 +3637,12 @@ export class Pos extends DurableObject {
     };
   }
 
-  reportData(user, url) {
+  reportData(user, url, opts = null) {
     const kind = url.searchParams.get('kind') || 'sales_daily';
     const branch = this.branchFor(user, url.searchParams.get('branch'));
     const to = Number(url.searchParams.get('to')) || Date.now() + 1;
     const from = Number(url.searchParams.get('from')) || (to - 30 * 24 * 3600_000);
-    if (this.cloudSalesOnly()) return this.cloudReport(kind, from, to);
+    if (this.cloudSalesOnly()) return this.cloudReport(kind, from, to, opts);
     const scope = 's.ts BETWEEN ? AND ? AND s.status=\'completed\' AND s.kind=\'sale\' AND s.branch_id=?';
     const base = { kind, from, to, branch: branch.name };
     const rows = (() => {
@@ -4041,6 +4128,7 @@ function tenantSummary(tenant) {
     ...tenant,
     sub_number: tenant.sub_number || (tenant.id ? subscriptionNumber(tenant.id) : ''),
     features,
+    online: tenantOnline(tenant.online_opts),
     expired: subscriptionExpired(tenant),
     days_left: daysLeft,
   };
@@ -4062,6 +4150,7 @@ export class Platform extends DurableObject {
       if (!cols.includes('phone')) this.sql.exec("ALTER TABLE tenants ADD COLUMN phone TEXT NOT NULL DEFAULT ''");
       if (!cols.includes('amount')) this.sql.exec('ALTER TABLE tenants ADD COLUMN amount INTEGER NOT NULL DEFAULT 0');
       if (!cols.includes('category')) this.sql.exec("ALTER TABLE tenants ADD COLUMN category TEXT NOT NULL DEFAULT ''");
+      if (!cols.includes('online_opts')) this.sql.exec('ALTER TABLE tenants ADD COLUMN online_opts TEXT');
       this.sql.exec("UPDATE tenants SET sub_number = 'SUB-' || printf('%06d', id) WHERE sub_number IS NULL OR sub_number = ''");
       this.sql.exec(
         `INSERT OR IGNORE INTO tenants(slug,name,owner,do_name,active,created_at)
@@ -4129,7 +4218,7 @@ export class Platform extends DurableObject {
     return user;
   }
   async resolveTenant(slug) {
-    const row = this.one('SELECT slug,name,owner,email,plan,subscription_ends_at,do_name,active,features,sub_number,category FROM tenants WHERE slug=?', String(slug));
+    const row = this.one('SELECT slug,name,owner,email,plan,subscription_ends_at,do_name,active,features,sub_number,category,online_opts FROM tenants WHERE slug=?', String(slug));
     return row || null;
   }
   async fetch(request) {
@@ -4168,6 +4257,7 @@ export class Platform extends DurableObject {
         authed: !!user,
         username: user ? String(account?.username || '') : '',
         featureDefs: FEATURE_DEFS,
+        onlineOptionDefs: ONLINE_OPTION_DEFS,
       });
     }
 
@@ -4221,9 +4311,9 @@ export class Platform extends DurableObject {
     }
 
     if (method === 'GET' && path === '/api/admin/tenants') {
-      const tenants = this.all('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,sub_number,created_at,category FROM tenants ORDER BY id')
+      const tenants = this.all('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,sub_number,created_at,category,online_opts FROM tenants ORDER BY id')
         .map(tenantSummary);
-      return json({ tenants, featureDefs: FEATURE_DEFS });
+      return json({ tenants, featureDefs: FEATURE_DEFS, onlineOptionDefs: ONLINE_OPTION_DEFS });
     }
     if (method === 'POST' && path === '/api/admin/tenants') {
       const body = await this.readBody(request);
@@ -4243,16 +4333,17 @@ export class Platform extends DurableObject {
       const endsAt = subscriptionEnd(body.subscription_ends_at);
       if (!endsAt) throw { status: 400, code: 'invalid_subscription', message: 'Choose a valid subscription end date.' };
       const features = cleanFeatureList(body.features);
+      const online = cleanOnlineOptions(body.online);
       let password = body.password ? this.vStr(body.password, 'Password', { max: 200 }) : '';
       if (password && password.length < 8) throw { status: 400, code: 'weak_password', message: 'Use at least 8 characters.' };
       if (!password) password = newPassword();
       const doName = `tenant-${crypto.randomUUID()}`;
       const stub = this.env.POS.get(this.env.POS.idFromName(doName));
       await stub.adminInit({ password, name, email, category });
-      const id = this.run('INSERT INTO tenants(slug,name,owner,email,phone,plan,amount,subscription_ends_at,do_name,active,features,sub_number,created_at,category) VALUES(?,?,?,?,?,?,?,?,?,1,?,?,?,?)',
-        slug, name, owner, email, phone, plan, amount, endsAt, doName, JSON.stringify(features), subscriptionNumber(0), Date.now(), category);
+      const id = this.run('INSERT INTO tenants(slug,name,owner,email,phone,plan,amount,subscription_ends_at,do_name,active,features,sub_number,created_at,category,online_opts) VALUES(?,?,?,?,?,?,?,?,?,1,?,?,?,?,?)',
+        slug, name, owner, email, phone, plan, amount, endsAt, doName, JSON.stringify(features), subscriptionNumber(0), Date.now(), category, JSON.stringify(online));
       this.sql.exec('UPDATE tenants SET sub_number=? WHERE id=?', subscriptionNumber(id), id);
-      const tenant = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,sub_number,created_at,category FROM tenants WHERE id=?', id);
+      const tenant = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,sub_number,created_at,category,online_opts FROM tenants WHERE id=?', id);
       return json({ tenant: tenantSummary({ ...tenant, features }), password }, 201);
     }
 
@@ -4302,7 +4393,7 @@ export class Platform extends DurableObject {
       const result = await stub.adminClearProducts();
       return json({ ok: true, ...result });
     }
-    const tenantAction = /^\/api\/admin\/tenants\/(\d+)\/(password|active|backup|features|subscription|account)$/.exec(path);
+    const tenantAction = /^\/api\/admin\/tenants\/(\d+)\/(password|active|backup|features|subscription|account|online)$/.exec(path);
     if (tenantAction) {
       const tenant = this.one('SELECT * FROM tenants WHERE id=?', Number(tenantAction[1]));
       if (!tenant) throw { status: 404, code: 'not_found', message: 'Store not found.' };
@@ -4317,7 +4408,7 @@ export class Platform extends DurableObject {
         const phone = body.phone === undefined ? (tenant.phone || '') : this.vStr(body.phone, 'Phone', { max: 30 });
         await stub.adminSetAccount({ name, email });
         this.sql.exec('UPDATE tenants SET name=?, owner=?, email=?, phone=? WHERE id=?', name, owner, email, phone, tenant.id);
-        const updated = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,sub_number,created_at,category FROM tenants WHERE id=?', tenant.id);
+        const updated = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,sub_number,created_at,category,online_opts FROM tenants WHERE id=?', tenant.id);
         return json({ tenant: tenantSummary(updated) });
       }
       if (tenantAction[2] === 'password' && method === 'POST') {
@@ -4338,14 +4429,14 @@ export class Platform extends DurableObject {
           : this.vInt(body.amount, 'Subscription amount', { max: 100_000_000 });
         this.sql.exec('UPDATE tenants SET plan=?, subscription_ends_at=?, phone=?, amount=? WHERE id=?',
           plan, endsAt, phone, amount, tenant.id);
-        const updated = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,sub_number,created_at,category FROM tenants WHERE id=?', tenant.id);
+        const updated = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,sub_number,created_at,category,online_opts FROM tenants WHERE id=?', tenant.id);
         return json({ tenant: tenantSummary(updated) });
       }
       if (tenantAction[2] === 'active' && method === 'POST') {
         const body = await this.readBody(request);
         const active = body.active ? 1 : 0;
         this.sql.exec('UPDATE tenants SET active=? WHERE id=?', active, tenant.id);
-        const updated = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,sub_number,created_at,category FROM tenants WHERE id=?', tenant.id);
+        const updated = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,sub_number,created_at,category,online_opts FROM tenants WHERE id=?', tenant.id);
         return json({ tenant: tenantSummary(updated) });
       }
       if (tenantAction[2] === 'features' && method === 'POST') {
@@ -4353,8 +4444,15 @@ export class Platform extends DurableObject {
         if (!Array.isArray(body.features)) throw { status: 400, code: 'invalid', message: 'Send a feature list.' };
         const features = cleanFeatureList(body.features);
         this.sql.exec('UPDATE tenants SET features=? WHERE id=?', JSON.stringify(features), tenant.id);
-        const updated = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,sub_number,created_at,category FROM tenants WHERE id=?', tenant.id);
+        const updated = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,sub_number,created_at,category,online_opts FROM tenants WHERE id=?', tenant.id);
         return json({ tenant: tenantSummary({ ...updated, features }) });
+      }
+      if (tenantAction[2] === 'online' && method === 'POST') {
+        const body = await this.readBody(request);
+        const online = cleanOnlineOptions(body.online ?? body);
+        this.sql.exec('UPDATE tenants SET online_opts=? WHERE id=?', JSON.stringify(online), tenant.id);
+        const updated = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,sub_number,created_at,category,online_opts FROM tenants WHERE id=?', tenant.id);
+        return json({ tenant: tenantSummary(updated) });
       }
       if (tenantAction[2] === 'backup' && method === 'GET') {
         const backup = await stub.adminBackup();

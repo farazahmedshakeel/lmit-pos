@@ -328,6 +328,10 @@ test('Windows cloud connect pushes the store setup to the online store and sends
     assert.equal(summary.sales_count, 1);
     assert.equal(summary.total, 100);
     assert.equal(summary.currency, 'USD', 'summary uses the store currency');
+    assert.ok(Array.isArray(summary.employees) && summary.employees.length === 1, 'summary carries a small employee list');
+    assert.equal(summary.employees[0].count, 1);
+    assert.equal(summary.employees[0].total, 100);
+    assert.ok(summary.employees[0].last_ts > 0, 'employee row has the last sale time');
 
     // A sale never sends today's summary. Totals go out only at night, on
     // startup catch-up, on retry or by the manual button above.
