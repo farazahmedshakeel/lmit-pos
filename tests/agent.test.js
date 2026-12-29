@@ -173,3 +173,29 @@ test('print agent: unreachable printer returns an error and allows a later retry
   const state = JSON.parse(fs.readFileSync(path.join(tmp, 'jobs.json'), 'utf8'));
   assert.equal(state['job-offline-0001'], undefined);
 });
+
+test('print agent: starts in-process for the desktop app and exposes its config', async (t) => {
+  const { startPrintAgent } = await import('../agent/sns-print-agent.mjs');
+  const agentPort = await freePort();
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sns-agent-inproc-'));
+  const token = 'desktop-token-0123456789abcdef0123456789abcdef';
+  const agent = await startPrintAgent({
+    host: '127.0.0.1', port: agentPort, token,
+    stateFile: path.join(tmp, 'jobs.json'), printerTimeoutMs: 1500,
+  });
+  t.after(async () => {
+    await agent.close();
+    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
+  });
+  assert.equal(agent.url, `http://127.0.0.1:${agentPort}`);
+  assert.equal(agent.token, token);
+  const health = await fetch(`${agent.url}/health`, { headers: { Origin: 'http://127.0.0.1:47821' } });
+  assert.equal(health.status, 200);
+  assert.equal((await health.json()).name, 'sns-print-agent');
+  // The desktop page uses the built-in agent config instead of saved pairing data.
+  globalThis.window = { snsDesktop: { isDesktop: true, printAgent: { url: agent.url, token: agent.token } } };
+  try {
+    const printing = await import('../public/js/printing.js');
+    assert.deepEqual(printing.getAgentConfig(), { url: agent.url, token: agent.token });
+  } finally { delete globalThis.window; }
+});

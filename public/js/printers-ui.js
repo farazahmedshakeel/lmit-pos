@@ -241,6 +241,16 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
 
   function agentModal() {
     const cfg = printing.getAgentConfig ? printing.getAgentConfig() : { url: '', token: '' };
+    if (printing.isDesktop && printing.isDesktop() && cfg.token) {
+      openModal(`<h2>${L('وكيل الطباعة', 'SnS Print Agent')}</h2>
+        <p class="muted" style="font-size:12.5px">${L('وكيل الطباعة يعمل تلقائياً داخل تطبيق SnS PoS. لا يحتاج إلى تثبيت منفصل أو رمز. أضف طابعة الشبكة فقط واستخدم اختبار الاتصال.', 'The print agent runs automatically inside SnS PoS. It needs no separate install and no token. Just add your network printer and use the connection test.')}</p>
+        <p class="muted" style="font-size:12px">${esc(cfg.url)}</p>
+        <div class="row" style="margin-top:12px">
+          <button class="btn grow" id="ag-close">${L('إغلاق', 'Close')}</button>
+        </div>`);
+      document.getElementById('ag-close').addEventListener('click', closeModal);
+      return;
+    }
     openModal(`<h2>${L('وكيل الطباعة', 'SnS Print Agent')}</h2>
       <p class="muted" style="font-size:12.5px">${L('وكيل خفيف يعمل في الخلفية على جهاز Windows ويرسل أوامر ESC/POS إلى طابعات الشبكة. ثبّته من مجلد agent في المشروع ثم أدخل العنوان والرمز هنا.', 'A small background service for Windows that sends ESC/POS to network printers. Install it from the agent folder in the project, then enter its address and token here.')}</p>
       <label class="field"><span>${L('عنوان الوكيل المحلي', 'Local agent address')}</span><input id="ag-url" dir="ltr" value="${esc(cfg.url)}" placeholder="http://127.0.0.1:17890"></label>

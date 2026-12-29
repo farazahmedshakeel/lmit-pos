@@ -15,6 +15,12 @@ import { isAndroid as isAndroidDevice, printHtml as androidPrintHtml, receiptPri
 const AGENT_KEY = 'pos_print_agent';
 
 export function getAgentConfig() {
+  // The Windows desktop app runs the print agent inside itself and gives the
+  // page its address and token, so no pairing steps are needed there.
+  const builtIn = typeof window !== 'undefined' && window.snsDesktop ? window.snsDesktop.printAgent : null;
+  if (builtIn && builtIn.url) {
+    return { url: String(builtIn.url).replace(/\/+$/, ''), token: String(builtIn.token || '') };
+  }
   try {
     const saved = JSON.parse(localStorage.getItem(AGENT_KEY) || '{}');
     return {

@@ -74,6 +74,14 @@ the printer and shown in the list.
 
 Folder: `agent/`
 
+In the Windows desktop app, `desktop/main.js` imports `startPrintAgent()` from
+`sns-print-agent.mjs` and starts the agent inside Electron when the app opens.
+The agent uses `127.0.0.1:17890` (or a free local port if it is busy), creates
+its token once in `<dataDir>/config/print-agent.json`, and the POS page reads
+the address and token through `window.snsDesktop.printAgent`. No separate
+install, scheduled task or token entry is needed on desktop. The installed
+exe includes `desktop/agent/sns-print-agent.mjs`.
+
 - `sns-print-agent.mjs` - Node.js 18+, zero dependencies, HTTP server bound to
   `127.0.0.1:17890` only.
 - `install-windows.ps1` - copies files to `%LOCALAPPDATA%\SnSPrintAgent`,

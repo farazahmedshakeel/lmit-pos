@@ -27,4 +27,10 @@ for (const [from, to] of [['public', 'public'], ['lib', 'lib']]) {
   fs.cpSync(src, dst, { recursive: true });
 }
 
+// Bundle the print agent so the desktop app starts it inside Electron.
+const agentDst = path.join(desktopDir, 'agent');
+fs.rmSync(agentDst, { recursive: true, force: true });
+fs.mkdirSync(agentDst, { recursive: true });
+fs.copyFileSync(path.join(rootDir, 'agent', 'sns-print-agent.mjs'), path.join(agentDst, 'sns-print-agent.mjs'));
+
 console.log('Desktop local assets synced from the existing POS.');

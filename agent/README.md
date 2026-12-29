@@ -5,7 +5,9 @@ macOS and Linux). SnS PoS in Chrome sends structured receipt jobs to the agent
 on `127.0.0.1`, and the agent sends ESC/POS bytes to network thermal printers
 over raw TCP (usually port 9100).
 
-It is not an Electron app and it does not change the POS architecture. It needs
+The Windows desktop app starts this agent inside itself and creates its token
+automatically. Desktop users do not need Node.js, a script, or token entry.
+The standalone install below is only for the browser edition. The agent needs
 Node.js 18 or newer and no npm packages.
 
 ## Install on Windows

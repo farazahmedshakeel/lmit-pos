@@ -39,6 +39,7 @@ try {
       },
       files: [
         'main.js',
+        'agent/**/*',
         'printer-rules.js',
         'preload.cjs',
         'package.json',

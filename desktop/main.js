@@ -4,8 +4,10 @@
 import { app, BrowserWindow, Menu, dialog, shell, ipcMain, net } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { startLocalServer } from './local/server.js';
+import { startPrintAgent } from './agent/sns-print-agent.mjs';
 import { rankPrinters, routePrintJob } from './printer-rules.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -30,6 +32,7 @@ const appTitle = isAdmin ? 'SnS PoS Admin' : isTest ? 'SnS PoS Test' : 'SnS PoS'
 let mainWindow = null;
 let localServer = null;
 let serverClosed = false;
+let printAgent = null;
 
 // Native message boxes and the hidden print window can leave the POS window
 // without keyboard focus on Windows. Put focus back so typed forms keep working.
@@ -54,6 +57,45 @@ function resolveDataDir() {
     } catch { /* try next location */ }
   }
   return path.join(app.getPath('userData'), 'data');
+}
+
+// The print agent runs inside the desktop app. The token is created once and
+// kept in the local data folder, so the user never installs or pairs it.
+function readPrintAgentConfig(dataDir) {
+  const configDir = path.join(dataDir, 'config');
+  const configPath = path.join(configDir, 'print-agent.json');
+  const stateFile = path.join(configDir, 'print-agent-jobs.json');
+  let token = '';
+  try {
+    const saved = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    if (typeof saved?.token === 'string' && saved.token.length >= 16) token = saved.token;
+  } catch { /* first run */ }
+  if (!token) {
+    token = crypto.randomBytes(24).toString('hex');
+    try {
+      fs.mkdirSync(configDir, { recursive: true });
+      fs.writeFileSync(configPath, JSON.stringify({ host: '127.0.0.1', port: 17890, token }, null, 2));
+    } catch { /* the agent still runs for this session */ }
+  }
+  return { host: '127.0.0.1', port: 17890, token, stateFile };
+}
+
+async function startEmbeddedPrintAgent(dataDir) {
+  const cfg = readPrintAgentConfig(dataDir);
+  return startPrintAgent({
+    host: cfg.host,
+    port: cfg.port,
+    token: cfg.token,
+    stateFile: cfg.stateFile,
+    portFallback: true,
+    allowedOrigins: [
+      'https://sns-pos.obiz.workers.dev',
+      'http://127.0.0.1:47821', 'http://localhost:47821',
+      'http://127.0.0.1:47822', 'http://localhost:47822',
+      'http://127.0.0.1:47823', 'http://localhost:47823',
+    ],
+    printerTimeoutMs: 8000,
+  });
 }
 
 function buildMenu() {
@@ -107,6 +149,14 @@ function buildMenu() {
 // routing live in printer-rules.js so they can be tested without Electron.
 
 function registerDesktopIpc() {
+  // Preload reads this once to hand the built-in agent address and token to
+  // the POS page. No token entry or separate install is needed on Windows.
+  ipcMain.on('sns:print-agent-config', (event) => {
+    event.returnValue = printAgent
+      ? { url: printAgent.url, token: printAgent.token }
+      : { url: '', token: '' };
+  });
+
   ipcMain.handle('sns:printers', async () => {
     if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, printers: [], error: 'The POS window is not ready.' };
     try {
@@ -312,6 +362,13 @@ if (!gotLock) {
         onlineLock: !isTest && !isAdmin && process.env.SNS_NO_LOGIN !== '1',
         netFetch: (url, init) => net.fetch(url, init),
       });
+      try {
+        printAgent = await startEmbeddedPrintAgent(localServer.dataDir);
+        console.log(`SnS PoS print agent: ${printAgent.url}`);
+      } catch (error) {
+        // Printing through the local server still works if the agent cannot start.
+        console.error('SnS PoS print agent could not start:', error?.message || error);
+      }
       createWindow(`http://127.0.0.1:${localServer.port}/`);
     } catch (error) {
       dialog.showErrorBox(`${appTitle} could not start`, `The local POS server could not start.\n\n${error?.message || error}`);
@@ -333,7 +390,10 @@ if (!gotLock) {
     if (localServer && !serverClosed) {
       event.preventDefault();
       serverClosed = true;
-      localServer.close().finally(() => app.quit());
+      Promise.resolve(printAgent?.close?.()).catch(() => {}).finally(() => {
+        printAgent = null;
+        localServer.close().finally(() => app.quit());
+      });
     }
   });
 }
