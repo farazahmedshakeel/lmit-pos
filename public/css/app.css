@@ -603,8 +603,10 @@ html[dir="rtl"] body { text-align: right; }
 .side-scrim { display: none; }
 @media (max-width: 900px) {
   .app-shell { grid-template-columns: 1fr; }
-  .sidebar { position: fixed; inset-block: 0; inset-inline-start: 0; width: 264px; z-index: 70; height: 100dvh;
+  .sidebar { position: fixed; top: 0; bottom: 0; left: 0; width: 264px; z-index: 70; height: 100vh;
+    inset-block: 0; inset-inline-start: 0; height: 100dvh;
     transform: translateX(-100%); transition: transform .2s ease; }
+  [dir="rtl"] .sidebar { right: 0; left: auto; transform: translateX(100%); }
   [dir="rtl"] .sidebar { transform: translateX(100%); }
   .sidebar.open { transform: none !important; }
   .side-scrim.show { display: block; position: fixed; top: 0; right: 0; bottom: 0; left: 0; background: #10211a80; z-index: 60; }
@@ -1183,7 +1185,7 @@ kbd { font-family: inherit; }
 .sm-emp-day h2 span { font-variant-numeric: tabular-nums; }
 
 /* Offline status pill */
-#net-pill{position:fixed;inset-inline-start:12px;bottom:12px;z-index:9999;border:0;border-radius:999px;padding:10px 16px;font:600 13px/1.35 inherit;color:#fff;box-shadow:0 2px 10px rgba(0,0,0,.25);cursor:pointer;max-width:min(360px,calc(100vw - 24px));text-align:start}
+#net-pill{position:fixed;left:12px;bottom:12px;inset-inline-start:12px;z-index:9999;border:0;border-radius:999px;padding:10px 16px;font:600 13px/1.35 inherit;color:#fff;box-shadow:0 2px 10px rgba(0,0,0,.25);cursor:pointer;max-width:min(360px,calc(100vw - 24px));text-align:start}
 #net-pill.warn{background:#b7791f}#net-pill.ok{background:#2f855a}#net-pill.bad{background:#c53030}
 @media (max-width:760px){#net-pill{bottom:76px}}
 
