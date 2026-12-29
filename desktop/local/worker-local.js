@@ -3223,6 +3223,9 @@ export class Pos extends DurableObject {
         if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw { status: 400, code: 'invalid', message: 'Choose a valid day.' };
         const num = (v) => { const n = Number(v); if (!Number.isFinite(n) || n < 0 || n > 1e12) throw { status: 400, code: 'invalid', message: 'Summary value is out of range.' }; return Math.round(n); };
         const hours = Array.isArray(body.hours) ? body.hours.slice(0, 24).map(num) : [];
+        const employees = Array.isArray(body.employees)
+          ? body.employees.map((v) => String(v ?? '').trim().slice(0, 60)).filter(Boolean).slice(0, 50)
+          : null;
         const payload = {
           currency: String(body.currency || 'SAR').slice(0, 12),
           sales_count: num(body.sales_count), gross: num(body.gross), discount: num(body.discount ?? 0),
@@ -3231,6 +3234,9 @@ export class Pos extends DurableObject {
           refunds: num(body.refunds ?? 0), returns_count: num(body.returns_count ?? 0),
           expenses: num(body.expenses ?? 0), items_sold: num(body.items_sold ?? 0),
           avg_sale: num(body.avg_sale ?? 0), cashiers: num(body.cashiers ?? 0),
+          ...(body.cash_count !== undefined ? { cash_count: num(body.cash_count) } : {}),
+          ...(body.card_count !== undefined ? { card_count: num(body.card_count) } : {}),
+          ...(employees ? { employees } : {}),
           ...(hours.length === 24 ? { hours } : {}),
         };
         this.sql.exec('INSERT OR REPLACE INTO cloud_summaries(day,updated_at,payload) VALUES(?,?,?)',

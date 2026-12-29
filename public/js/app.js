@@ -3469,31 +3469,44 @@ function applyPrintPage(width, heightMm, settings = state.settings) {
   style.id = 'print-page';
   const printable = receiptPageWidth(width);
   const m = receiptMargins(settings);
-  // The on-screen receipt is as wide as the paper, but printing uses the narrower
-  // printable width, so text wraps more. Grow the thermal page height to match.
-  const rawH = Math.max(60, Math.ceil(Number(heightMm) || 160));
-  // Screen side padding vs print side padding (see print rules for .receipt.w80/.w58).
-  const paperW = width === '58' ? 58 : 80;
-  const screenSide = width === '58' ? 2 * (13 * 25.4 / 96) : 8;
-  const printSide = width === '58' ? 3 : 4;
-  const screenContent = Math.max(1, paperW - screenSide - m.l - m.r);
-  const printContent = Math.max(1, printable - printSide - m.l - m.r);
-  const bodyMm = Math.max(0, rawH - m.t - m.b);
-  const fittedH = width === 'a4' ? rawH : Math.ceil(m.t + m.b + bodyMm * (screenContent / printContent));
+  // Height comes from measuring the receipt at the real print width (see
+  // receiptPrintHeightMm), so the page matches the printed content exactly.
+  const pageH = Math.max(60, Math.ceil(Number(heightMm) || 160));
   style.textContent = width === 'a4'
     ? `@page { size: A4; margin: ${12 + m.t}mm ${12 + m.r}mm ${12 + m.b}mm ${12 + m.l}mm; } @media print { html, body { margin: 0 !important; padding: 0 !important; } }`
-    : `@page { size: ${printable}mm ${fittedH}mm; margin: 0; } @media print { html, body { margin: 0 !important; padding: 0 !important; } #modal-root .receipt { width: ${printable}mm !important; max-width: ${printable}mm !important; margin: 0 auto !important; } }`;
+    : `@page { size: ${printable}mm ${pageH}mm; margin: 0; } @media print { html, body { margin: 0 !important; padding: 0 !important; } #modal-root .receipt { width: ${printable}mm !important; max-width: ${printable}mm !important; margin: 0 auto !important; } }`;
   document.head.appendChild(style);
 }
-function receiptPageHeightMm(el, settings = state.settings) {
+// Measure a receipt clone at the real print width (72mm on 80mm paper, 48mm on
+// 58mm paper) with the same padding the print rules use. The screen receipt is
+// wider, so measuring it directly gives a page that is too tall.
+function receiptPrintHeightMm(el, settings = state.settings) {
   if (!el) return 160;
-  // offsetHeight is not changed by the UI font zoom (html.ui-font-*), while
-  // getBoundingClientRect is. Measure the content only, then add margins.
-  const cs = getComputedStyle(el);
-  const pad = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+  const raw = settings.receipt?.width;
+  if (raw === 'a4') return 0;
+  const width = raw === '58' ? '58' : '80';
+  const printable = receiptPageWidth(width);
   const m = receiptMargins(settings);
-  const contentMm = Math.max(0, el.offsetHeight - pad) * 25.4 / 96;
-  return Math.max(60, Math.ceil(contentMm + m.t + m.b + 4));
+  const sidePad = width === '58' ? '1.5mm' : '2mm';
+  const padTop = width === '58' ? '10px' : '14px';
+  const host = document.createElement('div');
+  host.setAttribute('aria-hidden', 'true');
+  host.style.cssText = `position:fixed;top:0;inset-inline-start:-10000px;visibility:hidden;pointer-events:none;width:${printable}mm;background:#fff`;
+  const clone = el.cloneNode(true);
+  clone.classList.remove('a4-preview-fit');
+  clone.style.removeProperty('--a4-zoom');
+  clone.style.width = `${printable}mm`;
+  clone.style.maxWidth = `${printable}mm`;
+  clone.style.margin = '0';
+  clone.style.border = '0';
+  clone.style.boxSizing = 'border-box';
+  clone.style.padding = `calc(${padTop} + ${m.t}mm) calc(${sidePad} + ${m.r}mm) calc(6mm + ${m.b}mm) calc(${sidePad} + ${m.l}mm)`;
+  host.appendChild(clone);
+  document.body.appendChild(host);
+  const px = Math.max(clone.offsetHeight || 0, clone.scrollHeight || 0, clone.getBoundingClientRect?.().height || 0);
+  host.remove();
+  if (!(px > 0)) return 160;
+  return Math.max(60, Math.ceil((px * 25.4) / 96) + 2);
 }
 async function waitForReceiptAssets(root) {
   if (!root) return;
@@ -3513,7 +3526,7 @@ async function waitForReceiptAssets(root) {
 async function printReceiptDocument(settings, root) {
   await waitForReceiptAssets(root);
   if (settings.receipt?.width === 'a4') applyPrintPage('a4', 0, settings);
-  else applyPrintPage(settings.receipt?.width === '58' ? '58' : '80', receiptPageHeightMm(root, settings), settings);
+  else applyPrintPage(settings.receipt?.width === '58' ? '58' : '80', receiptPrintHeightMm(root, settings), settings);
   await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   window.print();
 }
@@ -3539,16 +3552,20 @@ async function standaloneReceiptHtml(settings, root) {
   const sidePad = raw === '58' ? '1.5mm' : '2mm';
   const padTop = raw === '58' ? '10px' : '14px';
   const thermalPad = `padding:calc(${padTop} + var(--rm-t, 0mm)) calc(${sidePad} + var(--rm-r, 0mm)) calc(6mm + var(--rm-b, 0mm)) calc(${sidePad} + var(--rm-l, 0mm))!important;overflow-wrap:anywhere`;
-  const pageCss = width === 210 ? '@page{size:A4;margin:0}' : `@page{size:${width}mm auto;margin:0}`;
+  const m = receiptMargins(settings);
+  // A4 uses real page margins so page 2 and later keep their top and bottom space.
+  const pageCss = width === 210
+    ? `@page{size:A4;margin:${12 + m.t}mm ${12 + m.r}mm ${12 + m.b}mm ${12 + m.l}mm}`
+    : `@page{size:${width}mm auto;margin:0}`;
   // #modal-root raises the specificity above the app's .receipt.w80 print rule.
   const receiptSel = '#modal-root .receipt';
   const bodyCss = width === 210
-    ? `html,body{margin:0;padding:0;background:#fff}body{box-sizing:border-box}${receiptSel}{width:100%!important;max-width:100%!important;min-height:0!important;margin:0!important;padding:calc(10mm + var(--rm-t, 0mm)) calc(10mm + var(--rm-r, 0mm)) calc(10mm + var(--rm-b, 0mm)) calc(10mm + var(--rm-l, 0mm))!important;border:0!important;box-shadow:none!important;box-sizing:border-box!important}`
+    ? `html,body{margin:0;padding:0;background:#fff}body{box-sizing:border-box}${receiptSel}{width:100%!important;max-width:100%!important;min-height:0!important;margin:0!important;padding:0!important;border:0!important;box-shadow:none!important;box-sizing:border-box!important}`
     : `html,body{width:${width}mm;margin:0;padding:0;background:#fff}body{box-sizing:border-box}${receiptSel}{width:${width}mm!important;max-width:${width}mm!important;margin:0 auto!important;${thermalPad};border:0!important;box-shadow:none!important;box-sizing:border-box!important}`;
   // The app print CSS hides every body child except #modal-root, so keep the
   // standalone receipt inside that wrapper and force it visible for printing.
   const fixCss = `@media print{html,body{margin:0!important;padding:0!important;height:auto!important;overflow:visible!important}body>*{display:block!important}${receiptSel}{${width === 210
-    ? 'width:100%!important;max-width:100%!important;min-height:0!important;margin:0!important;padding:calc(10mm + var(--rm-t, 0mm)) calc(10mm + var(--rm-r, 0mm)) calc(10mm + var(--rm-b, 0mm)) calc(10mm + var(--rm-l, 0mm))!important;border:0!important;box-shadow:none!important'
+    ? 'width:100%!important;max-width:100%!important;min-height:0!important;margin:0!important;padding:0!important;border:0!important;box-shadow:none!important'
     : `width:${width}mm!important;max-width:${width}mm!important;margin:0 auto!important;${thermalPad};border:0!important;box-shadow:none!important`}}}`;
   const clone = root.cloneNode(true);
   clone.classList.remove('a4-preview-fit');
@@ -3599,7 +3616,7 @@ async function printReceiptOffscreen(sale, items, { duplicate = false } = {}) {
     if (!html) throw new Error(state.lang === 'ar' ? 'لا يوجد إيصال للطباعة.' : 'There is no receipt to print.');
     if (desktop) {
       const widthMm = receiptPageWidth(settings.receipt?.width);
-      const heightMm = settings.receipt?.width === 'a4' ? 0 : receiptPageHeightMm(root, settings);
+      const heightMm = settings.receipt?.width === 'a4' ? 0 : receiptPrintHeightMm(root, settings);
       const res = await printing.printWithWindowsPrinter(html, { deviceName: printing.getWindowsPrinter(), widthMm, heightMm, jobKind: 'receipt' });
       if (res && res.ok) toast(state.lang === 'ar' ? 'تمت الطباعة' : 'Printed');
       else toast(printerJobError(res), true);
@@ -3626,7 +3643,7 @@ async function printReceiptOffscreen(sale, items, { duplicate = false } = {}) {
   }
 }
 
-function showReceipt(sale, items, autoPrint = false, settings = state.settings) {
+function showReceipt(sale, items, autoPrint = false, settings = state.settings, printOpts = {}) {
   $modal.innerHTML = `
   <div class="modal-back"><div class="modal ${settings.receipt?.width === 'a4' ? 'modal-wide' : ''}">
     <div class="row no-print" style="margin-bottom:10px">
@@ -3640,7 +3657,7 @@ function showReceipt(sale, items, autoPrint = false, settings = state.settings) 
   </div></div>`;
   const receiptRoot = $modal.querySelector('.receipt');
   fitA4Preview(receiptRoot);
-  const syncPrintPage = () => applyPrintPage(settings.receipt?.width, receiptPageHeightMm(receiptRoot, settings), settings);
+  const syncPrintPage = () => applyPrintPage(settings.receipt?.width, receiptPrintHeightMm(receiptRoot, settings), settings);
   syncPrintPage();
   if (settings.receipt?.width !== 'a4' && receiptRoot) {
     requestAnimationFrame(syncPrintPage);
@@ -3654,7 +3671,7 @@ function showReceipt(sale, items, autoPrint = false, settings = state.settings) 
         const html = await standaloneReceiptHtml(settings, root);
         if (!html) throw new Error(state.lang === 'ar' ? 'لا يوجد إيصال للطباعة.' : 'There is no receipt to print.');
         const widthMm = receiptPageWidth(settings.receipt?.width);
-        const heightMm = settings.receipt?.width === 'a4' ? 0 : receiptPageHeightMm(root, settings);
+        const heightMm = settings.receipt?.width === 'a4' ? 0 : receiptPrintHeightMm(root, settings);
         const res = await printing.printWithWindowsPrinter(html, { deviceName: printing.getWindowsPrinter(), widthMm, heightMm, jobKind: 'receipt' });
         if (res && res.ok) {
           toast(state.lang === 'ar' ? 'تمت الطباعة' : 'Printed');
@@ -3677,7 +3694,8 @@ function showReceipt(sale, items, autoPrint = false, settings = state.settings) 
     try {
       // Network printer configured for the branch: send through the printing service.
       // Without one, keep the existing browser print flow unchanged.
-      const net = printing ? await printing.printSaleReceipt(sale, items, { duplicate: !!opts.duplicate }) : { fallback: true };
+      // A designer test print uses sample data, so it must never reach a branch network printer.
+      const net = (!printOpts.noNetwork && printing) ? await printing.printSaleReceipt(sale, items, { duplicate: !!opts.duplicate }) : { fallback: true };
       if (net.fallback) { await browserPrint(); return; }
       if (net.ok) {
         toast(net.duplicate ? net.message : (state.lang === 'ar' ? 'تمت الطباعة' : 'Printed'));
@@ -5231,7 +5249,7 @@ function cloudSummaryRows() {
 }
 function cloudSalesTable(rows) {
   const sum = (key) => rows.reduce((acc, r) => acc + (Number(r[key]) || 0), 0);
-  const body = rows.length ? rows.map((r) => `<tr>
+  const body = rows.length ? rows.map((r) => `<tr class="cloud-day-row" data-cloud-day="${esc(r.day)}" role="link" tabindex="0" title="${setupText('اضغط لعرض تفاصيل اليوم', 'Click to preview this day')}">
       <td>${esc(r.day)}</td><td>${Number(r.sales_count) || 0}</td><td>${Number(r.items_sold) || 0}</td>
       <td>${money(r.avg_sale || 0)}</td>
       <td>${money(r.gross)}</td><td>${money(r.discount || 0)}</td><td>${money(r.net)}</td>
@@ -5255,6 +5273,41 @@ function cloudSalesTable(rows) {
       <th>${setupText('عدد المرتجعات', 'Returns #')}</th><th>${setupText('المصروفات', 'Expenses')}</th>
       <th>${t('cash')}</th><th>${t('card')}</th><th>${t('other')}</th></tr></thead>
     <tbody>${body}</tbody>${foot}</table></div>`;
+}
+function cloudDayPreview(day) {
+  const r = (state.cloudSummaries || []).find((x) => x.day === day);
+  if (!r) return;
+  const L = setupText;
+  const dash = '—';
+  const has = (key) => r[key] !== null && r[key] !== undefined;
+  const employees = Array.isArray(r.employees) && r.employees.length ? r.employees.join('، ') : dash;
+  const row = (label, value) => `<div class="rep-kv"><span>${esc(label)}</span><b>${value}</b></div>`;
+  openModal(`
+    <h2>${L('ملخص اليوم', 'Daily sales preview')} · ${esc(r.day)}</h2>
+    <div class="stats">
+      <div class="stat"><div class="k">${t('sales_count')}</div><div class="v">${Number(r.sales_count) || 0}</div></div>
+      <div class="stat"><div class="k">${L('فواتير نقدية', 'Cash transactions')}</div><div class="v">${has('cash_count') ? Number(r.cash_count) || 0 : dash}</div></div>
+      <div class="stat"><div class="k">${L('فواتير بطاقة', 'Card transactions')}</div><div class="v">${has('card_count') ? Number(r.card_count) || 0 : dash}</div></div>
+    </div>
+    <div class="card" style="margin-top:10px">
+      ${row(L('فواتير نقدية', 'Cash transactions'), has('cash_count') ? String(Number(r.cash_count) || 0) : dash)}
+      ${row(L('فواتير بطاقة', 'Card transactions'), has('card_count') ? String(Number(r.card_count) || 0) : dash)}
+      ${row(L('الموظفون', 'Employees'), esc(employees))}
+      ${row(L('القطع', 'Items'), String(Number(r.items_sold) || 0))}
+      ${row(t('total'), money(r.total || 0))}
+      ${row(t('cash') + ' / ' + t('card'), `${money(r.cash || 0)} / ${money(r.card || 0)}`)}
+      ${row(t('returns_t'), money(r.refunds || 0))}
+    </div>
+    <p class="muted" style="font-size:12px">${L('تظهر الأرقام الجديدة بعد إرسال ملخص جديد من تطبيق Windows.', 'New counts and names appear after the Windows app sends a new summary.')}</p>
+    <div class="row" style="margin-top:12px"><button class="btn line grow" id="cloud-pv-close">${t('close')}</button></div>`);
+  document.getElementById('cloud-pv-close')?.addEventListener('click', closeModal);
+}
+function wireCloudDayPreview() {
+  $app.querySelectorAll('[data-cloud-day]').forEach((tr) => {
+    const open = () => cloudDayPreview(tr.dataset.cloudDay);
+    tr.addEventListener('click', open);
+    tr.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } });
+  });
 }
 function viewCloudDashboard() {
   const L = setupText;
@@ -5300,6 +5353,7 @@ function wireCloudDashboard() {
     Promise.all([loadDashboard(), loadCloudSummaries()]).then(() => render()).catch((e) => toast(e.message, true));
     return;
   }
+  wireCloudDayPreview();
   document.getElementById('dash-apply')?.addEventListener('click', async () => {
     state.range.from = document.getElementById('dash-from').value || todayStr();
     state.range.to = document.getElementById('dash-to').value || todayStr();
@@ -5325,6 +5379,7 @@ function wireCloudSales() {
     loadCloudSummaries().then(() => render()).catch((e) => { state.cloudSummaries = []; toast(e.message, true); render(); });
     return;
   }
+  wireCloudDayPreview();
   document.getElementById('sale-apply')?.addEventListener('click', () => {
     state.range.from = document.getElementById('sale-from').value || todayStr();
     state.range.to = document.getElementById('sale-to').value || todayStr();
@@ -6460,7 +6515,7 @@ function wireDesigner() {
   document.getElementById('rd-test')?.addEventListener('click', () => {
     const testDraft = { ...draft };
     const settings = { ...state.settings, receipt: testDraft, seller: { ...(state.settings.seller || {}), ...(state.designerSeller || {}) } };
-    showReceipt(sampleSale(), sampleItems(), false, settings);
+    showReceipt(sampleSale(), sampleItems(), false, settings, { noNetwork: true });
   });
   document.getElementById('rd-save')?.addEventListener('click', async () => {
     try {

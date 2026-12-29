@@ -151,6 +151,11 @@ table.list tr.voided td { opacity: .55; text-decoration: line-through; }
 .stat .v { font-size: 21px; font-weight: 700; color: var(--forest-700); }
 .stat .k { font-size: 12px; color: var(--muted); }
 
+.rep-kv { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+.rep-kv:last-child { border-bottom: 0; }
+.cloud-day-row { cursor: pointer; }
+.cloud-day-row:hover, .cloud-day-row:focus-visible { background: var(--cream-200); outline: none; }
+
 /* Print preview overlay */
 .print-preview-back { position: fixed; inset: 0; background: #10211add; display: grid; place-items: center; z-index: 90; padding: 14px; }
 .print-preview { background: var(--cream-50); border-radius: 16px; width: min(940px, 100%); max-height: 95vh; display: flex; flex-direction: column; gap: 10px; padding: 14px; box-shadow: 0 18px 50px #0006; }
@@ -251,6 +256,8 @@ table.list tr.voided td { opacity: .55; text-decoration: line-through; }
 .receipt .r-qr svg { width: 44mm; height: 44mm; }
 .receipt .r-hash { word-break: break-all; font-size: .8em; color: #333; }
 .receipt .r-head, .receipt .r-doc, .receipt .r-note { overflow-wrap: break-word; }
+.receipt .r-name, .receipt .r-doc-title, .receipt .r-tag, .receipt .r-legal, .receipt .r-party, .receipt .r-note,
+.a4-doc-type, .a4-contact, .a4-doc-number, .a4-parties, .a4-footer, .a4-payment { overflow-wrap: anywhere; }
 .receipt .r-items th.r-cur, .receipt .r-tot td.r-cur { white-space: nowrap; }
 .receipt .r-meta-row b, .receipt .r-contact, .receipt .r-party { overflow-wrap: anywhere; }
 .receipt .r-pay { display: flex; justify-content: space-between; gap: 8px; border-top: 1px solid #000; margin-top: 6px; padding-top: 4px; font-size: .95em; }
@@ -268,8 +275,9 @@ table.list tr.voided td { opacity: .55; text-decoration: line-through; }
 .receipt.w58 .r-doc-title { font-size: 1.06em; }
 .receipt.w58 .r-invoice { padding: 3px 10px; }
 .receipt.w58 .r-meta-grid { font-size: .8em; grid-template-columns: 1fr; }
-.receipt.w58 .r-items th { font-size: 7px; white-space: normal; line-height: 1.15; padding: 2px 0; }
-.receipt.w58 .r-items td { font-size: .82em; }
+.receipt.w58 .r-items th { font-size: 7px; white-space: normal; line-height: 1.15; padding: 2px 1.5px; overflow-wrap: anywhere; }
+.receipt.w58 .r-items th:first-child, .receipt.w58 .r-items td.r-prod { padding-inline-start: 0; }
+.receipt.w58 .r-items td { font-size: .82em; padding-inline: 1.5px; }
 .receipt.w58 .r-items td.r-prod { font-size: .9em; }
 .receipt.w58 .r-items th:nth-child(2) { width: 15%; }
 .receipt.w58 .r-items th:nth-child(3) { width: 17%; }
@@ -534,6 +542,19 @@ html[dir="rtl"] body { text-align: right; }
 .designer-preview .receipt { border: 1px solid #ccc; box-shadow: 0 6px 18px rgba(0, 0, 0, .08); }
 .receipt.wa4.a4-preview-fit { zoom: var(--a4-zoom, 1); width: 210mm !important; max-width: none !important; margin: 0 auto !important; }
 @media print { .receipt.wa4.a4-preview-fit { zoom: 1 !important; width: auto !important; max-width: none !important; margin: 0 !important; } }
+/* A4 on narrow screens: stack the header, totals and items; print keeps full A4. */
+@media screen and (max-width: 760px) {
+  .receipt.wa4 { width: 100% !important; min-height: 0; padding: calc(6mm + var(--rm-t, 0mm)) calc(4mm + var(--rm-r, 0mm)) calc(6mm + var(--rm-b, 0mm)) calc(4mm + var(--rm-l, 0mm)); }
+  .receipt.wa4 .a4-head, .receipt.wa4 .a4-bottom { grid-template-columns: 1fr; gap: 4mm; }
+  .receipt.wa4 .a4-payment { max-width: none; }
+  .receipt.wa4 .a4-items { font-size: 9.5px; }
+  .receipt.wa4 .a4-items .a4-num { width: 6mm; }
+  .receipt.wa4 .a4-items .a4-qty { width: 11mm; }
+  .receipt.wa4 .a4-items .a4-unit { width: 20mm; }
+  .receipt.wa4 .a4-items .a4-line { width: 22mm; }
+  .receipt.wa4 .a4-totals { font-size: 10px; }
+  .receipt.wa4 .a4-logo img { max-width: 100%; }
+}
 .designer-side .printer-setup { margin: 10px 0 0; }
 @media (max-width: 900px) {
   .designer { grid-template-columns: 1fr; }
