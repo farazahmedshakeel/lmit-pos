@@ -1436,9 +1436,21 @@ export class Pos extends DurableObject {
   }
   clientIp(request) { return request.headers.get('cf-connecting-ip') || 'local'; }
 
-  async sessionUser(request) {
+  sessionToken(request) {
     const cookie = request.headers.get('cookie') || '';
-    const token = /pos_sid=([a-f0-9]{64})/.exec(cookie)?.[1];
+    const fromCookie = /pos_sid=([a-f0-9]{64})/.exec(cookie)?.[1];
+    if (fromCookie) return fromCookie;
+    // The Android app runs this worker inside its WebView. Browsers drop the
+    // Cookie header from a Request made in the page, so the app sends its
+    // local session in x-pos-session. Online stores never accept this header.
+    if (this.env.LOCAL_POS === '1') {
+      const local = request.headers.get('x-pos-session') || '';
+      if (/^[a-f0-9]{64}$/.test(local)) return local;
+    }
+    return '';
+  }
+  async sessionUser(request) {
+    const token = this.sessionToken(request);
     if (!token) return null;
     const row = this.one('SELECT * FROM sessions WHERE token_hash=? AND expires_at>?', await sha(token), Date.now());
     if (!row) return null;
@@ -1637,8 +1649,7 @@ export class Pos extends DurableObject {
     }
     if (method === 'POST' && path === '/api/logout') {
       assertSameOrigin(request);
-      const cookie = request.headers.get('cookie') || '';
-      const token = /pos_sid=([a-f0-9]{64})/.exec(cookie)?.[1];
+      const token = this.sessionToken(request);
       if (token) this.sql.exec('DELETE FROM sessions WHERE token_hash=?', await sha(token));
       return json({ ok: true }, 200, { 'set-cookie': 'pos_sid=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0' });
     }
