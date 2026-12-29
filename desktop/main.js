@@ -32,6 +32,11 @@ let mainWindow = null;
 let localServer = null;
 let serverClosed = false;
 let printAgentProcess = null;
+let agentRestartAttempts = 0;
+let agentRestartTimer = null;
+let agentManualStop = false;
+let agentDataDir = null;
+let agentPort = null;
 
 // Native message boxes and the hidden print window can leave the POS window
 // without keyboard focus on Windows. Put focus back so typed forms keep working.
@@ -184,14 +189,35 @@ function ensureAgentConfig(dataDir, port) {
   }
   return { config, configPath, url: 'http://127.0.0.1:17890', token: config.token };
 }
-function startPrintAgent(dataDir, port) {
-  const { configPath } = ensureAgentConfig(dataDir, port);
+function scheduleAgentRestart() {
+  if (agentManualStop || agentRestartTimer) return;
+  const delay = Math.min(30000, 1000 * Math.pow(2, Math.min(agentRestartAttempts, 5)));
+  agentRestartAttempts += 1;
+  console.log(`Print agent will restart in ${delay} ms (attempt ${agentRestartAttempts}).`);
+  agentRestartTimer = setTimeout(() => {
+    agentRestartTimer = null;
+    if (agentManualStop) return;
+    spawnPrintAgent();
+  }, delay);
+}
+
+function spawnPrintAgent() {
+  if (agentManualStop) return null;
+  if (printAgentProcess && !printAgentProcess.killed) return printAgentProcess;
+  let configPath;
+  try {
+    const ensured = ensureAgentConfig(agentDataDir, agentPort);
+    configPath = ensured.configPath;
+  } catch (e) {
+    console.error('Print agent config error:', e?.message || e);
+    scheduleAgentRestart();
+    return null;
+  }
   const agentScript = path.join(__dirname, 'agent', 'sns-print-agent.mjs');
   if (!fs.existsSync(agentScript)) {
     console.error('Print agent script is missing:', agentScript);
     return null;
   }
-  if (printAgentProcess && !printAgentProcess.killed) return printAgentProcess;
   try {
     const child = spawn(process.execPath, [agentScript, '--config', configPath], {
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
@@ -202,14 +228,37 @@ function startPrintAgent(dataDir, port) {
     printAgentProcess = child;
     child.stdout?.on('data', (d) => console.log('[print-agent]', String(d).trim()));
     child.stderr?.on('data', (d) => console.error('[print-agent]', String(d).trim()));
-    child.on('exit', (code) => { console.log('Print agent exited with code', code); printAgentProcess = null; });
+    // Reset the backoff once the agent has stayed up for 30 seconds.
+    const stableTimer = setTimeout(() => { agentRestartAttempts = 0; }, 30000);
+    child.on('exit', (code) => {
+      clearTimeout(stableTimer);
+      console.log('Print agent exited with code', code);
+      printAgentProcess = null;
+      if (!agentManualStop) scheduleAgentRestart();
+    });
+    child.on('error', (e) => {
+      console.error('Print agent spawn error:', e?.message || e);
+      printAgentProcess = null;
+      if (!agentManualStop) scheduleAgentRestart();
+    });
     return child;
   } catch (e) {
     console.error('Could not start print agent:', e?.message || e);
+    scheduleAgentRestart();
     return null;
   }
 }
+
+function startPrintAgent(dataDir, port) {
+  agentDataDir = dataDir;
+  agentPort = port;
+  agentManualStop = false;
+  if (agentRestartTimer) { clearTimeout(agentRestartTimer); agentRestartTimer = null; }
+  return spawnPrintAgent();
+}
 function stopPrintAgent() {
+  agentManualStop = true;
+  if (agentRestartTimer) { clearTimeout(agentRestartTimer); agentRestartTimer = null; }
   if (printAgentProcess && !printAgentProcess.killed) {
     try { printAgentProcess.kill(); } catch { /* ignore */ }
   }
