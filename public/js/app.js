@@ -5884,6 +5884,10 @@ async function printClosing(session) {
   const storeName = reportStoreName();
   const kv = (label, value, bold = false) => `<div class="rep-kv${bold ? ' tot' : ''}"><span>${esc(label)}</span><b>${value}</b></div>`;
   const title = t('closing_report');
+  const byMethod = session.byMethod || {};
+  const madaSales = Number(byMethod.mada || 0);
+  const cashSales = Number(byMethod.cash ?? session.cashSales ?? 0);
+  const cardSales = Number(byMethod.card ?? Math.max(0, Number(session.cardSales || 0) - madaSales));
   const html = `<!doctype html><html dir="${ar ? 'rtl' : 'ltr'}" lang="${ar ? 'ar' : 'en'}"><head><meta charset="utf-8">
     <title>${esc(title)}</title><style>@page{size:A4;margin:14mm}${reportBaseCss()}</style></head><body><div class="rep">
     <div class="rep-head">
@@ -5891,9 +5895,11 @@ async function printClosing(session) {
       <div class="rep-title">${esc(title)}</div>
       <div class="rep-sub">${esc(session.register || '')}${session.employee ? ` · ${esc(session.employee)}` : ''}<br>${esc(when(session.opened_at))} → ${esc(when(session.closed_at))}</div>
     </div>
+    ${kv(ar ? 'الموظف' : 'Employee', esc(session.employee || '-'))}
     ${kv(t('opening'), money(session.opening || 0))}
-    ${kv(t('cash_sales'), money(session.cashSales || 0))}
-    ${kv(t('card_sales'), money(session.cardSales || 0))}
+    ${kv(t('cash_sales'), money(cashSales))}
+    ${kv(t('mada'), money(madaSales))}
+    ${kv(t('card_sales'), money(cardSales))}
     ${Number(session.otherSales) ? kv(ar ? 'مبيعات أخرى' : 'Other sales', money(session.otherSales)) : ''}
     ${kv(t('cash_refunds'), money(session.cashRefunds || 0))}
     ${kv(t('expenses_t'), money(session.expenses || 0))}

@@ -12,7 +12,9 @@ import { openSqlite } from './sqlite.js';
 import * as worker from './worker-local.js';
 import dgram from 'node:dgram';
 import net from 'node:net';
-import { buildReceiptBytes } from '../../public/js/escpos.js';
+let buildReceiptBytes;
+try { ({ buildReceiptBytes } = await import('../public/js/escpos.js')); }
+catch { ({ buildReceiptBytes } = await import('../../public/js/escpos.js')); }
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BACKUP_KEEP = 30;

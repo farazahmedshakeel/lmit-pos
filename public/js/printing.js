@@ -343,8 +343,9 @@ export function initPrinting(ctx) {
       items: [],
       totals: [
         { label: label('الرصيد الافتتاحي', 'Opening'), value: money(session.opening || 0) },
-        { label: label('مبيعات نقدية', 'Cash sales'), value: money(session.cashSales || 0) },
-        { label: label('مبيعات بطاقة', 'Card sales'), value: money(session.cardSales || 0) },
+        { label: label('مبيعات نقدية', 'Cash sales'), value: money(session.byMethod?.cash ?? session.cashSales ?? 0) },
+        { label: label('مبيعات مدى', 'Mada sales'), value: money(session.byMethod?.mada || 0) },
+        { label: label('مبيعات بطاقة', 'Card sales'), value: money(session.byMethod?.card ?? Math.max(0, Number(session.cardSales || 0) - Number(session.byMethod?.mada || 0))) },
         { label: label('مرتجعات نقدية', 'Cash refunds'), value: money(session.cashRefunds || 0) },
         { label: label('المصروفات', 'Expenses'), value: money(session.expenses || 0) },
         { label: label('إجمالي المبيعات', 'Total sales'), value: money(session.total || 0) },
