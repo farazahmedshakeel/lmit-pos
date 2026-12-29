@@ -80,7 +80,11 @@ The agent uses `127.0.0.1:17890` (or a free local port if it is busy), creates
 its token once in `<dataDir>/config/print-agent.json`, and the POS page reads
 the address and token through `window.snsDesktop.printAgent`. No separate
 install, scheduled task or token entry is needed on desktop. The installed
-exe includes `desktop/agent/sns-print-agent.mjs`.
+exe includes `desktop/agent/sns-print-agent.mjs`. Desktop network printer jobs
+(`agent` transport) are sent to this built-in agent `/print` route, so desktop
+uses the same job de-duplication and error messages as the standalone agent.
+The local server `/local-print` route is only a fallback when the agent cannot
+start, and for Android.
 
 - `sns-print-agent.mjs` - Node.js 18+, zero dependencies, HTTP server bound to
   `127.0.0.1:17890` only.

@@ -148,6 +148,43 @@ test('cp1256 partitions Arabic text and cp1252 falls back safely', () => {
   assert.equal(new TextDecoder().decode(utf), 'قهوة');
 });
 
+test('desktop network printer jobs go through the built-in print agent', async () => {
+  const origWindow = globalThis.window;
+  const origFetch = globalThis.fetch;
+  const prevWindow = globalThis.window;
+  globalThis.window = {
+    location: { hostname: '127.0.0.1', origin: 'http://127.0.0.1:47821' },
+    snsDesktop: { isDesktop: true, printAgent: { url: 'http://127.0.0.1:17890', token: 'desktop-token-0123456789abcdef0123' } },
+  };
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, init });
+    return new Response(JSON.stringify({ ok: true, printed: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  try {
+    const svc = initPrinting({ state: { lang: 'en', settings: {}, branches: [] }, api: async () => ({}), toast() {} });
+    const printer = { name: 'Counter', host: '192.168.1.50', port: 9100, transport: 'agent' };
+    const result = await svc.dispatch(printer, { ...doc }, 'job-12345678');
+    assert.equal(result.ok, true);
+    assert.equal(calls.length, 1, 'one print request');
+    assert.equal(calls[0].url, 'http://127.0.0.1:17890/print');
+    assert.equal(calls[0].url.includes('/local-print'), false);
+    assert.equal(calls[0].init.headers['X-Print-Token'], 'desktop-token-0123456789abcdef0123');
+    assert.equal(JSON.parse(calls[0].init.body).job_id, 'job-12345678');
+    // A duplicate job id is reported as already printed, not printed again.
+    globalThis.fetch = async (url, init) => {
+      calls.push({ url, init });
+      return new Response(JSON.stringify({ ok: true, duplicate: true, printed: false }), { status: 200, headers: { 'content-type': 'application/json' } });
+    };
+    const again = await svc.dispatch(printer, { ...doc }, 'job-12345678');
+    assert.equal(again.ok, true);
+    assert.equal(again.duplicate, true);
+  } finally {
+    if (prevWindow === undefined) delete globalThis.window; else globalThis.window = origWindow;
+    globalThis.fetch = origFetch;
+  }
+});
+
 test('receiptText mirrors the structured document without recalculating', () => {
   const text = receiptText(doc, 48);
   assert.match(text, /SNS-000010/);

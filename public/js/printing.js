@@ -527,6 +527,37 @@ export function initPrinting(ctx) {
   async function dispatch(printer, doc, jobId) {
     const transport = printer.transport || 'agent';
     const payloadDoc = { ...doc, openDrawer: !!printer.drawer && (doc.payment_method === 'cash' || doc.payment_method === 'split') };
+    const cfg = getAgentConfig();
+    // The desktop app runs the print agent inside itself. Send its network
+    // printer jobs there so every job uses one path with duplicate protection
+    // and the same errors. The local server route stays as a fallback when the
+    // agent is not available, and for Android.
+    const builtInDesktopAgent = typeof window !== 'undefined' && window.snsDesktop && window.snsDesktop.isDesktop
+      && window.snsDesktop.printAgent && window.snsDesktop.printAgent.url;
+    if (transport === 'agent' && builtInDesktopAgent) {
+      try {
+        const res = await fetchWithTimeout(`${cfg.url}/print`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'X-Print-Token': cfg.token },
+          body: JSON.stringify({
+            job_id: jobId,
+            printer: {
+              name: printer.name, host: printer.host, port: Number(printer.port) || 9100,
+              paper_width: printer.paper_width || '80', copies: printer.copies || 1,
+              autocut: printer.autocut !== 0 && printer.autocut !== false,
+              encoding: printer.encoding || 'cp1256', arabic: printer.arabic !== 0 && printer.arabic !== false,
+            },
+            doc: payloadDoc,
+          }),
+        }, 15000);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) return { ok: false, error: data.error || data.message || `Agent HTTP ${res.status}` };
+        if (data.duplicate) return { ok: true, duplicate: true, message: L('هذه النسخة طُبعت بالفعل ولم تُعد طباعتها.', 'This job was already printed; it was not printed again.') };
+        return { ok: true, confirmed: !!data.printed, message: L('تمت الطباعة', 'Printed') };
+      } catch (e) {
+        return { ok: false, error: e?.name === 'AbortError' ? L('انتهت مهلة وكيل الطباعة', 'Print agent timed out') : L(`تعذر الوصول إلى وكيل الطباعة (${e?.message || e})`, `Could not reach the print agent (${e?.message || e})`) };
+      }
+    }
     if (isLocalServer()) {
       try {
         const res = await fetchWithTimeout('/local-print', {
@@ -541,7 +572,6 @@ export function initPrinting(ctx) {
       }
     }
     if (transport === 'agent') {
-      const cfg = getAgentConfig();
       if (!cfg.token) return { ok: false, error: L('لم يتم إقران وكيل الطباعة بعد. افتح الإعدادات وأدخل رمز الوكيل.', 'The print agent is not paired yet. Open printer settings and enter the agent token.') };
       try {
         const res = await fetchWithTimeout(`${cfg.url}/print`, {

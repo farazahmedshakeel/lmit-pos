@@ -12,6 +12,14 @@ import { initRecovery } from './recovery.js';
 import { friendlyMessage, isTechnicalText } from './friendly.js';
 import { configReady, siteConfig } from './site-config.js';
 
+// All days use Saudi time (UTC+3), the same day boundary as the reports and employee days.
+// Defined before state because todayStr() is used in the initial ranges.
+const DAY_TZ = 10800000;
+const dayKeyOf = (ts) => new Date(Number(ts) + DAY_TZ).toISOString().slice(0, 10);
+function todayStr() { return dayKeyOf(Date.now()); }
+const dayStart = (str) => Date.parse(`${str}T00:00:00+03:00`);
+const dayEnd = (str) => dayStart(str) + 86400_000 - 1;
+
 // ---------- state ----------
 const state = {
   lang: localStorage.getItem('pos_lang') || 'ar',
@@ -583,12 +591,6 @@ function downloadBlob(blob, filename) {
   a.href = url; a.download = filename; a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-// All days use Saudi time (UTC+3), the same day boundary as the reports and employee days.
-const DAY_TZ = 10800000;
-const dayKeyOf = (ts) => new Date(Number(ts) + DAY_TZ).toISOString().slice(0, 10);
-function todayStr() { return dayKeyOf(Date.now()); }
-const dayStart = (str) => Date.parse(`${str}T00:00:00+03:00`);
-const dayEnd = (str) => dayStart(str) + 86400_000 - 1;
 const fmtTime = (ts) => new Date(ts).toLocaleString(state.lang === 'ar' ? 'ar-SA' : 'en-GB', { dateStyle: 'short', timeStyle: 'short' });
 
 const tenantSlug = /^\/s\/([a-z0-9][a-z0-9-]{1,40})(\/|$)/.exec(location.pathname)?.[1] || '';
