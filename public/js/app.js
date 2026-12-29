@@ -57,7 +57,10 @@ async function checkInternetStatus() {
 const $app = document.getElementById('app');
 const $modal = document.getElementById('modal-root');
 let _smart = null;
-const smart = () => (_smart ||= initSmart({ state, esc, api, sar, toast, can, render: () => render() }));
+const smart = () => {
+  if (!_smart) _smart = initSmart({ state, esc, api, sar, toast, can, render: () => render() });
+  return _smart;
+};
 
 const UI_FONT_KEY = 'pos_ui_font';
 function uiFontSize() { try { const v = localStorage.getItem(UI_FONT_KEY); return ['normal', 'large', 'xlarge'].includes(v) ? v : 'normal'; } catch { return 'normal'; } }
@@ -722,6 +725,12 @@ async function boot() {
     if (!state.cashier && state.user?.name) state.cashier = state.user.name;
   } catch (e) {
     if (e && e.code === 'licence_locked') { renderLicenceLock(); return; }
+    if (e && e.code === 'local_store_failed') {
+      let detail = '';
+      try { detail = localStorage.getItem('pos_android_boot_error') || ''; } catch { /* ignore */ }
+      renderBootFailure(detail || e.message, true);
+      return;
+    }
     state.authed = false;
   }
   if (window.snsDesktop && !state.authed) {
@@ -1715,6 +1724,25 @@ function renderLicenceLock(force = false) {
       err.hidden = false; button.disabled = false;
     }
   });
+}
+
+// Shown when the app cannot start, instead of a blank or loading screen.
+function renderBootFailure(detail = '', android = false) {
+  const ar = state.lang === 'ar';
+  let webview = '';
+  try { webview = (navigator.userAgent || '').match(/Chrome\/[\d.]+/)?.[0] || ''; } catch { /* ignore */ }
+  $app.innerHTML = `
+    <div class="login-wrap"><div class="login-box">
+      <img class="login-logo" src="/brand/social/sns-pos-primary-horizontal-trim.png" alt="SnS POS" width="938" height="585">
+      <h1>${ar ? 'تعذر تشغيل التطبيق' : 'The app could not start'}</h1>
+      <p class="muted">${android
+        ? (ar ? 'تعذر تشغيل قاعدة البيانات المحلية على هذا الجهاز.' : 'The local database could not start on this device.')
+        : (ar ? 'حدث خطأ أثناء تحميل التطبيق.' : 'An error happened while the app was loading.')}</p>
+      <div class="err" style="word-break:break-word">${esc(detail || (ar ? 'خطأ غير معروف' : 'Unknown error'))}</div>
+      ${webview || android ? `<p class="muted" style="font-size:12px" dir="ltr">${esc([webview, android ? 'Android WebView' : ''].filter(Boolean).join(' · '))}</p>` : ''}
+      <button class="btn brass" id="boot-retry" style="width:100%">${ar ? 'إعادة المحاولة' : 'Try again'}</button>
+    </div></div>`;
+  document.getElementById('boot-retry')?.addEventListener('click', () => location.reload());
 }
 
 // ---------- auth ----------
@@ -6859,5 +6887,7 @@ boot().then(() => {
   }
   setInterval(() => { if (state.authed && state.dataReady && !state.onlineReadOnly) alertsUI.load(); }, 60000);
   offline.flush();
+}).catch((error) => {
+  try { renderBootFailure(String(error?.message || error || 'Unknown error')); } catch { /* ignore */ }
 });
 

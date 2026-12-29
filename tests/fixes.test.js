@@ -796,3 +796,15 @@ test('cash summary keeps withdrawals, deposits and negative differences', async 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('shared POS scripts avoid syntax that fails on older Android WebView (Chrome 80-84)', () => {
+  // Logical assignment (||=, &&=, ??=) is Chrome 85+. Sunmi and other Android
+  // POS devices often ship WebView 80-84, where it is a parse error and the
+  // whole app module fails to load.
+  const dir = path.join(root, 'public', 'js');
+  for (const name of fs.readdirSync(dir)) {
+    if (!name.endsWith('.js')) continue;
+    const source = fs.readFileSync(path.join(dir, name), 'utf8');
+    assert.equal(/\|\|=|&&=|\?\?=/.test(source), false, `${name} uses logical assignment`);
+  }
+});

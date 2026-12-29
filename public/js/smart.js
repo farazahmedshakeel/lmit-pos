@@ -66,7 +66,10 @@ export function initSmart(ctx) {
   const LP = (a, e) => (printAr() ? a : e);
   const nmPrint = (x) => (printAr() ? x.name_ar : x.name_en || x.name_ar);
   const nm = (x) => (ar() ? x.name_ar : x.name_en || x.name_ar);
-  const sm = () => (state.smart ||= { tab: 'overview', data: null, loading: false, chat: [] });
+  const sm = () => {
+    if (!state.smart) state.smart = { tab: 'overview', data: null, loading: false, chat: [] };
+    return state.smart;
+  };
   const pct = (v) => (v === null || v === undefined ? '' : `<span class="sm-delta ${v >= 0 ? 'up' : 'down'}">${v >= 0 ? '+' : ''}${v}%</span>`);
   const chip = (map, k) => `<span class="sm-chip ${map[k][2]}">${esc(ar() ? map[k][0] : map[k][1])}</span>`;
   const kpi = (label, value, extra = '') => `<div class="sm-kpi"><span>${esc(label)}</span><b>${value}</b>${extra ? `<small>${extra}</small>` : ''}</div>`;
@@ -87,7 +90,8 @@ export function initSmart(ctx) {
   // ---------- employee sales ----------
   const tm = () => {
     const s = sm();
-    return (s.team ||= { loaded: false, loading: false, employees: [], branches: [], selected: '', branch: '', from: '', to: '', data: null, dataLoading: false, day: '', dayBranch: 0, dayData: null, dayLoading: false });
+    if (!s.team) s.team = { loaded: false, loading: false, employees: [], branches: [], selected: '', branch: '', from: '', to: '', data: null, dataLoading: false, day: '', dayBranch: 0, dayData: null, dayLoading: false };
+    return s.team;
   };
   const payLabel = (m) => {
     const map = {
@@ -628,7 +632,7 @@ export function initSmart(ctx) {
       const out = {};
       document.querySelectorAll('[data-au]').forEach((el) => {
         const [key, field] = el.dataset.au.split('.');
-        out[key] ||= {};
+        if (!out[key]) out[key] = {};
         if (el.type === 'checkbox') out[key][field] = el.checked;
         else if (el.dataset.type === 'money') out[key][field] = Math.round(Number(el.value || 0) * 100);
         else if (el.type === 'number') out[key][field] = Math.round(Number(el.value || 0));
