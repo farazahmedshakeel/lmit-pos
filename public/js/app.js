@@ -1438,8 +1438,21 @@ function viewAdvanced() {
   const pending = pendingCount();
   const agent = printersUI?.agentState?.() || { checked: false, ok: false };
   const sub = state.subscription || {};
+  const androidInfo = (() => {
+    if (window.snsDesktop?.platform !== 'android') return null;
+    let device = {};
+    try { device = JSON.parse(window.snsAndroid?.deviceInfo?.() || '{}'); } catch { device = {}; }
+    let bootError = '';
+    try { bootError = localStorage.getItem('pos_android_boot_error') || ''; } catch { /* ignore */ }
+    return { device, bootError };
+  })();
   const diag = [
     `app_version: ${APP_VERSION}`,
+    ...(androidInfo ? [
+      `android_device: ${[androidInfo.device.brand, androidInfo.device.model].filter(Boolean).join(' ') || '-'} (sdk ${androidInfo.device.sdk || '-'})`,
+      `android_local_error: ${androidInfo.bootError || '-'}`,
+      `android_cloud_error: ${state.cloudInfo?.error || '-'}`,
+    ] : []),
     `online: ${online}`,
     `pending_sales: ${pending}`,
     `store: ${tenantSlug || 'default'}`,

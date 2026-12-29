@@ -33,6 +33,10 @@ const MESSAGES = {
     en: "We're having trouble connecting. Please try again.",
     ar: 'نواجه مشكلة في الاتصال. يرجى المحاولة مرة أخرى.',
   },
+  local_store: {
+    en: 'The store data could not open on this device. Close the app and open it again. If the problem stays, open Settings, then Advanced Settings, and send the diagnostics to support.',
+    ar: 'تعذر فتح بيانات المتجر على هذا الجهاز. أغلق التطبيق ثم افتحه مرة أخرى. إذا استمرت المشكلة، افتح الإعدادات ثم الإعدادات المتقدمة وأرسل التشخيص للدعم.',
+  },
   busy: {
     en: 'Your request is taking longer than expected. Please try again in a moment.',
     ar: 'يستغرق طلبك وقتاً أطول من المتوقع. يرجى المحاولة بعد قليل.',
@@ -122,6 +126,7 @@ const CODE_TO_KEY = {
   approval_required: 'approval',
   printer_failed: 'printer',
   offline_sync: 'sync',
+  local_store_failed: 'local_store',
 };
 
 const TECHNICAL = /sqlite|database|worker|durable object|json|sql|stack|trace|http \d{3}|status \d{3}|api|endpoint|undefined|null|exception|error:|errno|econn|timeout|csrf|cookie|token|sha-?256|hash|object\b|column|table\b|row \d+|wrangler|cloudflare/i;
