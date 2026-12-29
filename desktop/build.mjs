@@ -44,6 +44,7 @@ try {
         'local/**/*',
         'lib/**/*',
         'public/**/*',
+        'agent/**/*',
         'build/icon.png',
         'build/icon.ico',
       ],

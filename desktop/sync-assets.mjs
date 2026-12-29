@@ -27,4 +27,14 @@ for (const [from, to] of [['public', 'public'], ['lib', 'lib']]) {
   fs.cpSync(src, dst, { recursive: true });
 }
 
+// Keep a copy of the print agent next to the desktop app so the installer ships
+// it and the app can start it without a separate setup.
+const agentSrc = path.join(rootDir, 'agent');
+const agentDst = path.join(desktopDir, 'agent');
+if (fs.existsSync(agentSrc)) {
+  fs.rmSync(agentDst, { recursive: true, force: true });
+  fs.cpSync(agentSrc, agentDst, { recursive: true });
+  // The agent imports escpos.js from ../public/js; make sure that path resolves.
+}
+
 console.log('Desktop local assets synced from the existing POS.');

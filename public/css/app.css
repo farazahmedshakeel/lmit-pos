@@ -174,14 +174,14 @@ table.list tr.voided td { opacity: .55; text-decoration: line-through; }
 .receipt.w80 { width: 80mm; max-width: 100%; font-size: 12.5px;
   padding: calc(14px + var(--rm-t, 0mm)) calc(17px + var(--rm-r, 0mm)) calc(14px + var(--rm-b, 0mm)) calc(17px + var(--rm-l, 0mm)); }
 .receipt.w58 { width: 58mm; max-width: 100%; font-size: 11.5px;
-  padding: calc(10px + var(--rm-t, 0mm)) calc(17px + var(--rm-r, 0mm)) calc(10px + var(--rm-b, 0mm)) calc(17px + var(--rm-l, 0mm)); }
+  padding: calc(10px + var(--rm-t, 0mm)) calc(10px + var(--rm-r, 0mm)) calc(10px + var(--rm-b, 0mm)) calc(10px + var(--rm-l, 0mm)); }
 .receipt.wa4 { width: 210mm; max-width: 100%; min-height: 297mm; font-size: 12px; border-style: solid;
   padding: calc(12mm + var(--rm-t, 0mm)) calc(12mm + var(--rm-r, 0mm)) calc(12mm + var(--rm-b, 0mm)) calc(12mm + var(--rm-l, 0mm)); }
 .receipt.f-s { font-size: 10.5px; } .receipt.f-l { font-size: 15px; }
 .receipt .r-center { text-align: center; }
 .receipt .r-title { font-weight: 800; margin: 6px 0 2px; }
 .receipt .r-logo { font-weight: 800; font-size: 1.35em; letter-spacing: 1px; }
-.receipt .r-logo img { display: block; max-width: 45mm; max-height: 20mm; margin: 0 auto 4px; object-fit: contain; }
+.receipt .r-logo img { display: block; max-width: min(45mm, 100%); max-height: 20mm; margin: 0 auto 4px; object-fit: contain; }
 .receipt table { width: 100%; border-collapse: collapse; margin: 8px 0; }
 .receipt th { border-block: 1px solid #000; padding: 3px 2px; text-align: start; font-size: .92em; }
 .receipt td { padding: 3px 2px; vertical-align: top; }
@@ -192,15 +192,15 @@ table.list tr.voided td { opacity: .55; text-decoration: line-through; }
 .receipt .r-items th { font-weight: 700; }
 .receipt .r-payment span, .receipt .r-payment b { font-weight: 700; }
 .receipt .r-qr { text-align: center; margin: 10px 0 4px; }
-.receipt .r-qr svg { width: 180px; height: 180px; }
+.receipt .r-qr svg { display: block; width: 100%; max-width: 180px; height: auto; aspect-ratio: 1 / 1; margin: 0 auto; }
 .receipt .r-hash { word-break: break-all; font-size: .8em; color: #333; }
 .receipt .r-note { margin-top: 6px; }
 .receipt .r-doc-title { text-align: center; font-weight: 800; font-size: 1.02em; margin: 0 0 8px; letter-spacing: .2px; }
 .receipt .r-name { font-size: 1.45em; line-height: 1.25; }
 .receipt .r-tag { font-size: .9em; color: #333; margin-top: 2px; }
-.receipt .r-invoice { display: flex; align-items: center; justify-content: center; gap: 6px; width: max-content; max-width: 100%; flex-wrap: nowrap; white-space: nowrap;
+.receipt .r-invoice { display: flex; align-items: center; justify-content: center; gap: 6px; width: max-content; max-width: 100%; min-width: 0; flex-wrap: wrap; white-space: normal;
   margin: 8px auto; padding: 3px 10px; border: 1px solid #000; border-radius: 6px; font-size: .95em; }
-.receipt .r-invoice b { font-weight: 800; }
+.receipt .r-invoice b { font-weight: 800; overflow-wrap: anywhere; }
 .receipt .r-meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px; border-block: 1px solid #000;
   padding: 6px 0; margin: 6px 0 4px; font-size: .9em; }
 .receipt .r-meta-row.r-span-2 { grid-column: 1 / -1; }
@@ -227,6 +227,7 @@ table.list tr.voided td { opacity: .55; text-decoration: line-through; }
 /* Currency symbol slot: every total row reserves the same width, so the amount
    digits stay aligned and the symbol sits only on the grand total. */
 .receipt .r-tot td.r-cur { width: 1.1em; padding-inline: 2px 0; text-align: start; white-space: nowrap; }
+.receipt .r-tot td.r-wrap { white-space: normal; overflow-wrap: anywhere; text-align: end; }
 .receipt .r-tot td.r-cur .riyal-icon { width: .72em; height: .9em; vertical-align: -.1em; margin: 0; }
 .receipt .r-items th.r-cur, .receipt .r-items td.r-cur { width: 1.1em; padding-inline: 2px 0; }
 .receipt .r-tot { border-top: 1px solid #000; margin-top: 5px; }
@@ -242,17 +243,18 @@ table.list tr.voided td { opacity: .55; text-decoration: line-through; }
    needs (الكمية stays on one line at every text size and paper width), and the
    product name wraps in the remaining space. */
 .receipt .r-items { width: 100%; table-layout: auto; }
-.receipt .r-items th { font-size: .8em; white-space: nowrap; padding: 3px 1px; }
+.receipt .r-items th { font-size: .8em; white-space: nowrap; padding: 3px 2px; }
 .receipt .r-items td.r-prod { white-space: normal; }
 /* On 58mm paper the item columns get smaller text so the product name still has room. */
 .receipt.w58.f-l { font-size: 12px; }
-.receipt.w58 .r-items th { font-size: 8.5px; }
+.receipt.w58 .r-items th { font-size: 8.5px; white-space: normal; line-height: 1.15; }
 .receipt.w58 .r-items td { font-size: 9.5px; }
 .receipt.w58 .r-tot td.r-cur, .receipt.w58 .r-items th.r-cur, .receipt.w58 .r-items td.r-cur { width: .95em; padding-inline-start: 1px; }
 .receipt.w58 .r-tot td.r-cur .riyal-icon { width: .62em; height: .8em; }
-.receipt .r-items td { padding: 3px 1px; font-size: .95em; line-height: 1.3; }
+.receipt .r-items td { padding: 3px 2px; font-size: .95em; line-height: 1.3; }
 .receipt .r-items td.r-prod { padding-inline-end: 3px; word-break: break-word; overflow-wrap: anywhere; }
-.receipt .r-meta-row b, .receipt .r-contact, .receipt .r-party { overflow-wrap: anywhere; }
+.receipt .r-meta-row b, .receipt .r-contact, .receipt .r-party,
+.receipt .r-name, .receipt .r-tag, .receipt .r-doc-title, .receipt .r-note { overflow-wrap: anywhere; }
 .receipt .r-pay { display: flex; justify-content: space-between; gap: 8px; border-top: 1px solid #000; margin-top: 6px; padding-top: 4px; font-size: .95em; }
 .receipt .r-pay b { font-weight: 700; }
 .receipt .r-barcode-wrap { text-align: center; margin: 4px 0 2px; }
@@ -309,6 +311,24 @@ table.list tr.voided td { opacity: .55; text-decoration: line-through; }
 .a4-footer { display: flex; justify-content: space-between; gap: 8mm; margin-top: 8mm; padding-top: 3.5mm; border-top: 1px solid #111; font-size: 10.5px; }
 .a4-thanks { max-width: 120mm; }
 .a4-void { color: #b3362b; font-weight: 800; }
+/* A4 invoices keep the full layout in print. On a narrow screen they stack the
+   header and totals and let the item table use its real available width. */
+@media screen and (max-width: 560px) {
+  .receipt.wa4 .a4-head { grid-template-columns: 1fr; gap: 4mm; }
+  .receipt.wa4 .a4-doc { text-align: start; }
+  .receipt.wa4 .a4-name { font-size: 16px; }
+  .receipt.wa4 .a4-doc-type { font-size: 15px; }
+  .receipt.wa4 .a4-bottom { grid-template-columns: 1fr; gap: 5mm; }
+  .receipt.wa4 .a4-payment { max-width: none; }
+  .receipt.wa4 .a4-qr svg { width: 24mm; height: 24mm; }
+  .receipt.wa4 .a4-items { table-layout: auto; font-size: 10.5px; }
+  .receipt.wa4 .a4-items th { white-space: normal; padding: 1.5mm .8mm; font-size: 9px; }
+  .receipt.wa4 .a4-items td { padding: 1.5mm .8mm; }
+  .receipt.wa4 .a4-items .a4-num, .receipt.wa4 .a4-items .a4-qty,
+  .receipt.wa4 .a4-items .a4-unit, .receipt.wa4 .a4-items .a4-line,
+  .receipt.wa4 .a4-items .a4-cur { width: auto; }
+  .receipt.wa4 .a4-totals td { padding: 1.5mm 1mm; }
+}
 @media print {
   .a4-head, .a4-parties, .a4-bottom, .a4-footer { break-inside: avoid; page-break-inside: avoid; }
   .a4-items thead { display: table-header-group; }
@@ -996,6 +1016,10 @@ kbd { font-family: inherit; }
   .dash-grid table.list td { font-size: 12.5px; }
 }
 .rep-total td { border-top: 2px solid var(--ink); background: var(--cream-100); font-weight: 600; }
+.rep-day-row { cursor: pointer; }
+.rep-day-row:hover td { background: #f4f1ea; }
+.rep-day-link { color: var(--forest-700); font: inherit; font-weight: 600; text-decoration: underline; text-decoration-style: dotted; text-underline-offset: 3px; padding: 0; text-align: start; }
+.rep-day-link:hover { color: var(--forest-900); }
 
 /* Tappable dashboard tiles */
 .tap[data-go] { cursor: pointer; transition: transform .12s ease, box-shadow .12s ease, border-color .12s ease; -webkit-tap-highlight-color: transparent; }

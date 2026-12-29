@@ -761,20 +761,25 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       list.push(p);
       paysBySale.set(p.sale_id, list);
     }
-    let cash = 0, card = 0, other = 0;
+    let cash = 0, card = 0, other = 0, cashCount = 0, cardCount = 0;
     for (const s of saleRows) {
       const amount = Number(s.total) || 0;
       const list = paysBySale.get(s.id);
       if (s.payment === 'split' && list?.length) {
+        let hasCash = false, hasCard = false;
         for (const p of list) {
           const paid = Number(p.amount) || 0;
-          if (p.method === 'cash') cash += paid;
-          else if (p.method === 'card' || p.method === 'mada') card += paid;
+          if (paid <= 0) continue;
+          if (p.method === 'cash') { cash += paid; hasCash = true; }
+          else if (p.method === 'card' || p.method === 'mada') { card += paid; hasCard = true; }
           else other += paid;
         }
-      } else if (s.payment === 'cash') cash += amount;
-      else if (s.payment === 'card' || s.payment === 'mada') card += amount;
-      else other += amount;
+        if (hasCash) cashCount++;
+        if (hasCard) cardCount++;
+      } else if (s.payment === 'cash' || s.payment === 'card' || s.payment === 'mada') {
+        if (s.payment === 'cash') { cash += amount; cashCount++; }
+        else { card += amount; cardCount++; }
+      } else other += amount;
     }
     const refundRows = store.sqlite.exec('SELECT COUNT(*) AS n, COALESCE(SUM(total),0) AS total FROM returns WHERE ts>=? AND ts<?', start, end).toArray()[0] || {};
     const refunds = Number(refundRows.total) || 0;
@@ -806,7 +811,7 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       day, currency,
       sales_count: salesCount, gross: Number(row.gross) || 0, discount: Number(row.discount) || 0,
       net: Number(row.net) || 0, vat: Number(row.vat) || 0, total,
-      cash, card, other,
+      cash, card, other, cash_count: cashCount, card_count: cardCount,
       refunds, returns_count: Number(refundRows.n) || 0,
       expenses, items_sold: Math.round(itemsSold), cashiers,
       avg_sale: salesCount ? Math.round(total / salesCount) : 0,

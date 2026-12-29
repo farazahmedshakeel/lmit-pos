@@ -21,6 +21,15 @@ export function getAgentConfig() {
     };
   } catch { return { url: 'http://127.0.0.1:17890', token: '' }; }
 }
+export async function autoPairDesktopAgent() {
+  if (typeof window === 'undefined' || !window.snsDesktop || !window.snsDesktop.getAgentConfig) return;
+  try {
+    const res = await window.snsDesktop.getAgentConfig();
+    if (res && res.ok && res.token) {
+      setAgentConfig({ url: res.url || 'http://127.0.0.1:17890', token: res.token });
+    }
+  } catch { /* keep any saved pairing */ }
+}
 export function setAgentConfig(cfg) {
   localStorage.setItem(AGENT_KEY, JSON.stringify({ url: String(cfg.url || '').replace(/\/+$/, ''), token: String(cfg.token || '') }));
 }
@@ -130,6 +139,7 @@ const money = (h) => (Number(h || 0) / 100).toFixed(2);
 
 export function initPrinting(ctx) {
   const { state, api, toast } = ctx;
+  autoPairDesktopAgent();
   const ar = () => state.lang === 'ar';
   const L = (a, e) => (ar() ? a : e);
 
@@ -166,6 +176,7 @@ export function initPrinting(ctx) {
 
   // ---------- agent ----------
   async function agentHealth() {
+    await autoPairDesktopAgent();
     const cfg = getAgentConfig();
     try {
       const res = await fetchWithTimeout(`${cfg.url}/health`, { headers: cfg.token ? { 'X-Print-Token': cfg.token } : {} }, 2500);
@@ -568,6 +579,7 @@ export function initPrinting(ctx) {
     eposXml, starXml, getAgentConfig, setAgentConfig,
     isDesktop: isDesktopPOS, listSystemPrinters: listWindowsPrinters, printWithWindowsPrinter,
     getWindowsPrinter, setWindowsPrinter, getPrintMode, setPrintMode, getPreview, setPreview,
+    autoPairDesktopAgent,
   };
 }
 

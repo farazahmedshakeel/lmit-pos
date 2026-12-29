@@ -255,7 +255,7 @@ function tenantOnline(raw) {
 const SUMMARY_FIELDS = {
   totals: ['currency', 'sales_count', 'gross', 'discount', 'net', 'vat', 'total', 'cash', 'card', 'other', 'refunds', 'returns_count', 'expenses', 'items_sold'],
   sales_table: ['currency', 'sales_count', 'gross', 'discount', 'net', 'vat', 'total', 'cash', 'card', 'other', 'refunds', 'returns_count', 'expenses', 'items_sold', 'avg_sale'],
-  reports: ['currency', 'sales_count', 'gross', 'discount', 'net', 'vat', 'total', 'cash', 'card', 'other', 'refunds', 'returns_count', 'expenses', 'items_sold', 'avg_sale'],
+  reports: ['currency', 'sales_count', 'gross', 'discount', 'net', 'vat', 'total', 'cash', 'card', 'other', 'refunds', 'returns_count', 'expenses', 'items_sold', 'avg_sale', 'cash_count', 'card_count'],
   smart: ['currency', 'sales_count', 'total', 'refunds'],
 };
 function onlineSummaryRow(day, updatedAt, data, opts) {
@@ -3162,6 +3162,8 @@ export class Pos extends DurableObject {
           name: String(e?.name || 'owner').trim().slice(0, 80) || 'owner',
           count: num(e?.count ?? 0), total: num(e?.total ?? 0), last_ts: stamp(e?.last_ts),
         })) : [];
+        const countOf = (v) => (v === undefined || v === null || v === '' ? undefined : num(v));
+        const cashCount = countOf(body.cash_count), cardCount = countOf(body.card_count);
         const payload = {
           currency: String(body.currency || 'SAR').slice(0, 12),
           sales_count: num(body.sales_count), gross: num(body.gross), discount: num(body.discount ?? 0),
@@ -3170,6 +3172,8 @@ export class Pos extends DurableObject {
           refunds: num(body.refunds ?? 0), returns_count: num(body.returns_count ?? 0),
           expenses: num(body.expenses ?? 0), items_sold: num(body.items_sold ?? 0),
           avg_sale: num(body.avg_sale ?? 0), cashiers: num(body.cashiers ?? 0),
+          ...(cashCount !== undefined ? { cash_count: cashCount } : {}),
+          ...(cardCount !== undefined ? { card_count: cardCount } : {}),
           ...(hours.length === 24 ? { hours } : {}),
           ...(employees.length ? { employees } : {}),
         };
@@ -3518,6 +3522,10 @@ export class Pos extends DurableObject {
         total: (Number(r.total) || 0) - (Number(r.refunds) || 0), net: Number(r.net) || 0,
         vat: Number(r.vat) || 0, discount: Number(r.discount) || 0, returns_count: Number(r.returns_count) || 0,
         expenses: Number(r.expenses) || 0, items_sold: Number(r.items_sold) || 0, avg_sale: Number(r.avg_sale) || 0,
+        cash_count: r.cash_count === undefined ? null : Number(r.cash_count) || 0,
+        card_count: r.card_count === undefined ? null : Number(r.card_count) || 0,
+        employees: (!opts || opts.employees !== false) && Array.isArray(r.employees)
+          ? r.employees.map((e) => String(e?.name || e || '').trim()).filter(Boolean) : [],
       }));
       return { ...base, rows: out, total: out.reduce((sum, r) => sum + r.total, 0) };
     }
@@ -3647,10 +3655,22 @@ export class Pos extends DurableObject {
     const base = { kind, from, to, branch: branch.name };
     const rows = (() => {
       switch (kind) {
-        case 'sales_daily':
-          return this.all(`SELECT date((s.ts+10800000)/1000,'unixepoch') AS day, COUNT(*) AS count, SUM(s.total) AS total,
-            SUM(s.net) AS net, SUM(s.vat) AS vat, SUM(s.discount) AS discount FROM sales s WHERE ${scope}
-            GROUP BY day ORDER BY day`, from, to, branch.id);
+        case 'sales_daily': {
+          const rows = this.all(`SELECT date((s.ts+10800000)/1000,'unixepoch') AS day, COUNT(*) AS count, SUM(s.total) AS total,
+            SUM(s.net) AS net, SUM(s.vat) AS vat, SUM(s.discount) AS discount,
+            SUM(CASE WHEN s.payment='cash' OR EXISTS (SELECT 1 FROM payments p WHERE p.sale_id=s.id AND p.method='cash') THEN 1 ELSE 0 END) AS cash_count,
+            SUM(CASE WHEN s.payment IN ('card','mada') OR EXISTS (SELECT 1 FROM payments p WHERE p.sale_id=s.id AND p.method IN ('card','mada')) THEN 1 ELSE 0 END) AS card_count
+            FROM sales s WHERE ${scope} GROUP BY day ORDER BY day`, from, to, branch.id);
+          const staff = new Map();
+          for (const e of this.all(`SELECT date((s.ts+10800000)/1000,'unixepoch') AS day,
+            COALESCE(NULLIF(s.cashier,''),NULLIF(s.employee,''),'owner') AS name
+            FROM sales s WHERE ${scope} GROUP BY day, name ORDER BY COUNT(*) DESC, name`, from, to, branch.id)) {
+            const list = staff.get(e.day) || [];
+            list.push(String(e.name || 'owner'));
+            staff.set(e.day, list);
+          }
+          return rows.map((r) => ({ ...r, employees: staff.get(r.day) || [] }));
+        }
         case 'products':
           return this.all(`SELECT si.name_en AS name, SUM(si.qty) AS qty, SUM(si.line_total) AS total, SUM(si.line_net) AS net
             FROM sale_items si JOIN sales s ON s.id=si.sale_id WHERE ${scope} GROUP BY si.name_en ORDER BY total DESC`, from, to, branch.id);
@@ -3727,7 +3747,8 @@ export class Pos extends DurableObject {
       for (const f of refunds) {
         if (!map.has(f.day)) {
           const blank = kind === 'sales_daily'
-            ? { day: f.day, count: 0, total: 0, net: 0, vat: 0, discount: 0 } : { day: f.day, net: 0, vat: 0, total: 0 };
+            ? { day: f.day, count: 0, total: 0, net: 0, vat: 0, discount: 0, cash_count: 0, card_count: 0, employees: [] }
+            : { day: f.day, net: 0, vat: 0, total: 0 };
           map.set(f.day, blank);
         }
       }
@@ -3737,9 +3758,10 @@ export class Pos extends DurableObject {
         const sales = Number(r.total || 0);
         const row = { ...r, sales, refunds: f.total, total: sales - f.total, net: Number(r.net || 0) - f.net, vat: Number(r.vat || 0) - f.vat };
         // keep a stable column order: day, count, sales, refunds, total, net, vat, discount
-        const { day, count, discount } = row;
+        const { day, count, discount, cash_count: cashCount, card_count: cardCount, employees } = row;
         return kind === 'sales_daily'
-          ? { day, count, sales: row.sales, refunds: row.refunds, total: row.total, net: row.net, vat: row.vat, discount }
+          ? { day, count, sales: row.sales, refunds: row.refunds, total: row.total, net: row.net, vat: row.vat, discount,
+            cash_count: Number(cashCount) || 0, card_count: Number(cardCount) || 0, employees: Array.isArray(employees) ? employees : [] }
           : { day, sales: row.sales, refunds: row.refunds, net: row.net, vat: row.vat, total: row.total };
       });
     }

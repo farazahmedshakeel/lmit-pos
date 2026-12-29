@@ -7,4 +7,5 @@ contextBridge.exposeInMainWorld('snsDesktop', {
   platform: process.platform,
   listPrinters: () => ipcRenderer.invoke('sns:printers'),
   printHtml: (payload) => ipcRenderer.invoke('sns:print-html', payload),
+  getAgentConfig: () => ipcRenderer.invoke('sns:agent-config'),
 });

@@ -4,6 +4,8 @@
 import { app, BrowserWindow, Menu, dialog, shell, ipcMain, net } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { startLocalServer } from './local/server.js';
 
@@ -29,6 +31,7 @@ const appTitle = isAdmin ? 'SnS PoS Admin' : isTest ? 'SnS PoS Test' : 'SnS PoS'
 let mainWindow = null;
 let localServer = null;
 let serverClosed = false;
+let printAgentProcess = null;
 
 // Native message boxes and the hidden print window can leave the POS window
 // without keyboard focus on Windows. Put focus back so typed forms keep working.
@@ -135,6 +138,82 @@ function rankPrinter(p) {
     kind,
     score,
   };
+}
+
+// ---------- Built-in print agent ----------
+// The desktop app ships the SnS Print Agent and starts it automatically, so
+// users never install Node.js, copy files, or enter a pairing token by hand.
+function agentConfigPath(dataDir) {
+  return path.join(dataDir, 'print-agent', 'config.json');
+}
+function ensureAgentConfig(dataDir, port) {
+  const dir = path.join(dataDir, 'print-agent');
+  fs.mkdirSync(dir, { recursive: true });
+  const configPath = path.join(dir, 'config.json');
+  let config = null;
+  try { config = JSON.parse(fs.readFileSync(configPath, 'utf8')); } catch { config = null; }
+  if (!config || !config.token || String(config.token).length < 16) {
+    const bytes = crypto.randomBytes(24);
+    const token = Buffer.from(bytes).toString('hex');
+    const origins = new Set([
+      'https://sns-pos.obiz.workers.dev',
+      'http://localhost:3000', 'http://127.0.0.1:3000',
+      'http://localhost:47821', 'http://127.0.0.1:47821',
+      'http://localhost:47822', 'http://127.0.0.1:47822',
+      'http://localhost:47823', 'http://127.0.0.1:47823',
+      `http://localhost:${port}`, `http://127.0.0.1:${port}`,
+    ]);
+    config = {
+      host: '127.0.0.1',
+      port: 17890,
+      token,
+      allowedOrigins: [...origins],
+      printerTimeoutMs: 8000,
+      stateFile: path.join(dir, 'printed-jobs.json'),
+    };
+    fs.writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf8');
+  } else {
+    // Keep the local origin list up to date after upgrades.
+    const origins = new Set(config.allowedOrigins || []);
+    origins.add(`http://localhost:${port}`);
+    origins.add(`http://127.0.0.1:${port}`);
+    origins.add('http://localhost:47821'); origins.add('http://127.0.0.1:47821');
+    origins.add('http://localhost:47823'); origins.add('http://127.0.0.1:47823');
+    config.allowedOrigins = [...origins];
+    fs.writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf8');
+  }
+  return { config, configPath, url: 'http://127.0.0.1:17890', token: config.token };
+}
+function startPrintAgent(dataDir, port) {
+  const { configPath } = ensureAgentConfig(dataDir, port);
+  const agentScript = path.join(__dirname, 'agent', 'sns-print-agent.mjs');
+  if (!fs.existsSync(agentScript)) {
+    console.error('Print agent script is missing:', agentScript);
+    return null;
+  }
+  if (printAgentProcess && !printAgentProcess.killed) return printAgentProcess;
+  try {
+    const child = spawn(process.execPath, [agentScript, '--config', configPath], {
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+      detached: false,
+    });
+    printAgentProcess = child;
+    child.stdout?.on('data', (d) => console.log('[print-agent]', String(d).trim()));
+    child.stderr?.on('data', (d) => console.error('[print-agent]', String(d).trim()));
+    child.on('exit', (code) => { console.log('Print agent exited with code', code); printAgentProcess = null; });
+    return child;
+  } catch (e) {
+    console.error('Could not start print agent:', e?.message || e);
+    return null;
+  }
+}
+function stopPrintAgent() {
+  if (printAgentProcess && !printAgentProcess.killed) {
+    try { printAgentProcess.kill(); } catch { /* ignore */ }
+  }
+  printAgentProcess = null;
 }
 
 function registerDesktopIpc() {
@@ -286,6 +365,18 @@ function registerDesktopIpc() {
       if (wasFocused) focusMain();
     }
   });
+
+  // Expose the auto-started print agent address and token to the POS page so it
+  // can pair itself without any manual setup.
+  ipcMain.handle('sns:agent-config', async () => {
+    try {
+      const dataDir = resolveDataDir();
+      const info = ensureAgentConfig(dataDir, Number(process.env.SNS_PORT) || 47821);
+      return { ok: true, url: info.url, token: info.token };
+    } catch (e) {
+      return { ok: false, error: e?.message || String(e) };
+    }
+  });
 }
 
 function createWindow(baseUrl) {
@@ -352,6 +443,8 @@ if (!gotLock) {
       // A fixed local port keeps the browser storage (chosen printer, print mode,
       // language and saved layout) after the app is closed and opened again.
       const preferredPort = Number(process.env.SNS_PORT) || (isAdmin ? 47822 : isTest ? 47823 : 47821);
+      // Start the built-in print agent so network printers work without setup.
+      startPrintAgent(dataDir, preferredPort);
       localServer = await startLocalServer({
         dataDir,
         publicDir: path.join(__dirname, 'public'),
@@ -379,6 +472,7 @@ if (!gotLock) {
   });
 
   app.on('will-quit', (event) => {
+    stopPrintAgent();
     if (localServer && !serverClosed) {
       event.preventDefault();
       serverClosed = true;
