@@ -88,9 +88,17 @@ import { buildReceiptBytes } from './escpos.js';
       storage: (() => { try { return window.localStorage; } catch { return null; } })(),
       webFetch, requestNative, buildReceiptBytes, startTimers: true, onlineLock: true,
     });
+    try { localStorage.removeItem('pos_android_boot_error'); } catch { /* ignore */ }
     window.__snsRuntime = runtime;
     return runtime;
   })();
+  // Keep the real reason for the owner diagnostics screen (Settings > Advanced).
+  ready.catch((error) => {
+    const detail = String(error && error.message ? error.message : error);
+    console.error('Android local store failed to start', error);
+    try { localStorage.setItem('pos_android_boot_error', detail); } catch { /* ignore */ }
+    try { bridge.writeDataFile('logs/boot-error.txt', `${new Date().toISOString()} ${detail}\n${error && error.stack ? error.stack : ''}`); } catch { /* ignore */ }
+  });
 
   window.fetch = async (input, init = {}) => {
     const raw = typeof input === 'string' ? input : (input && input.url ? input.url : String(input));
@@ -106,7 +114,7 @@ import { buildReceiptBytes } from './escpos.js';
     const isLocal = p === '/api' || p.startsWith('/api/') || p.startsWith('/local-licence/') || p.startsWith('/local-cloud/')
       || p === '/local-print' || p === '/local-print/' || p.startsWith('/local-connector/');
     if (!isLocal) return webFetch(input, init);
-    try { await ready; } catch { return new Response(JSON.stringify({ error: { code: 'server_error', message: 'The local store could not start.' } }), { status: 500, headers: { 'content-type': 'application/json' } }); }
+    try { await ready; } catch { return new Response(JSON.stringify({ error: { code: 'local_store_failed', message: 'The local store could not start on this device.' } }), { status: 500, headers: { 'content-type': 'application/json' } }); }
     const res = await runtime.fetch(url.pathname + url.search, init);
     if (res) return res;
     return webFetch(input, init);

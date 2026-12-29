@@ -525,7 +525,9 @@ export class Pos extends DurableObject {
     try { return row ? JSON.parse(row.value) : null; } catch { return null; }
   }
   setSetting(key, value) {
-    this.sql.exec('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', key, JSON.stringify(value));
+    // INSERT OR REPLACE works on every SQLite version, including the older
+    // SQLite inside Android POS terminals (UPSERT needs SQLite 3.24+).
+    this.sql.exec('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)', key, JSON.stringify(value));
   }
   receiptSettings() {
     const receipt = { ...DEFAULT_SETTINGS.receipt, ...this.getSetting('receipt') };
@@ -569,8 +571,7 @@ export class Pos extends DurableObject {
   setStock(productId, branchId, qty, { kind = 'adjust', ref = '', note = '', employee = '' } = {}) {
     const before = this.stockAt(productId, branchId);
     const next = Math.round(qty * 1000) / 1000;
-    this.sql.exec(`INSERT INTO stock_levels(product_id,branch_id,qty) VALUES(?,?,?)
-      ON CONFLICT(product_id,branch_id) DO UPDATE SET qty=excluded.qty`, productId, branchId, next);
+    this.sql.exec('INSERT OR REPLACE INTO stock_levels(product_id,branch_id,qty) VALUES(?,?,?)', productId, branchId, next);
     // Saving a product without a stock change must not add an empty stock move.
     if (next !== before) {
       this.sql.exec('INSERT INTO stock_moves(ts,product_id,branch_id,qty,kind,ref,note,employee,balance) VALUES(?,?,?,?,?,?,?,?,?)',
@@ -782,7 +783,7 @@ export class Pos extends DurableObject {
         let seeded = 0;
         for (const p of products) {
           if (p?.id == null || p.stock == null) continue;
-          this.sql.exec('INSERT INTO stock_levels(product_id,branch_id,qty) VALUES(?,?,?) ON CONFLICT(product_id,branch_id) DO UPDATE SET qty=excluded.qty',
+          this.sql.exec('INSERT OR REPLACE INTO stock_levels(product_id,branch_id,qty) VALUES(?,?,?)',
             p.id, branchId, Number(p.stock) || 0);
           seeded++;
         }
@@ -821,7 +822,7 @@ export class Pos extends DurableObject {
         const branches = list('branches');
         for (const b of branches) {
           if (!b || b.id == null) continue;
-          this.sql.exec('INSERT INTO branches(id,name,phone,address,active,created_at) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, phone=excluded.phone, address=excluded.address, active=excluded.active',
+          this.sql.exec('INSERT OR REPLACE INTO branches(id,name,phone,address,active,created_at) VALUES(?,?,?,?,?,?)',
             b.id, String(b.name || 'Branch'), String(b.phone || ''), String(b.address || ''), b.active === 0 ? 0 : 1, Number(b.created_at) || Date.now());
         }
         restored.branches = branches.length;
@@ -1125,7 +1126,7 @@ export class Pos extends DurableObject {
       // Branches keep the shared ids.
       for (const b of arr('branches')) {
         if (b.id == null) continue;
-        this.sql.exec('INSERT INTO branches(id,name,phone,address,active,created_at) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, phone=excluded.phone, address=excluded.address, active=excluded.active',
+        this.sql.exec('INSERT OR REPLACE INTO branches(id,name,phone,address,active,created_at) VALUES(?,?,?,?,?,?)',
           Number(b.id), String(b.name || 'Branch'), String(b.phone || ''), String(b.address || ''), b.active === 0 ? 0 : 1, Number(b.created_at) || Date.now());
       }
 
@@ -1426,7 +1427,7 @@ export class Pos extends DurableObject {
       if (row.n >= max) return false;
       this.sql.exec('UPDATE rate_limits SET n=n+1 WHERE key=?', key);
     } else {
-      this.sql.exec('INSERT INTO rate_limits(key,n,reset) VALUES(?,1,?) ON CONFLICT(key) DO UPDATE SET n=1,reset=excluded.reset', key, now + windowMs);
+      this.sql.exec('INSERT OR REPLACE INTO rate_limits(key,n,reset) VALUES(?,1,?)', key, now + windowMs);
     }
     return true;
   }
@@ -2183,7 +2184,7 @@ export class Pos extends DurableObject {
       const id = this.run('INSERT INTO change_requests(ts,kind,target_id,label,requested_by) VALUES(?,?,?,?,?)',
         Date.now(), kind, targetId, label, user.name || 'owner');
       if (kind === 'restore') {
-        this.sql.exec('INSERT INTO pending_restores(request_id,payload,created_at) VALUES(?,?,?) ON CONFLICT(request_id) DO UPDATE SET payload=excluded.payload,created_at=excluded.created_at',
+        this.sql.exec('INSERT OR REPLACE INTO pending_restores(request_id,payload,created_at) VALUES(?,?,?)',
           id, restorePayload, Date.now());
       }
       this.audit(user, 'request.submit', 'request', id, { kind, label });
@@ -2418,7 +2419,9 @@ export class Pos extends DurableObject {
       const day = String(body.day || '');
       if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw { status: 400, code: 'invalid', message: 'Choose a valid day.' };
       const amount = this.vInt(body.amount, 'amount', { min: 0, max: 1_000_000_000 });
-      this.sql.exec("INSERT INTO settlements(day,method,amount) VALUES(?, 'card', ?) ON CONFLICT(day,method) DO UPDATE SET amount=excluded.amount", day, amount);
+      // Keep the note of an existing day; only the amount changes.
+      this.sql.exec("INSERT OR IGNORE INTO settlements(day,method,amount) VALUES(?, 'card', ?)", day, amount);
+      this.sql.exec("UPDATE settlements SET amount=? WHERE day=? AND method='card'", amount, day);
       this.audit(user, 'settlement.record', 'settlement', day, String(amount));
       return json({ ok: true });
     }
@@ -3183,7 +3186,7 @@ export class Pos extends DurableObject {
           const payload = JSON.stringify(result.data);
           if (payload.length > 24_000_000) throw { status: 413, code: 'too_large', message: 'The store data is too large for the online copy.' };
           const now = Date.now();
-          this.sql.exec("INSERT INTO cloud_data(key,updated_at,payload) VALUES('basic',?,?) ON CONFLICT(key) DO UPDATE SET updated_at=excluded.updated_at,payload=excluded.payload",
+          this.sql.exec("INSERT OR REPLACE INTO cloud_data(key,updated_at,payload) VALUES('basic',?,?)",
             now, payload);
           return { counts: result.counts, sales: result.data.sales.length, bytes: payload.length, updatedAt: now };
         });
@@ -3214,7 +3217,7 @@ export class Pos extends DurableObject {
           avg_sale: num(body.avg_sale ?? 0), cashiers: num(body.cashiers ?? 0),
           ...(hours.length === 24 ? { hours } : {}),
         };
-        this.sql.exec('INSERT INTO cloud_summaries(day,updated_at,payload) VALUES(?,?,?) ON CONFLICT(day) DO UPDATE SET updated_at=excluded.updated_at,payload=excluded.payload',
+        this.sql.exec('INSERT OR REPLACE INTO cloud_summaries(day,updated_at,payload) VALUES(?,?,?)',
           day, Date.now(), JSON.stringify(payload));
         // A store that receives a Windows app summary is already set up; do not ask onboarding again.
         if (!this.getSetting('onboarding_done')) this.setSetting('onboarding_done', true);
@@ -4268,7 +4271,7 @@ export class Platform extends DurableObject {
     try { return row ? JSON.parse(row.value) : null; } catch { return null; }
   }
   setSetting(key, value) {
-    this.sql.exec('INSERT INTO platform_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', key, JSON.stringify(value));
+    this.sql.exec('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)', key, JSON.stringify(value));
   }
   async hashPassword(password) {
     const salt = crypto.getRandomValues(new Uint8Array(16));
@@ -4291,7 +4294,7 @@ export class Platform extends DurableObject {
       if (row.n >= max) return false;
       this.sql.exec('UPDATE admin_rate SET n=n+1 WHERE key=?', key);
     } else {
-      this.sql.exec('INSERT INTO admin_rate(key,n,reset) VALUES(?,1,?) ON CONFLICT(key) DO UPDATE SET n=1,reset=excluded.reset', key, now + windowMs);
+      this.sql.exec('INSERT OR REPLACE INTO admin_rate(key,n,reset) VALUES(?,1,?)', key, now + windowMs);
     }
     return true;
   }
