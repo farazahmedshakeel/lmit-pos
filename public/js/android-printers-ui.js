@@ -242,7 +242,7 @@ export function initAndroidPrintersUI({ state, esc, toast, openModal, closeModal
         <label class="field"><span>${L('نوع الاتصال', 'Connection type')}</span><select id="apr-type">${options.map(([v, l]) => `<option value="${v}" ${v === initialType ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
         <label class="field" data-apr-row="network"><span class="req">${L('عنوان IP أو اسم الجهاز', 'IP address or host name')}</span><input id="apr-host" dir="ltr" placeholder="192.168.1.50" value="${esc(pre && (pre.transport === 'tcp') ? (pre.address || '') : '')}"></label>
         <label class="field" data-apr-row="network"><span>${L('المنفذ', 'Port')}</span><input id="apr-port" dir="ltr" type="number" min="1" max="65535" value="${Number(pre && pre.port) || 9100}"></label>
-        <label class="field" data-apr-row="network usb builtin"><span>${L('عرض الورق', 'Paper width')}</span><select id="apr-paper"><option value="80">80 mm</option><option value="58">58 mm</option></select></label>
+        <label class="field" data-apr-row="network bluetooth usb builtin"><span>${L('عرض الورق', 'Paper width')}</span><select id="apr-paper"><option value="80">80 mm</option><option value="58">58 mm</option></select></label>
         <label class="field" data-apr-row="bluetooth"><span>${L('طابعة بلوتوث مقترنة', 'Paired Bluetooth printer')}</span><select id="apr-bt"><option value="">${L('جار القراءة...', 'Reading...')}</option></select></label>
         <label class="field" data-apr-row="usb"><span>${L('طابعة USB موصولة', 'Connected USB printer')}</span><select id="apr-usb"></select></label>
         <label class="field" data-apr-row="builtin"><span>${L('الطابعة المدمجة المكتشفة', 'Detected built-in printer')}</span><select id="apr-builtin"></select></label>
@@ -335,6 +335,8 @@ export function initAndroidPrintersUI({ state, esc, toast, openModal, closeModal
       if (pre.paperMm) paperEl.value = Number(pre.paperMm) === 58 ? '58' : '80';
       if (initialType === 'builtin') { builtSel.value = pre.id || ''; }
     } else {
+      // Most portable Bluetooth printers are 58mm; the user can pick 80mm here.
+      if (initialType === 'bluetooth') paperEl.value = '58';
       suggestName();
     }
     syncRows();
@@ -367,7 +369,8 @@ export function initAndroidPrintersUI({ state, esc, toast, openModal, closeModal
         const o = btSel.options[btSel.selectedIndex];
         if (!btSel.value) { showErr(L('اختر طابعة بلوتوث مقترنة. إن لم توجد، اقترن بها من إعدادات Android أولاً.', 'Choose a paired Bluetooth printer. If none is listed, pair it in Android settings first.')); return; }
         entry.source = 'bluetooth'; entry.transport = 'bluetooth'; entry.address = btSel.value; entry.brand = 'Bluetooth';
-        entry.paperMm = 58; entry.dots = 384;
+        // Bluetooth printers can be 58mm or 80mm. Use the chosen width, not a fixed 58mm.
+        entry.paperMm = Number(paperEl.value) === 58 ? 58 : 80; entry.dots = entry.paperMm === 58 ? 384 : 576;
         entry.description = `Paired Bluetooth printer · ${o ? o.textContent : btSel.value}`;
       } else if (t === 'usb') {
         const p = usbList.find((x) => x.address === usbSel.value);

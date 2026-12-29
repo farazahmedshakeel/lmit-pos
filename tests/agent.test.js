@@ -63,6 +63,24 @@ test('print agent: auth, origin guard, TCP print, probe and duplicate protection
   assert.equal(health.ok, true);
   assert.equal(health.name, 'sns-print-agent');
 
+  // The Windows app runs on 127.0.0.1 at a fixed or custom port. Its origin
+  // must pass, and the preflight must allow Chrome private network access.
+  const preflight = await fetch(`${base}/health`, {
+    method: 'OPTIONS',
+    headers: {
+      Origin: 'http://127.0.0.1:47822', 'Access-Control-Request-Method': 'GET',
+      'Access-Control-Request-Headers': 'x-print-token', 'Access-Control-Request-Private-Network': 'true',
+    },
+  });
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get('access-control-allow-origin'), 'http://127.0.0.1:47822');
+  assert.equal(preflight.headers.get('access-control-allow-private-network'), 'true');
+  const helloSelf = await fetch(`${base}/health`, { headers: { Origin: 'http://localhost:3000' } });
+  assert.equal(helloSelf.headers.get('access-control-allow-origin'), 'http://localhost:3000');
+  // A random website is still blocked even though loopback origins are allowed.
+  const evilPreflight = await fetch(`${base}/health`, { method: 'OPTIONS', headers: { Origin: 'https://evil.example' } });
+  assert.equal(evilPreflight.status, 403);
+
   const doc = {
     title: 'TEST', store: { name: 'SnS Store' },
     items: [{ name: 'Coffee', qty: 1, price: 1000, total: 1000 }],

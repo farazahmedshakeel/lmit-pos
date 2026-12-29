@@ -2,7 +2,7 @@ import { pickPaper, withPaper, reportBaseCss } from './paper.js';
 import { isDesktopPOS, getWindowsPrinter, printWithWindowsPrinter, printHtmlInFrame, getPreview } from './printing.js';
 import { showPrintPreview } from './print-preview.js';
 // Smart Center and Business Automation Center. Self-contained UI; the app passes in its helpers.
-const TABS = ['overview', 'stock', 'monitor', 'reconcile', 'ask'];
+const TABS = ['overview', 'team', 'stock', 'monitor', 'reconcile', 'ask'];
 const AUTOMATIONS = [
   { key: 'low_stock', ar: 'تنبيهات نقص المخزون', en: 'Low-stock notifications',
     hint: ['تنبيه عند وصول الصنف لحد التنبيه أو عندما يكفي أيام قليلة فقط', 'Alert when an item reaches its limit or only has a few days of cover'],
@@ -80,6 +80,166 @@ export function initSmart(ctx) {
     try { s.data = await api('GET', '/api/insights'); } catch (e) { toast(e.message, true); }
     s.loading = false;
     ctx.render();
+  }
+
+  // ---------- employee sales ----------
+  const tm = () => {
+    const s = sm();
+    return (s.team ||= { loaded: false, loading: false, employees: [], branches: [], selected: '', branch: '', from: '', to: '', data: null, dataLoading: false, day: '', dayBranch: 0, dayData: null, dayLoading: false });
+  };
+  const payLabel = (m) => {
+    const map = {
+      cash: L('نقد', 'Cash'), card: L('شبكة / مدى', 'Card / Mada'), transfer: L('تحويل', 'Transfer'),
+      other: L('أخرى', 'Other'), credit: L('آجل', 'Credit'), split: L('مقسّم', 'Split'),
+    };
+    return map[m] || m;
+  };
+  const roleLabel = (r) => ({
+    owner: L('المالك', 'Owner'), admin: L('مدير', 'Admin'), manager: L('مدير فرع', 'Manager'),
+    cashier: L('كاشير', 'Cashier'), inventory: L('مخزون', 'Inventory'),
+  }[r] || r || '');
+  const fmtTime = (ts) => {
+    try { return new Date(Number(ts)).toLocaleTimeString(ar() ? 'ar-SA' : 'en-GB', { hour: '2-digit', minute: '2-digit' }); }
+    catch { return ''; }
+  };
+  async function loadTeam(force) {
+    const t = tm();
+    if (t.loading || (t.loaded && !force)) return;
+    t.loading = true;
+    try {
+      const res = await api('GET', '/api/employee-sales');
+      t.employees = res.employees || [];
+      t.branches = res.branches || [];
+      t.loaded = true;
+    } catch (e) { toast(e.message, true); }
+    t.loading = false;
+    ctx.render();
+  }
+  const todayKey = () => new Date(Date.now() + 10800000).toISOString().slice(0, 10);
+  async function loadTeamEmployee() {
+    const t = tm();
+    if (!t.selected) { t.data = null; t.dataLoading = false; return; }
+    t.dataLoading = true;
+    try {
+      const qs = new URLSearchParams({ employee: t.selected });
+      if (t.branch) qs.set('branch', t.branch);
+      if (t.from) qs.set('from', t.from);
+      if (t.to) qs.set('to', t.to);
+      t.data = await api('GET', `/api/employee-sales?${qs}`);
+    } catch (e) { t.data = null; toast(e.message, true); }
+    t.dataLoading = false;
+    ctx.render();
+  }
+  async function loadTeamDay(day, branchId) {
+    const t = tm();
+    if (!t.selected || !day) return;
+    if (t.day === day && Number(t.dayBranch) === Number(branchId || 0)) { t.day = ''; t.dayBranch = 0; t.dayData = null; ctx.render(); return; }
+    t.day = day; t.dayBranch = Number(branchId) || 0; t.dayData = null; t.dayLoading = true;
+    ctx.render();
+    try {
+      const qs = new URLSearchParams({ employee: t.selected, day });
+      const b = t.branch || t.dayBranch;
+      if (b) qs.set('branch', b);
+      t.dayData = await api('GET', `/api/employee-sales?${qs}`);
+    } catch (e) { toast(e.message, true); }
+    t.dayLoading = false;
+    ctx.render();
+  }
+  function team() {
+    const t = tm();
+    if (!t.loaded && !t.loading) loadTeam();
+    if (t.selected && !t.data && !t.dataLoading) loadTeamEmployee();
+    const picker = t.employees.length
+      ? `<div class="sm-emp-list">${t.employees.map((e) => `<button class="sm-emp-btn${t.selected === e.name ? ' is-active' : ''}" data-sm-emp="${esc(e.name)}">
+          <b>${esc(e.name)}</b>
+          <small>${esc(e.branch_name || '')}${e.role ? ` · ${esc(roleLabel(e.role))}` : ''}${e.active === false ? ` · ${L('موقوف', 'Inactive')}` : ''}</small>
+          <span>${Number(e.sales_count) || 0} ${L('فاتورة', 'sales')} · ${sar(e.total || 0)}</span>
+        </button>`).join('')}</div>`
+      : `<p class="muted">${t.loading ? L('جار تحميل الموظفين...', 'Loading employees...') : L('لا يوجد موظفون أو مبيعات بعد.', 'No employees or sales yet.')}</p>`;
+    const branchSel = t.branches.length > 1 || t.branches.length === 1
+      ? `<label class="field" style="max-width:240px;margin:0"><span>${L('الفرع', 'Branch')}</span><select id="sm-emp-branch">
+          <option value="">${L('كل الفروع', 'All branches')}</option>
+          ${t.branches.map((b) => `<option value="${b.id}" ${String(t.branch) === String(b.id) ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}
+        </select></label>` : '';
+    const dateBar = `<div class="sm-emp-dates">
+        <label class="field"><span>${L('من', 'From')}</span><input type="date" id="sm-emp-from" value="${esc(t.from || '')}"></label>
+        <label class="field"><span>${L('إلى', 'To')}</span><input type="date" id="sm-emp-to" value="${esc(t.to || '')}"></label>
+        <button type="button" class="btn line sm" id="sm-emp-today">${L('اليوم', 'Today')}</button>
+        <button type="button" class="btn line sm" id="sm-emp-clear">${L('مسح', 'Clear')}</button>
+      </div>`;
+    let body = '';
+    if (!t.selected) {
+      body = `<section class="card"><p class="muted">${L('اختر موظفاً لعرض مبيعاته، أيامه وطرق الدفع.', 'Choose an employee to see their sales, days and payment methods.')}</p></section>`;
+    } else if (t.dataLoading || (!t.data && !t.loaded)) {
+      body = `<section class="card"><p class="muted">${L('جار تحميل مبيعات الموظف...', 'Loading employee sales...')}</p></section>`;
+    } else if (t.data) {
+      const smy = t.data.summary;
+      const byBranch = (smy.by_branch || []).length > 1
+        ? `<section class="card"><h2>${L('المبيعات حسب الفرع', 'Sales by branch')}</h2>
+            ${table([L('الفرع', 'Branch'), L('الفواتير', 'Invoices'), L('الإجمالي', 'Total'), L('نقد', 'Cash'), L('شبكة / تحويل', 'Card / transfer'), L('آجل', 'Credit'), L('المرتجعات', 'Refunds')],
+              smy.by_branch.map((b) => `<tr><td>${esc(b.branch_name)}</td><td>${b.count}</td><td><b>${sar(b.total)}</b></td><td>${sar(b.cash)}</td>
+                <td>${sar(b.card + b.transfer)}</td><td>${sar(b.credit)}</td><td>${b.refund_count ? `${b.refund_count} · ${sar(b.refunds)}` : '-'}</td></tr>`))}</section>` : '';
+      const dayRows = (t.data.days || []).map((r) => `<tr${t.day === r.day && Number(t.dayBranch) === Number(r.branch_id) ? ' class="is-open"' : ''}>
+          <td dir="ltr">${esc(r.day)}</td>
+          <td>${esc(r.branch_name)}</td>
+          <td>${r.count}</td>
+          <td>${sar(r.cash)}</td>
+          <td>${sar(r.card + r.transfer)}</td>
+          <td>${sar(r.credit)}</td>
+          <td>${r.refund_count ? `${r.refund_count} · ${sar(r.refunds)}` : '-'}</td>
+          <td><b>${sar(r.total)}</b></td>
+          <td><button class="btn line sm" data-sm-empday="${esc(r.day)}" data-sm-empbranch="${r.branch_id}">${t.day === r.day && Number(t.dayBranch) === Number(r.branch_id) ? L('إخفاء', 'Hide') : L('التفاصيل', 'Details')}</button></td>
+        </tr>`);
+      let dayDetail = '';
+      if (t.dayLoading) dayDetail = `<section class="card"><p class="muted">${L('جار تحميل مبيعات اليوم...', 'Loading day sales...')}</p></section>`;
+      else if (t.dayData) {
+        const dd = t.dayData;
+        const ds = dd.summary;
+        const branchLabel = dd.branch_id ? ((t.data.branches || []).find((b) => Number(b.id) === Number(dd.branch_id))?.name || '') : '';
+        dayDetail = `<section class="card sm-emp-day" id="sm-emp-day">
+          <div class="sm-row"><h2>${L('مبيعات اليوم', 'Sales for day')} · <span dir="ltr">${esc(dd.day || t.day)}</span>${branchLabel ? ` · ${esc(branchLabel)}` : ''}</h2>
+            <button class="btn line sm" id="sm-empday-close">${L('إغلاق', 'Close')}</button></div>
+          <div class="sm-grid">
+            ${kpi(L('إجمالي اليوم', 'Day total'), sar(ds.total))}
+            ${kpi(L('الفواتير', 'Invoices'), ds.count)}
+            ${kpi(L('نقد', 'Cash'), sar(ds.cash))}
+            ${kpi(L('شبكة / تحويل', 'Card / transfer'), sar(ds.card + ds.transfer))}
+            ${kpi(L('آجل', 'Credit'), sar(ds.credit))}
+            ${kpi(L('المرتجعات', 'Refunds'), sar(ds.refunds), `${ds.refund_count} ${L('عملية', 'items')}`)}
+          </div>
+          ${(dd.sales || []).length ? table([L('الوقت', 'Time'), L('الفاتورة', 'Invoice'), L('الفرع', 'Branch'), L('طريقة الدفع', 'Payment methods'), L('الإجمالي', 'Total')],
+            dd.sales.map((x) => `<tr><td dir="ltr">${esc(fmtTime(x.ts))}</td><td dir="ltr">${esc(x.number || '')}</td><td>${esc(x.branch_name || '')}</td>
+              <td>${x.methods.length ? x.methods.map((m) => `${esc(payLabel(m.method))} ${sar(m.amount)}`).join(' + ') : esc(payLabel(x.payment))}</td>
+              <td><b>${sar(x.total)}</b></td></tr>`)) : `<p class="muted">${L('لا توجد فواتير في هذا اليوم.', 'No invoices on this day.')}</p>`}
+        </section>`;
+      }
+      body = `
+        <div class="sm-grid">
+          ${kpi(L('إجمالي المبيعات', 'Total sales'), sar(smy.total))}
+          ${kpi(L('عدد الفواتير', 'Sales count'), smy.count, `${L('متوسط', 'avg')} ${sar(smy.avg_basket)}`)}
+          ${kpi(L('نقد', 'Cash'), sar(smy.cash))}
+          ${kpi(L('شبكة / تحويل', 'Card / transfer'), sar(smy.card + smy.transfer))}
+          ${kpi(L('آجل', 'Credit'), sar(smy.credit))}
+          ${kpi(L('المرتجعات', 'Refunds'), sar(smy.refunds), `${smy.refund_count} ${L('عملية', 'items')}`)}
+        </div>
+        ${byBranch}
+        <section class="card">
+          <div class="sm-row"><h2>${L('المبيعات اليومية', 'Daily sales')}</h2><span class="muted">${L('مرتبة من الأحدث', 'Newest first')}</span></div>
+          ${dayRows.length ? table([L('اليوم', 'Day'), L('الفرع', 'Branch'), L('الفواتير', 'Invoices'), L('نقد', 'Cash'), L('شبكة / تحويل', 'Card / transfer'), L('آجل', 'Credit'), L('المرتجعات', 'Refunds'), L('إجمالي اليوم', 'Day total'), ''], dayRows, L('لا توجد مبيعات لهذا الموظف.', 'No sales for this employee.'))
+            : `<p class="muted">${L('لا توجد مبيعات لهذا الموظف في هذا الفرع.', 'No sales for this employee in this branch.')}</p>`}
+        </section>
+        ${dayDetail}`;
+    } else {
+      body = `<section class="card"><p class="muted">${L('لا توجد بيانات.', 'No data.')}</p></section>`;
+    }
+    return `
+      ${picker}
+      <div class="sm-emp-toolbar">
+        <div><h2 style="margin:0">${t.selected ? `${L('مبيعات الموظف', 'Sales of')} ${esc(t.selected)}` : L('الموظفون', 'Employees')}</h2>
+          <p class="muted" style="margin:2px 0 0;font-size:12.5px">${L('اضغط على اسم الموظف لعرض مبيعاته وأيامه وطرق الدفع وإجمالي كل يوم.', 'Tap an employee to see their sales, days, payment methods and each day total.')}</p></div>
+        <div class="sm-emp-filters">${branchSel}${dateBar}</div>
+      </div>
+      ${body}`;
   }
 
   function overview(d) {
@@ -328,10 +488,10 @@ export function initSmart(ctx) {
     const s = sm();
     if (!s.data) { load(); return `<div class="card"><p class="muted">${L('جار التحليل...', 'Analysing...')}</p></div>`; }
     const d = s.data;
-    const names = { overview: L('نظرة عامة', 'Overview'), stock: L('المخزون والشراء', 'Stock and purchasing'), monitor: L('الرقابة', 'Monitoring'),
+    const names = { overview: L('نظرة عامة', 'Overview'), team: L('الموظفون', 'Employees'), stock: L('المخزون والشراء', 'Stock and purchasing'), monitor: L('الرقابة', 'Monitoring'),
       reconcile: L('المطابقة', 'Reconciliation'), ask: L('اسأل المساعد', 'Ask') };
     const badge = (tab) => ({ stock: d.low_stock.length + d.expiring.length, monitor: d.alerts.length }[tab] || 0);
-    const body = { overview: () => overview(d), stock: () => stock(d), monitor: () => monitor(d), reconcile: () => reconcile(d), ask }[s.tab]();
+    const body = { overview: () => overview(d), team: () => team(), stock: () => stock(d), monitor: () => monitor(d), reconcile: () => reconcile(d), ask }[s.tab]();
     return `
       <div class="page-head"><h1>${L('المركز الذكي', 'Smart Center')}</h1>
         <div><button class="btn line sm" id="sm-refresh">${L('تحديث', 'Refresh')}</button>
@@ -345,7 +505,46 @@ export function initSmart(ctx) {
   function wireSmart() {
     const s = sm();
     document.querySelectorAll('[data-sm-tab]').forEach((b) => b.addEventListener('click', () => { s.tab = b.dataset.smTab; ctx.render(); }));
-    document.getElementById('sm-refresh')?.addEventListener('click', () => { s.data = null; load(true); ctx.render(); });
+    document.getElementById('sm-refresh')?.addEventListener('click', () => { s.data = null; s.team = null; load(true); ctx.render(); });
+    document.querySelectorAll('[data-sm-emp]').forEach((b) => b.addEventListener('click', () => {
+      const t = tm();
+      if (!b.dataset.smEmp || t.selected === b.dataset.smEmp) return;
+      t.selected = b.dataset.smEmp; t.data = null; t.dataLoading = true; t.day = ''; t.dayBranch = 0; t.dayData = null;
+      ctx.render();
+      loadTeamEmployee();
+    }));
+    const reloadTeam = () => {
+      const t = tm();
+      t.day = ''; t.dayBranch = 0; t.dayData = null;
+      if (t.selected) { t.data = null; t.dataLoading = true; ctx.render(); loadTeamEmployee(); }
+      else ctx.render();
+    };
+    document.getElementById('sm-emp-branch')?.addEventListener('change', (e) => {
+      tm().branch = String(e.target.value || '');
+      reloadTeam();
+    });
+    document.getElementById('sm-emp-from')?.addEventListener('change', (e) => {
+      tm().from = String(e.target.value || '');
+      reloadTeam();
+    });
+    document.getElementById('sm-emp-to')?.addEventListener('change', (e) => {
+      tm().to = String(e.target.value || '');
+      reloadTeam();
+    });
+    document.getElementById('sm-emp-today')?.addEventListener('click', () => {
+      const t = tm(); const day = todayKey();
+      t.from = day; t.to = day;
+      reloadTeam();
+    });
+    document.getElementById('sm-emp-clear')?.addEventListener('click', () => {
+      const t = tm();
+      t.from = ''; t.to = '';
+      reloadTeam();
+    });
+    document.querySelectorAll('[data-sm-empday]').forEach((b) => b.addEventListener('click', () => {
+      loadTeamDay(b.dataset.smEmpday, Number(b.dataset.smEmpbranch) || 0);
+    }));
+    document.getElementById('sm-empday-close')?.addEventListener('click', () => { const t = tm(); t.day = ''; t.dayBranch = 0; t.dayData = null; ctx.render(); });
     document.getElementById('sm-daily')?.addEventListener('click', () => s.data && dailyReport(s.data));
     document.getElementById('sm-eod')?.addEventListener('click', async () => {
       try {

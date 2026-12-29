@@ -21,7 +21,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { buildReceiptBytes } from '../public/js/escpos.js';
 
-const VERSION = '1.0.0';
+const VERSION = '1.0.1';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const argConfig = process.argv.indexOf('--config');
 const CONFIG_PATH = argConfig > 0 ? path.resolve(process.argv[argConfig + 1]) : (process.env.SNS_AGENT_CONFIG ? path.resolve(process.env.SNS_AGENT_CONFIG) : path.join(HERE, 'config.json'));
@@ -79,21 +79,35 @@ function tokenOk(value) {
   const given = tokenHash(value);
   return crypto.timingSafeEqual(given, EXPECTED);
 }
+function isLoopbackOrigin(origin) {
+  try {
+    const u = new URL(origin);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    const host = u.hostname.toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+  } catch { return false; }
+}
 function originAllowed(origin) {
   if (!origin) return true; // non-browser client; still needs the token
-  return CONFIG.allowedOrigins.includes(origin);
+  // The Windows app is served from 127.0.0.1 on a fixed or custom port.
+  return CONFIG.allowedOrigins.includes(origin) || isLoopbackOrigin(origin);
+}
+function corsHeaders(origin) {
+  return {
+    'access-control-allow-origin': origin,
+    'access-control-allow-headers': 'content-type, x-print-token',
+    'access-control-allow-methods': 'GET, POST, OPTIONS',
+    // Chrome asks this before a public page calls http://127.0.0.1.
+    'access-control-allow-private-network': 'true',
+    vary: 'Origin',
+  };
 }
 function validHost(host) { return typeof host === 'string' && /^[A-Za-z0-9.\-:\[\]]+$/.test(host) && host.length <= 100; }
 function validPort(port) { return Number.isInteger(port) && port >= 1 && port <= 65535; }
 
 function sendJson(res, status, data, origin) {
   const headers = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
-  if (origin && originAllowed(origin)) {
-    headers['access-control-allow-origin'] = origin;
-    headers['access-control-allow-headers'] = 'content-type, x-print-token';
-    headers['access-control-allow-methods'] = 'GET, POST, OPTIONS';
-    headers.vary = 'Origin';
-  }
+  if (origin && originAllowed(origin)) Object.assign(headers, corsHeaders(origin));
   res.writeHead(status, headers);
   res.end(JSON.stringify(data));
 }
@@ -170,12 +184,7 @@ const server = http.createServer(async (req, res) => {
     return;
   }
   if (req.method === 'OPTIONS') {
-    res.writeHead(204, {
-      'access-control-allow-origin': origin,
-      'access-control-allow-headers': 'content-type, x-print-token',
-      'access-control-allow-methods': 'GET, POST, OPTIONS',
-      vary: 'Origin',
-    });
+    res.writeHead(204, corsHeaders(origin));
     res.end();
     return;
   }

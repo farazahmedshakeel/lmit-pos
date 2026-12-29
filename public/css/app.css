@@ -1164,6 +1164,21 @@ kbd { font-family: inherit; }
 .sm-switch input:checked + span::after { transform: translateX(20px); }
 [dir="rtl"] .sm-switch input:checked + span::after { transform: translateX(-20px); }
 .sm-dash { margin-bottom: 12px; }
+.sm-emp-list { display: flex; flex-wrap: wrap; gap: 8px; margin: 2px 0 12px; }
+.sm-emp-btn { border: 1px solid var(--line); background: #fff; border-radius: 12px; padding: 8px 12px; text-align: start; display: grid; gap: 1px; min-width: 150px; color: var(--ink); cursor: pointer; font: inherit; }
+.sm-emp-btn b { font-size: 14px; color: var(--forest-900); }
+.sm-emp-btn small { color: var(--muted); font-size: 11.5px; }
+.sm-emp-btn span { font-size: 12px; color: #1f5e5b; font-weight: 600; }
+.sm-emp-btn:hover { border-color: var(--brass-500); background: #fdfaf2; }
+.sm-emp-btn.is-active { border-color: #1f5e5b; background: #1f5e5b; }
+.sm-emp-btn.is-active b, .sm-emp-btn.is-active small, .sm-emp-btn.is-active span { color: #fff; }
+.sm-emp-toolbar { display: flex; align-items: end; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin: 0 0 10px; }
+.sm-emp-filters { display: flex; align-items: end; gap: 8px; flex-wrap: wrap; }
+.sm-emp-dates { display: flex; align-items: end; gap: 6px; flex-wrap: wrap; }
+.sm-emp-dates .field { margin: 0; }
+.sm-emp-dates input { min-width: 120px; }
+.sm-emp-day tr.is-open td { background: #f6faf8; }
+.sm-emp-day h2 span { font-variant-numeric: tabular-nums; }
 
 /* Offline status pill */
 #net-pill{position:fixed;inset-inline-start:12px;bottom:12px;z-index:9999;border:0;border-radius:999px;padding:10px 16px;font:600 13px/1.35 inherit;color:#fff;box-shadow:0 2px 10px rgba(0,0,0,.25);cursor:pointer;max-width:min(360px,calc(100vw - 24px));text-align:start}

@@ -6,7 +6,7 @@
 class DurableObject {
   constructor(ctx, env) { this.ctx = ctx; this.env = env; }
 }
-import { buildInsights, askAssistant, mergeAutomation } from '../lib/insights.js';
+import { buildInsights, askAssistant, mergeAutomation, buildEmployeeSales } from '../lib/insights.js';
 import { vatOf, money, tlvQr, invoiceNumber, canonicalInvoice, invoiceHash, uuid, riyadhIso } from '../lib/pos-core.js';
 import { generateKey } from '../lib/zatca/ec.js';
 import { buildCsr, parseCertificate, certBytesFromToken } from '../lib/zatca/csr.js';
@@ -2406,6 +2406,20 @@ export class Pos extends DurableObject {
       const user = await this.requireUser(request, 'reports.view');
       if (user.branchId) throw { status: 403, code: 'permission', message: 'Smart Center is available to the store owner only.' };
       return json(buildInsights({ all: (q, ...a) => this.all(q, ...a), one: (q, ...a) => this.one(q, ...a) }, this.getSetting('automation') || {}));
+    }
+    if (path === '/api/employee-sales' && method === 'GET') {
+      const user = await this.requireUser(request, 'reports.view');
+      if (user.branchId) throw { status: 403, code: 'permission', message: 'Employee sales are available to the store owner only.' };
+      const employee = String(url.searchParams.get('employee') || '').trim().slice(0, 100);
+      const branchRaw = String(url.searchParams.get('branch') || '').trim();
+      const branchId = /^\d+$/.test(branchRaw) ? Number(branchRaw) : 0;
+      const dayRaw = String(url.searchParams.get('day') || '').trim();
+      const day = /^\d{4}-\d{2}-\d{2}$/.test(dayRaw) ? dayRaw : '';
+      const fromRaw = String(url.searchParams.get('from') || '').trim();
+      const from = /^\d{4}-\d{2}-\d{2}$/.test(fromRaw) ? fromRaw : '';
+      const toRaw = String(url.searchParams.get('to') || '').trim();
+      const to = /^\d{4}-\d{2}-\d{2}$/.test(toRaw) ? toRaw : '';
+      return json(buildEmployeeSales({ all: (q, ...a) => this.all(q, ...a), one: (q, ...a) => this.one(q, ...a) }, { employee, branchId, day, from, to }));
     }
     if (path === '/api/automation') {
       if (method === 'GET') {

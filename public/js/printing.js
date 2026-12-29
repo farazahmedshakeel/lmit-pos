@@ -214,15 +214,28 @@ export function initPrinting(ctx) {
   }
 
   // ---------- agent ----------
-  async function agentHealth() {
-    const cfg = getAgentConfig();
+  async function agentHealth(override) {
+    // Test connection can check the typed address without saving it first.
+    const cfg = override
+      ? { url: String(override.url || '').replace(/\/+$/, '') || 'http://127.0.0.1:17890', token: String(override.token || '') }
+      : getAgentConfig();
     try {
-      const res = await fetchWithTimeout(`${cfg.url}/health`, { headers: cfg.token ? { 'X-Print-Token': cfg.token } : {} }, 2500);
-      if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+      // /health needs no token, so keep it a simple GET without extra headers.
+      const res = await fetchWithTimeout(`${cfg.url}/health`, {}, 3500);
       const data = await res.json().catch(() => ({}));
-      return { ok: true, ...data, url: cfg.url };
+      if (!res.ok) {
+        return {
+          ok: false, status: res.status,
+          code: res.status === 401 ? 'bad_token' : res.status === 403 ? 'origin' : 'http',
+          error: data.error || `HTTP ${res.status}`, url: cfg.url,
+        };
+      }
+      if (!data || data.name !== 'sns-print-agent') {
+        return { ok: false, code: 'wrong_server', error: 'The address did not answer as the SnS Print Agent.', url: cfg.url };
+      }
+      return { ...data, ok: true, url: cfg.url };
     } catch (e) {
-      return { ok: false, error: e?.name === 'AbortError' ? 'timeout' : (e?.message || 'not reachable') };
+      return { ok: false, code: e?.name === 'AbortError' ? 'timeout' : 'unreachable', error: e?.message || 'not reachable', url: cfg.url };
     }
   }
   async function agentProbe(host, port) {

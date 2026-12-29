@@ -215,9 +215,23 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
     </div>`;
   }
 
-  async function refreshAgent() {
-    const h = await printing.agentHealth();
-    agentState = { checked: true, ok: h.ok, error: h.error || '', url: h.url || printing.getAgentConfig?.().url };
+  function agentError(h) {
+    const code = h?.code || '';
+    const msg = String(h?.error || '');
+    if (code === 'timeout') return L('وكيل الطباعة لم يجب. تأكد أن الوكيل يعمل على هذا الجهاز.', 'The print agent did not answer. Check that it is running on this PC.');
+    if (code === 'bad_token') return L('رمز الوكيل غير صحيح. استخدم نفس الرمز الموجود في config.json.', 'The agent token is not correct. Use the same token as config.json.');
+    if (code === 'origin') return L('هذا الموقع غير مسموح له بالاتصال بالوكيل.', 'This site is not allowed to reach the agent.');
+    if (code === 'wrong_server') return L('هذا العنوان لا يستجيب كالتزامن من وكيل الطباعة. تأكد من العنوان مثل 127.0.0.1:17890.', 'This address did not answer as the SnS Print Agent. Check the address, for example 127.0.0.1:17890.');
+    if (code === 'http') return `${L('الوكيل رد بخطأ', 'The agent answered')} ${h?.status || ''} ${msg}`.trim();
+    // A browser network error (Failed to fetch) means the agent is off or the
+    // browser blocked the local network request.
+    return L('تعذر الوصول إلى وكيل الطباعة. تأكد أن الوكيل يعمل على هذا الجهاز (شغّل install-windows.ps1 مرة أخرى بعد التحديث). إذا طلب المتصفح السماح بالوصول إلى الشبكة المحلية اختر سماح ثم أعد المحاولة.',
+      'Cannot reach the print agent. Check that it is running on this PC (run install-windows.ps1 again after the update). If the browser asks to allow local network access, choose Allow, then try again.');
+  }
+
+  async function refreshAgent(cfgOverride) {
+    const h = await printing.agentHealth(cfgOverride);
+    agentState = { checked: true, ok: h.ok, error: h.ok ? '' : agentError(h), url: h.url || printing.getAgentConfig?.().url };
     const el = document.getElementById('pr-agent-status');
     if (el) el.innerHTML = h.ok
       ? `<span class="pill">${L('وكيل Windows متصل', 'Windows agent connected')}</span> <small class="muted">${esc(h.url || '')} · v${esc(h.version || '')}</small>`
@@ -242,14 +256,15 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
     document.getElementById('ag-save').addEventListener('click', async () => {
       printing.setAgentConfig({ url: document.getElementById('ag-url').value.trim(), token: document.getElementById('ag-token').value.trim() });
       const h = await refreshAgent();
+      const e = document.getElementById('ag-err');
       if (h.ok) { toast(L('تم الحفظ والاتصال بالوكيل', 'Saved and connected to the agent')); closeModal(); }
-      else { const e = document.getElementById('ag-err'); e.textContent = h.error || L('تعذر الاتصال بالوكيل', 'Agent not reachable'); e.hidden = false; }
+      else { e.textContent = agentError(h); e.style.color = ''; e.hidden = false; }
     });
     document.getElementById('ag-test').addEventListener('click', async () => {
-      printing.setAgentConfig({ url: document.getElementById('ag-url').value.trim(), token: document.getElementById('ag-token').value.trim() });
-      const h = await refreshAgent();
+      // Test the address in the fields without saving it until the user taps Save.
+      const h = await refreshAgent({ url: document.getElementById('ag-url').value.trim(), token: document.getElementById('ag-token').value.trim() });
       const e = document.getElementById('ag-err');
-      e.textContent = h.ok ? L('الوكيل يعمل', 'Agent is running') : (h.error || L('تعذر الاتصال بالوكيل', 'Agent not reachable'));
+      e.textContent = h.ok ? L('الوكيل يعمل', 'Agent is running') : agentError(h);
       e.hidden = false; e.style.color = h.ok ? 'var(--ok)' : '';
     });
   }
