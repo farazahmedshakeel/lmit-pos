@@ -123,6 +123,22 @@ if (typeof Array.prototype.flatMap !== 'function') {
       webFetch, requestNative, buildReceiptBytes, startTimers: true, onlineLock: true,
     });
     try { localStorage.removeItem('pos_android_boot_error'); } catch { /* ignore */ }
+    // Refine the device class now that the native device info is available.
+    try {
+      var dinfo = {};
+      try { dinfo = JSON.parse(bridge.deviceInfo() || '{}'); } catch (e) { dinfo = {}; }
+      var brand = String(dinfo.brand || dinfo.manufacturer || '').toLowerCase();
+      var model = String(dinfo.model || '').toLowerCase();
+      var terminalBrands = ['sunmi', 'imin', 'pax', 'topwise', 'hala', 'ipos', 'newland', 'verifone', 'morefun'];
+      var isTerminal = terminalBrands.some(function (b) { return brand.indexOf(b) >= 0 || model.indexOf(b) >= 0; });
+      var w = window.innerWidth || screen.width || 0;
+      var h = window.innerHeight || screen.height || 0;
+      var small = Math.min(w, h) < 768;
+      var cls = isTerminal ? 'device-terminal' : (small ? 'device-phone' : 'device-tablet');
+      document.documentElement.classList.remove('device-phone', 'device-tablet', 'device-terminal');
+      document.documentElement.classList.add(cls);
+      try { localStorage.setItem('pos_device_class', cls); } catch (e) { /* ignore */ }
+    } catch (e) { /* ignore */ }
     window.__snsRuntime = runtime;
     return runtime;
   })();

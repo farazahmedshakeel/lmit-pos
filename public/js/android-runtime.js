@@ -169,7 +169,7 @@ export async function createAndroidRuntime({
     storage: { sql: sqlite, transactionSync: (fn) => sqlite.transactionSync(fn), deleteAll: async () => {} },
     blockConcurrencyWhile(fn) { return fn(); },
   };
-  const env = { LOCAL_POS: '1' };
+  const env = { LOCAL_POS: '1', ANDROID: '1' };
   const pos = new PosClass(ctx, env);
   const store = { sqlite, pos, env };
 
@@ -925,6 +925,16 @@ export async function createAndroidRuntime({
     return null;
   }
 
+  // ---------- automatic local backups ----------
+  const AUTO_BACKUP_HOURS = 24;
+  function recordBackup(name) { if (name) writeJsonFile('licence/backup.json', { lastBackupAt: Date.now(), name }); }
+  if (startTimers) {
+    rememberTimer(setInterval(() => {
+      try { if (sqlite.integrityCheck()) { const name = backupNow('daily'); if (name) recordBackup(name); } }
+      catch { /* keep running */ }
+    }, AUTO_BACKUP_HOURS * 3600_000));
+  }
+
   // ---------- /local-print (ESC/POS bytes for saved network printers) ----------
   async function handleLocalPrint(url, init) {
     const method = String(init.method || 'GET').toUpperCase();
@@ -1016,7 +1026,7 @@ export async function createAndroidRuntime({
     fetch: fetchLocal,
     handleApi, handleLicence, handleCloud, handleLocalPrint,
     store, device, sqlite, backupNow, licenceInfo, licenceLocked,
-    async close() { clearTimers(); try { sqlite.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } catch { /* ignore */ } },
+    async close() { clearTimers(); try { const name = backupNow('close'); if (name) recordBackup(name); } catch { /* ignore */ } try { sqlite.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } catch { /* ignore */ } },
     // Test helpers
     _setLastOnlineAtForTest(v) { lastOnlineAt = Number(v); saveOnline(); },
     _sessionCookie: () => sessionCookie,

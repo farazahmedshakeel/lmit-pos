@@ -55,7 +55,7 @@ public class MainActivity extends Activity {
         s.setJavaScriptCanOpenWindowsAutomatically(false);
         s.setUseWideViewPort(true);
         s.setLoadWithOverviewMode(false);
-        s.setTextZoom(110);
+        s.setTextZoom(100);
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setCacheMode(WebSettings.LOAD_NO_CACHE);
         s.setUserAgentString(s.getUserAgentString() + " SnSPoS-Android/" + versionName());
@@ -141,7 +141,7 @@ public class MainActivity extends Activity {
         s.setLoadWithOverviewMode(false);
         s.setSupportZoom(false);
         s.setBuiltInZoomControls(false);
-        s.setTextZoom(110);
+        s.setTextZoom(100);
         s.setCacheMode(WebSettings.LOAD_NO_CACHE);
         s.setMediaPlaybackRequiresUserGesture(false);
         wv.setBackgroundColor(Color.WHITE);

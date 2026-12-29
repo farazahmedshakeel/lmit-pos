@@ -131,4 +131,29 @@
       };
     }
   } catch (error) { /* ignore */ }
+  // Detect missing flex gap (Chrome < 84) so CSS can fall back to margins.
+  try {
+    var probe = document.createElement('div');
+    probe.style.display = 'flex';
+    probe.style.gap = '10px';
+    probe.innerHTML = '<span></span><span></span>';
+    document.documentElement.appendChild(probe);
+    var cs = window.getComputedStyle(probe);
+    var gap = cs.gap || cs.columnGap || '';
+    document.documentElement.removeChild(probe);
+    if (gap !== '10px') document.documentElement.classList.add('no-flex-gap');
+  } catch (error) { /* ignore */ }
+  // Early device-class hint for CSS, refined later by the Android bootstrap.
+  try {
+    var cached = '';
+    try { cached = localStorage.getItem('pos_device_class') || ''; } catch (e) { cached = ''; }
+    var w = window.innerWidth || (screen && screen.width) || 0;
+    var h = window.innerHeight || (screen && screen.height) || 0;
+    var cls = cached;
+    if (!cls) {
+      if (Math.min(w, h) >= 768) cls = 'device-tablet';
+      else cls = 'device-phone';
+    }
+    if (cls) document.documentElement.classList.add(cls);
+  } catch (error) { /* ignore */ }
 })();

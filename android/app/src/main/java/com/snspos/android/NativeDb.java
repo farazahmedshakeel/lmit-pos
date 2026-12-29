@@ -40,29 +40,55 @@ public class NativeDb {
         try {
             opened = SQLiteDatabase.openOrCreateDatabase(dbFile, null);
         } catch (RuntimeException first) {
-            // Try the newest local backup before giving up.
-            File good = null;
-            for (File f : listBackups()) {
-                try {
-                    if (f.length() > 100) { good = f; break; }
-                } catch (Exception ignored) { }
+            SQLiteDatabase repaired = reopenFromBackup();
+            if (repaired != null) opened = repaired;
+            else {
+                try { opened = SQLiteDatabase.openOrCreateDatabase(dbFile, null); }
+                catch (RuntimeException ignored) { opened = null; }
             }
-            if (good != null) {
-                try {
-                    File broken = new File(dbFile.getPath() + ".broken");
-                    if (broken.exists()) broken.delete();
-                    copyFile(dbFile, broken);
-                    copyFile(good, dbFile);
-                    deleteSidecars();
-                } catch (Exception ignored) { }
-            }
-            opened = SQLiteDatabase.openOrCreateDatabase(dbFile, null);
+        }
+        if (opened != null && !isHealthy(opened)) {
+            try { opened.close(); } catch (Exception ignored) { }
+            SQLiteDatabase repaired = reopenFromBackup();
+            if (repaired != null) opened = repaired;
         }
         db = opened;
         try { db.execSQL("PRAGMA busy_timeout=5000"); } catch (Exception ignored) { }
         try { db.execSQL("PRAGMA foreign_keys=ON"); } catch (Exception ignored) { }
         try { db.execSQL("PRAGMA synchronous=NORMAL"); } catch (Exception ignored) { }
         autoBackup();
+    }
+
+    private boolean isHealthy(SQLiteDatabase d) {
+        if (d == null) return false;
+        try {
+            Cursor ic = d.rawQuery("PRAGMA integrity_check", null);
+            boolean healthy = true;
+            if (ic != null) {
+                if (ic.moveToFirst()) {
+                    String v = ic.getString(0);
+                    if (v == null || !v.equalsIgnoreCase("ok")) healthy = false;
+                }
+                ic.close();
+            }
+            return healthy;
+        } catch (Exception ignored) { return true; }
+    }
+
+    private SQLiteDatabase reopenFromBackup() {
+        File good = null;
+        for (File f : listBackups()) {
+            if (f.length() > 100) { good = f; break; }
+        }
+        if (good == null) return null;
+        try {
+            File broken = new File(dbFile.getPath() + ".broken");
+            if (broken.exists()) broken.delete();
+            copyFile(dbFile, broken);
+            copyFile(good, dbFile);
+            deleteSidecars();
+            return SQLiteDatabase.openOrCreateDatabase(dbFile, null);
+        } catch (Exception ignored) { return null; }
     }
 
     private File getDir(String name) {

@@ -399,6 +399,68 @@ h1, h2, .cat-title, .stat .v, .cart-totals .t.grand { font-family: 'Jost', 'IBM 
 .chips button[aria-current="true"] { background: var(--forest-800); border-color: var(--forest-800); }
 .receipt .r-logo { font-family: 'Bodoni Moda', serif; }
 
+/* Chrome 62 (and other old WebViews) lack flex gap: fall back to margins. */
+html.no-flex-gap .row { gap: 0; }
+html.no-flex-gap .row > * + * { margin-inline-start: 10px; }
+html.no-flex-gap .topbar { gap: 0; }
+html.no-flex-gap .topbar > * + * { margin-inline-start: 12px; }
+html.no-flex-gap .tabs { gap: 0; }
+html.no-flex-gap .tabs > * + * { margin-inline-start: 4px; }
+html.no-flex-gap .chips { gap: 0; }
+html.no-flex-gap .chips > * + * { margin-inline-start: 6px; }
+html.no-flex-gap .side-nav { gap: 0; }
+html.no-flex-gap .side-nav > * + * { margin-top: 2px; }
+html.no-flex-gap .side-foot { gap: 0; }
+html.no-flex-gap .side-foot > * + * { margin-top: 8px; }
+html.no-flex-gap .cart-line { gap: 0; }
+html.no-flex-gap .cart-line > * + * { margin-inline-start: 8px; }
+html.no-flex-gap .cart-line .qty { gap: 0; }
+html.no-flex-gap .cart-line .qty > * + * { margin-inline-start: 4px; }
+html.no-flex-gap .inv-meta { gap: 0; }
+html.no-flex-gap .inv-meta > * + * { margin-inline-start: 6px; }
+html.no-flex-gap .quick-discounts { gap: 0; }
+html.no-flex-gap .quick-discounts > * + * { margin-inline-start: 6px; }
+html.no-flex-gap .dash-head { gap: 0; }
+html.no-flex-gap .dash-head > * + * { margin-inline-start: 14px; }
+html.no-flex-gap .page-head { gap: 0; }
+html.no-flex-gap .page-head > * + * { margin-inline-start: 10px; }
+html.no-flex-gap .settings-nav { gap: 0; }
+html.no-flex-gap .settings-nav > * + * { margin-inline-start: 7px; }
+html.no-flex-gap .contact-body { gap: 0; }
+html.no-flex-gap .contact-body > * + * { margin-top: 2px; }
+/* Product cards (flex column) */
+html.no-flex-gap .product { gap: 0; }
+html.no-flex-gap .product > * + * { margin-top: 6px; }
+html.no-flex-gap .product .p-price { gap: 0; }
+html.no-flex-gap .product .p-price > * + * { margin-inline-start: 6px; }
+html.no-flex-gap .pos-catalog-panel .product { gap: 0; }
+html.no-flex-gap .pos-catalog-panel .product > * + * { margin-top: 8px; }
+html.no-flex-gap .pos-catalog-panel .product-row { gap: 0; }
+html.no-flex-gap .pos-catalog-panel .product-row > * + * { margin-inline-start: 8px; }
+html.no-flex-gap .pos-catalog-panel .product-row .p-price { gap: 0; }
+html.no-flex-gap .pos-catalog-panel .product-row .p-price > * + * { margin-top: 1px; }
+/* Cart lines and totals */
+html.no-flex-gap .cart-line .sub { gap: 0; }
+html.no-flex-gap .cart-line .sub > * + * { margin-inline-start: 2px; }
+html.no-flex-gap .cart-totals .t { gap: 0; }
+html.no-flex-gap .cart-totals .t > * + * { margin-inline-start: 10px; }
+/* Modal header rows */
+html.no-flex-gap .modal .row { gap: 0; }
+html.no-flex-gap .modal .row > * + * { margin-inline-start: 10px; }
+/* Settings forms and blocks */
+html.no-flex-gap .settings-block-head { gap: 0; }
+html.no-flex-gap .settings-block-head > * + * { margin-inline-start: 12px; }
+/* Stat cards */
+html.no-flex-gap .stat { gap: 0; }
+html.no-flex-gap .stat > * + * { margin-top: 2px; }
+
+/* Device-class hooks set by the Android bootstrap. */
+html.device-terminal body { font-size: 13.5px; }
+html.device-terminal .workspace main { padding: 8px 8px 52px; }
+html.device-terminal button, html.device-terminal .btn, html.device-terminal input, html.device-terminal select { min-height: 36px; }
+html.device-tablet .pos-screen .pos-workspace { grid-template-columns: 1.35fr 1fr; }
+html.device-phone .pos-screen .pos-catalog-scroll { max-height: 44vh; }
+
 /* No visible scrollbars on touch/kiosk surfaces; scrolling still works. */
 .chips, .cart, .cart-lines, .modal, .catalog { scrollbar-width: none; }
 .chips::-webkit-scrollbar, .cart::-webkit-scrollbar, .cart-lines::-webkit-scrollbar, .modal::-webkit-scrollbar { display: none; width: 0; height: 0; }
@@ -1009,6 +1071,8 @@ kbd { font-family: inherit; }
   table.list { display: block; width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
   table.list th, table.list td { padding: 7px 8px; white-space: nowrap; }
   .modal .row { gap: 8px; }
+  html.no-flex-gap .modal .row { gap: 0; }
+  html.no-flex-gap .modal .row > * + * { margin-inline-start: 8px; }
   .toast { bottom: 16px; font-size: 12.5px; }
 }
 @media (max-width: 420px) {
