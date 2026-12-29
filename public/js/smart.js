@@ -12,6 +12,8 @@ const AUTOMATIONS = [
     fields: [['days_ahead', 'num', 'التنبيه قبل (أيام)', 'Warn ahead (days)']] },
   { key: 'daily_summary', ar: 'ملخص الإغلاق اليومي', en: 'Daily closing summary',
     hint: ['ملخص كامل لليوم للمالك: مبيعات، ربح، مصروفات، أبرز الأصناف', 'Complete owner summary: sales, profit, expenses, top items'],
+    tip: ['ملخص اليوم يُرسل تلقائياً كل يوم الساعة 11:30 صباحاً. يمكنك أيضاً إرساله يدوياً مرة واحدة إضافية من الإعدادات. الحد الأقصى إرسالان في اليوم: واحد تلقائي وواحد يدوي. كل إرسال جديد يضيف المبيعات التي تمت بعد آخر إرسال.',
+      'Today\'s summary is sent automatically every day at 11:30 AM. You can also send it once more by hand from Settings. The limit is 2 sends a day: one automatic and one manual. Each new send adds the sales made after the last send.'],
     fields: [['show_on_dashboard', 'bool', 'عرضه في لوحة التحكم', 'Show on the dashboard']] },
   { key: 'sales_report', ar: 'تقارير المبيعات', en: 'Sales reports',
     hint: ['مقارنة الأسبوع الحالي بالسابق', 'Compare the last 7 days with the previous week'],
@@ -610,6 +612,7 @@ export function initSmart(ctx) {
                 value="${type === 'money' ? (cfg[f] / 100).toFixed(2) : cfg[f]}" ${canEdit ? '' : 'disabled'}></label>`).join('')}
             ${def.key === 'sales_report' ? `<label class="field"><span>${L('الفترة', 'Period')}</span><select data-au="sales_report.period" ${canEdit ? '' : 'disabled'}>
               ${[['daily', 'يومي', 'Daily'], ['weekly', 'أسبوعي', 'Weekly'], ['monthly', 'شهري', 'Monthly']].map(([v, x, y]) => `<option value="${v}" ${cfg.period === v ? 'selected' : ''}>${ar() ? x : y}</option>`).join('')}</select></label>` : ''}
+            ${def.tip ? `<div class="sm-auto-tip"><b>${L('ملاحظة', 'Tip')}</b> ${esc(def.tip[ar() ? 0 : 1])}</div>` : ''}
             <div class="sm-pref"><b>${L('تفضيلات الإشعار', 'Notification preferences')}</b>
               <label class="row"><input type="checkbox" data-au="${def.key}.notify" ${cfg.notify ? 'checked' : ''} ${canEdit ? '' : 'disabled'}> <span>${L('إشعار داخل التطبيق', 'In-app notification')}</span></label>
               <label class="field"><span>${L('أقل مستوى للإشعار', 'Minimum level')}</span><select data-au="${def.key}.severity_min" ${canEdit ? '' : 'disabled'}>

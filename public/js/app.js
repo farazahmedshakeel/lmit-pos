@@ -583,9 +583,12 @@ function downloadBlob(blob, filename) {
   a.href = url; a.download = filename; a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-function todayStr() { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
-const dayStart = (str) => new Date(`${str}T00:00:00`).getTime();
-const dayEnd = (str) => new Date(`${str}T23:59:59.999`).getTime();
+// All days use Saudi time (UTC+3), the same day boundary as the reports and employee days.
+const DAY_TZ = 10800000;
+const dayKeyOf = (ts) => new Date(Number(ts) + DAY_TZ).toISOString().slice(0, 10);
+function todayStr() { return dayKeyOf(Date.now()); }
+const dayStart = (str) => Date.parse(`${str}T00:00:00+03:00`);
+const dayEnd = (str) => dayStart(str) + 86400_000 - 1;
 const fmtTime = (ts) => new Date(ts).toLocaleString(state.lang === 'ar' ? 'ar-SA' : 'en-GB', { dateStyle: 'short', timeStyle: 'short' });
 
 const tenantSlug = /^\/s\/([a-z0-9][a-z0-9-]{1,40})(\/|$)/.exec(location.pathname)?.[1] || '';
@@ -2879,8 +2882,7 @@ function f2Action() {
 async function previousInvoicesModal() {
   try {
     const to = todayStr();
-    const d = new Date(); d.setDate(d.getDate() - 30);
-    const from = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const from = dayKeyOf(Date.now() - 30 * 86400_000);
     const res = await api('GET', `/api/sales?from=${dayStart(from)}&to=${dayEnd(to)}&limit=100&branch=${state.branchId}`);
     const sales = res.sales || [];
     openModal(`<h2>${t('pos_prev_invoices')}</h2>
@@ -4682,7 +4684,7 @@ function viewSettings() {
       ${alertsUI ? alertsUI.settingsCard() : ''}
       <div class="card" id="cloud-sync-card" style="margin-top:12px">
         <h2>${setupText('ملخص المبيعات السحابي', 'Cloud sales summary')}</h2>
-        <p class="muted" style="font-size:12.5px">${setupText('يرسل إجمالي كل يوم إلى متجرك الإلكتروني في نهاية اليوم. لا تُرسل أسماء المنتجات ولا الفواتير.', 'Sends each day totals to your online store at the end of the day. No product names or invoices are sent.')}</p>
+        <p class="muted" style="font-size:12.5px">${setupText('يرسل ملخص اليوم تلقائياً كل يوم الساعة 11:30 صباحاً إلى متجرك الإلكتروني، ويمكنك إرساله يدوياً مرة واحدة إضافية في اليوم. كل إرسال يشمل المبيعات حتى وقته، لذا يضيف الإرسال الجديد ما بيع بعد الإرسال السابق. لا تُرسل أسماء المنتجات ولا الفواتير.', 'Sends today\'s summary to your online store automatically every day at 11:30 AM. You can also send it once more by hand each day. Each send includes the sales up to that moment, so a new send adds the sales made after the last one. No product names or invoices are sent.')}</p>
         <div class="err" id="cloud-sync-err" hidden></div>
         <div class="settings-form-grid">
           <label class="field span-2"><span>${setupText('رابط المتجر الإلكتروني', 'Online store link')}</span><input id="cloud-url" dir="ltr" placeholder="https://example.com/s/my-store"></label>
@@ -6552,12 +6554,15 @@ function wireSettingsTabs() {
   apply();
 }
 function taxPeriodRange(kind) {
-  const now = new Date();
-  const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  const from = new Date(now.getFullYear(), 0, 1);
-  if (kind === 'month') from.setMonth(now.getMonth(), 1);
-  else if (kind === 'quarter') from.setMonth(Math.floor(now.getMonth() / 3) * 3, 1);
-  return { from: iso(from), to: iso(now) };
+  const now = new Date(Date.now() + DAY_TZ);
+  const y = now.getUTCFullYear();
+  const m = now.getUTCMonth();
+  const d = now.getUTCDate();
+  const iso = (yy, mm, dd) => `${yy}-${String(mm + 1).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
+  let fromMonth = 0;
+  if (kind === 'month') fromMonth = m;
+  else if (kind === 'quarter') fromMonth = Math.floor(m / 3) * 3;
+  return { from: iso(y, fromMonth, 1), to: iso(y, m, d) };
 }
 function taxTotals(rows) {
   return rows.reduce((acc, r) => ({

@@ -102,12 +102,12 @@ test('two computers keep all sales while syncing at the same time, retries do no
     const saleB1 = await sell(B, prodB, 'pcB-1');
 
     // Both computers sync at the same moment.
-    const [syncA, syncB] = await Promise.all([A('POST', '/local-cloud/sync', {}), B('POST', '/local-cloud/sync', {})]);
+    const [syncA, syncB] = await Promise.all([A('POST', '/local-cloud/sync', { day: '2026-01-01' }), B('POST', '/local-cloud/sync', { day: '2026-01-01' })]);
     assert.equal(syncA.status, 200, JSON.stringify(syncA.data));
     assert.equal(syncB.status, 200, JSON.stringify(syncB.data));
     // One more sync round lets each computer pull what the other pushed.
-    assert.equal((await A('POST', '/local-cloud/sync', {})).status, 200);
-    assert.equal((await B('POST', '/local-cloud/sync', {})).status, 200);
+    assert.equal((await A('POST', '/local-cloud/sync', { day: '2026-01-01' })).status, 200);
+    assert.equal((await B('POST', '/local-cloud/sync', { day: '2026-01-01' })).status, 200);
 
     async function salesOf(call) {
       const r = await call('GET', '/api/sales?limit=200');
@@ -140,8 +140,8 @@ test('two computers keep all sales while syncing at the same time, retries do no
     assert.equal(productsB.find((p) => p.id === prodB).stock, 4, 'B stock only moved for B own sale');
 
     // Sending the same data again never makes a duplicate sale.
-    assert.equal((await A('POST', '/local-cloud/sync', {})).status, 200);
-    assert.equal((await B('POST', '/local-cloud/sync', {})).status, 200);
+    assert.equal((await A('POST', '/local-cloud/sync', { day: '2026-01-01' })).status, 200);
+    assert.equal((await B('POST', '/local-cloud/sync', { day: '2026-01-01' })).status, 200);
     assert.equal((await salesOf(A)).length, 2);
     assert.equal((await salesOf(B)).length, 2);
     const cloudData = await cloud.fetch(new Request('https://cloud.test/api/sync/data', {
@@ -154,15 +154,15 @@ test('two computers keep all sales while syncing at the same time, retries do no
     // Failed connection: the sale stays on A and reaches B on the next successful sync.
     failBasic = true;
     const saleA2 = await sell(A, prodA, 'pcA-2');
-    const failedSync = await A('POST', '/local-cloud/sync', {});
+    const failedSync = await A('POST', '/local-cloud/sync', { day: '2026-01-01' });
     assert.equal(failedSync.status, 200);
     assert.equal(failedSync.data.basicSynced, false, 'failed shared copy push is reported');
     assert.equal((await salesOf(A)).length, 3, 'the new sale is safe on A');
     assert.equal((await salesOf(B)).length, 2, 'B does not have the failed sale yet');
 
     failBasic = false;
-    assert.equal((await A('POST', '/local-cloud/sync', {})).status, 200);
-    assert.equal((await B('POST', '/local-cloud/sync', {})).status, 200);
+    assert.equal((await A('POST', '/local-cloud/sync', { day: '2026-01-01' })).status, 200);
+    assert.equal((await B('POST', '/local-cloud/sync', { day: '2026-01-01' })).status, 200);
     const finalA = await salesOf(A);
     const finalB = await salesOf(B);
     assert.equal(finalA.length, 3);
@@ -170,7 +170,7 @@ test('two computers keep all sales while syncing at the same time, retries do no
     assert.ok(finalB.some((s) => s.number === saleA2.number));
     assert.equal(new Set(finalB.map((s) => s.number)).size, 3);
     // Retry again: still three invoices everywhere.
-    assert.equal((await A('POST', '/local-cloud/sync', {})).status, 200);
+    assert.equal((await A('POST', '/local-cloud/sync', { day: '2026-01-01' })).status, 200);
     assert.equal((await salesOf(A)).length, 3);
     assert.equal((await salesOf(B)).length, 3);
   } finally {

@@ -62,9 +62,8 @@ test('Windows app sends a missed day total when it starts again after the night'
     // Move that sale to yesterday, as if the shop closed before the nightly sync.
     const dbFile = path.join(dataDir, 'database', 'pos.sqlite');
     const sqlite = await openSqlite(dbFile);
-    const yesterday = new Date(Date.now() - 86400_000);
-    const p2 = (n) => String(n).padStart(2, '0');
-    const yesterdayKey = `${yesterday.getFullYear()}-${p2(yesterday.getMonth() + 1)}-${p2(yesterday.getDate())}`;
+    // Days use Saudi time (UTC+3), the same boundary as the summary itself.
+    const yesterdayKey = new Date(Date.now() - 86400_000 + 10800000).toISOString().slice(0, 10);
     const saleTs = sqlite.exec('SELECT ts FROM sales LIMIT 1').toArray()[0].ts;
     sqlite.exec('UPDATE sales SET ts=?', saleTs - 86400_000);
     sqlite.close();
@@ -199,9 +198,8 @@ test('Windows app sends a failed day again after the internet comes back', async
 
     const dbFile = path.join(dataDir, 'database', 'pos.sqlite');
     const sqlite = await openSqlite(dbFile);
-    const yesterday = new Date(Date.now() - 86400_000);
-    const p2 = (n) => String(n).padStart(2, '0');
-    const yesterdayKey = `${yesterday.getFullYear()}-${p2(yesterday.getMonth() + 1)}-${p2(yesterday.getDate())}`;
+    // Days use Saudi time (UTC+3), the same boundary as the summary itself.
+    const yesterdayKey = new Date(Date.now() - 86400_000 + 10800000).toISOString().slice(0, 10);
     const saleTs = sqlite.exec('SELECT ts FROM sales LIMIT 1').toArray()[0].ts;
     sqlite.exec('UPDATE sales SET ts=?', saleTs - 86400_000);
     sqlite.close();

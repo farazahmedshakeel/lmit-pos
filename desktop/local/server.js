@@ -950,20 +950,25 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       return saved.ok;
     } catch { return false; }
   }
-  // ---------- end-of-day cloud sync ----------
-  // The Windows app sends one small daily summary to the online store at the end
-  // of the day. Sales are never uploaded one by one. A day that could not be
-  // sent (for example the internet was down) is sent by the nightly schedule,
-  // by a retry every ten minutes, and when the app starts again.
-  const AUTO_SYNC_HOUR = 23;
-  const AUTO_SYNC_MINUTE = 55;
+  // ---------- daily cloud summary ----------
+  // The app sends one small daily summary to the online store. Sales are never
+  // uploaded one by one. The automatic summary runs every day at 11:30 Saudi
+  // time (UTC+3), and the owner can send one manual summary more each day.
+  // A send includes the whole day up to that moment, so a later send adds the
+  // sales made after the earlier one without counting them twice. A missed
+  // earlier day is sent by catch-up, retry and when the app starts again.
+  const DAY_TZ = 10800000; // Saudi time, UTC+3. Every day in the app uses this.
+  const AUTO_SYNC_HOUR = 11;
+  const AUTO_SYNC_MINUTE = 30;
   const SYNC_LOOKBACK_DAYS = 30;
   let cloudSyncTimer = null;
   let cloudRetryTimer = null;
   function localDay(ts = Date.now()) {
-    const d = new Date(ts);
-    const p2 = (n) => String(n).padStart(2, '0');
-    return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
+    return new Date(Number(ts) + DAY_TZ).toISOString().slice(0, 10);
+  }
+  function dayBounds(day) {
+    const start = Date.parse(`${day}T00:00:00+03:00`);
+    return { start, end: start + 86400_000 };
   }
   function sentDays(c) {
     return c && c.sentDays && typeof c.sentDays === 'object' ? c.sentDays : null;
@@ -981,10 +986,27 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     for (const key of Object.keys(map)) if (key < cutoff) delete map[key];
     c.sentDays = map;
   }
+  function summarySends(c) {
+    return c && c.summarySends && typeof c.summarySends === 'object' ? c.summarySends : {};
+  }
+  function summaryAlreadySent(c, day, kind) {
+    const map = summarySends(c);
+    return !!(map[day] && map[day][kind]);
+  }
+  function markSummarySent(c, day, kind) {
+    const map = { ...summarySends(c) };
+    map[day] = { ...(map[day] || {}), [kind]: Date.now() };
+    const cutoff = localDay(Date.now() - 60 * 86400_000);
+    for (const key of Object.keys(map)) if (key < cutoff) delete map[key];
+    c.summarySends = map;
+  }
+  function summaryLimitMessage(kind) {
+    return kind === 'auto'
+      ? "Today's automatic summary was already sent."
+      : "Today's summary was already sent manually. You can send it manually once per day.";
+  }
   function summarizeDay(day) {
-    const [y, m, d] = String(day).split('-').map(Number);
-    const start = new Date(y, m - 1, d).getTime();
-    const end = new Date(y, m - 1, d + 1).getTime();
+    const { start, end } = dayBounds(day);
     const row = store.sqlite.exec(`SELECT COUNT(*) AS n, COALESCE(SUM(gross),0) AS gross, COALESCE(SUM(discount),0) AS discount,
       COALESCE(SUM(net),0) AS net, COALESCE(SUM(vat),0) AS vat, COALESCE(SUM(total),0) AS total
       FROM sales WHERE status='completed' AND kind='sale' AND ts>=? AND ts<?`, start, end).toArray()[0] || {};
@@ -1029,7 +1051,7 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       WHERE status='completed' AND kind='sale' AND ts>=? AND ts<? AND TRIM(COALESCE(NULLIF(cashier,''), employee))<>'' ORDER BY name`, start, end)
       .toArray().map((r) => String(r.name || '').slice(0, 60)).filter(Boolean).slice(0, 50);
     const hours = Array.from({ length: 24 }, () => 0);
-    for (const h of store.sqlite.exec(`SELECT CAST(strftime('%H', ts/1000, 'unixepoch', 'localtime') AS INTEGER) AS hr,
+    for (const h of store.sqlite.exec(`SELECT CAST(strftime('%H', (ts+10800000)/1000, 'unixepoch') AS INTEGER) AS hr,
       COALESCE(SUM(total),0) AS total FROM sales WHERE status='completed' AND kind='sale' AND ts>=? AND ts<? GROUP BY hr`, start, end).toArray()) {
       if (Number(h.hr) >= 0 && Number(h.hr) < 24) hours[Number(h.hr)] = Math.round(Number(h.total) || 0);
     }
@@ -1048,13 +1070,16 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       hours,
     };
   }
-  async function sendDayToCloud(c, day) {
+  async function sendDayToCloud(c, day, kind = 'manual') {
     if (!c.base || !c.cookie || typeof internetFetch !== 'function') return { ok: false, offline: true };
+    const today = localDay();
+    if (day === today && summaryAlreadySent(c, day, kind))
+      return { ok: false, status: 429, data: { error: { code: 'summary_limit', message: summaryLimitMessage(kind) } } };
     const links = cloudEndpoints(c.base);
     const summary = summarizeDay(day);
     const resp = await fetchCloud(`${links.apiBase}/sync/summary`, {
       method: 'POST', headers: { 'content-type': 'application/json', cookie: c.cookie, 'x-csrf-token': c.csrf || '' },
-      body: JSON.stringify(summary),
+      body: JSON.stringify({ ...summary, kind }),
     });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {
@@ -1074,18 +1099,19 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     c.lastSyncError = '';
     if (!c.lastDay || day > c.lastDay) c.lastDay = day;
     markDaySent(c, day);
+    if (day === today) markSummarySent(c, day, kind);
     writeCloud(c);
     return { ok: true, summary, lastSyncAt: c.lastSyncAt, lastDay: c.lastDay };
   }
   function saleDaysWithCounts(sinceMs) {
-    return store.sqlite.exec(`SELECT strftime('%Y-%m-%d', ts/1000, 'unixepoch', 'localtime') AS day, COUNT(*) AS n
+    return store.sqlite.exec(`SELECT strftime('%Y-%m-%d', (ts+10800000)/1000, 'unixepoch') AS day, COUNT(*) AS n
       FROM sales WHERE status='completed' AND kind='sale' AND ts>=? GROUP BY day ORDER BY day`, sinceMs).toArray()
       .map((row) => ({ day: String(row.day || ''), n: Number(row.n) || 0 }))
       .filter((row) => /^\d{4}-\d{2}-\d{2}$/.test(row.day) && row.n > 0);
   }
   // Sends every earlier day that has no summary on the online store yet, then
   // today's totals when includeToday is true. Returns false if any send failed.
-  async function syncCloudDays({ includeToday = true } = {}) {
+  async function syncCloudDays({ includeToday = true, todayKind = 'manual' } = {}) {
     const c = readCloud();
     if (!c.base || !c.cookie || typeof internetFetch !== 'function') return false;
     try {
@@ -1103,8 +1129,19 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
         if (!sent.ok) return false;
       }
       if (includeToday) {
-        const sent = await sendDayToCloud(readCloud(), today);
-        if (!sent.ok) return false;
+        const current = readCloud();
+        if (todayKind === 'auto' && summaryAlreadySent(current, today, 'auto')) {
+          // The automatic summary already went out today.
+        } else {
+          const sent = await sendDayToCloud(current, today, todayKind);
+          if (!sent.ok) {
+            const limited = sent.status === 429 && sent.data?.error?.code === 'summary_limit';
+            // Another computer sent the automatic summary today. Count it as done.
+            if (todayKind === 'auto' && limited) {
+              const latest = readCloud(); markSummarySent(latest, today, 'auto'); writeCloud(latest);
+            } else return false;
+          }
+        }
       }
       const synced = await syncBasicData(readCloud());
       return synced;
@@ -1113,14 +1150,14 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
   function clearCloudRetry() {
     if (cloudRetryTimer) { clearTimeout(cloudRetryTimer); cloudRetryTimer = null; }
   }
-  function scheduleCloudRetry() {
+  function scheduleCloudRetry(kind = '') {
     clearCloudRetry();
     cloudRetryTimer = setTimeout(async () => {
       cloudRetryTimer = null;
       const c = readCloud();
       if (!c.base || !c.cookie || typeof internetFetch !== 'function') return;
-      const ok = await syncCloudDays({ includeToday: true });
-      if (!ok) scheduleCloudRetry();
+      const ok = await syncCloudDays(kind ? { includeToday: true, todayKind: kind } : { includeToday: false });
+      if (!ok && readCloud().cookie) scheduleCloudRetry(kind);
     }, cloudRetryMs);
     if (typeof cloudRetryTimer.unref === 'function') cloudRetryTimer.unref();
   }
@@ -1130,21 +1167,25 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     const ok = await syncCloudDays({ includeToday: false });
     if (!ok && readCloud().cookie) scheduleCloudRetry();
   }
-  async function runNightlySync() {
+  async function runAutomaticSummary() {
     const c = readCloud();
     if (!c.base || !c.cookie || typeof internetFetch !== 'function') return;
-    const ok = await syncCloudDays({ includeToday: true });
+    const ok = await syncCloudDays({ includeToday: true, todayKind: 'auto' });
     if (ok || !readCloud().cookie) clearCloudRetry();
-    else scheduleCloudRetry();
+    else scheduleCloudRetry('auto');
+  }
+  function nextAutoSyncAt(now = Date.now()) {
+    const dayStart = Math.floor((now + DAY_TZ) / 86400_000) * 86400_000 - DAY_TZ;
+    let next = dayStart + (AUTO_SYNC_HOUR * 60 + AUTO_SYNC_MINUTE) * 60_000;
+    if (next <= now) next += 86400_000;
+    return next;
   }
   function scheduleDailySync() {
-    const now = new Date();
-    const next = new Date(now.getFullYear(), now.getMonth(), now.getDate(), AUTO_SYNC_HOUR, AUTO_SYNC_MINUTE, 0, 0);
-    if (next.getTime() <= now.getTime()) next.setDate(next.getDate() + 1);
+    const delay = Math.max(1000, nextAutoSyncAt() - Date.now());
     cloudSyncTimer = setTimeout(async () => {
-      await runNightlySync();
+      await runAutomaticSummary();
       scheduleDailySync();
-    }, next.getTime() - now.getTime());
+    }, delay);
     if (typeof cloudSyncTimer.unref === 'function') cloudSyncTimer.unref();
   }
   scheduleDailySync();
@@ -1399,7 +1440,7 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
         if (!c.setupSynced) {
           if (await pushSetupToCloud(c)) { c.setupSynced = true; c.settingsPush = true; writeCloud(c); }
         } else if (c.settingsPush) await pushSettingsToCloud(c);
-        const result = await sendDayToCloud(c, day);
+        const result = await sendDayToCloud(c, day, 'manual');
         if (!result.ok) {
           const code = result.data?.error?.code || 'invalid';
           const expired = code === 'unauthorized' || code === 'owner_only';

@@ -78,10 +78,13 @@ const jsonRes = (data, status = 200, headers = {}) => new Response(JSON.stringif
   headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers },
 });
 
-function localDay(ts) {
-  const d = new Date(ts);
-  const p2 = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
+const DAY_TZ = 10800000; // Saudi time, UTC+3. Every day in the app uses this.
+function localDay(ts = Date.now()) {
+  return new Date(Number(ts) + DAY_TZ).toISOString().slice(0, 10);
+}
+function dayBounds(day) {
+  const start = Date.parse(`${day}T00:00:00+03:00`);
+  return { start, end: start + 86400_000 };
 }
 
 function cloudEndpoints(input) {
@@ -399,9 +402,12 @@ export async function createAndroidRuntime({
     return await markCloudOnboardingDone(c);
   }
 
-  // ---------- end-of-day cloud summary (same as the Windows app) ----------
-  const AUTO_SYNC_HOUR = 23;
-  const AUTO_SYNC_MINUTE = 55;
+  // ---------- daily cloud summary (same as the Windows app) ----------
+  // The automatic summary runs every day at 11:30 Saudi time (UTC+3), and the
+  // owner can send one manual summary more each day. Each send includes the
+  // whole day up to that moment, so later sales are added once.
+  const AUTO_SYNC_HOUR = 11;
+  const AUTO_SYNC_MINUTE = 30;
   const SYNC_LOOKBACK_DAYS = 30;
   let cloudRetryTimer = null;
   function sentDays(c) { return c && c.sentDays && typeof c.sentDays === 'object' ? c.sentDays : null; }
@@ -418,10 +424,27 @@ export async function createAndroidRuntime({
     for (const key of Object.keys(map)) if (key < cutoff) delete map[key];
     c.sentDays = map;
   }
+  function summarySends(c) {
+    return c && c.summarySends && typeof c.summarySends === 'object' ? c.summarySends : {};
+  }
+  function summaryAlreadySent(c, day, kind) {
+    const map = summarySends(c);
+    return !!(map[day] && map[day][kind]);
+  }
+  function markSummarySent(c, day, kind) {
+    const map = { ...summarySends(c) };
+    map[day] = { ...(map[day] || {}), [kind]: Date.now() };
+    const cutoff = localDay(Date.now() - 60 * 86400_000);
+    for (const key of Object.keys(map)) if (key < cutoff) delete map[key];
+    c.summarySends = map;
+  }
+  function summaryLimitMessage(kind) {
+    return kind === 'auto'
+      ? "Today's automatic summary was already sent."
+      : "Today's summary was already sent manually. You can send it manually once per day.";
+  }
   function summarizeDay(day) {
-    const [y, m, d] = String(day).split('-').map(Number);
-    const start = new Date(y, m - 1, d).getTime();
-    const end = new Date(y, m - 1, d + 1).getTime();
+    const { start, end } = dayBounds(day);
     const row = store.sqlite.exec(`SELECT COUNT(*) AS n, COALESCE(SUM(gross),0) AS gross, COALESCE(SUM(discount),0) AS discount,
       COALESCE(SUM(net),0) AS net, COALESCE(SUM(vat),0) AS vat, COALESCE(SUM(total),0) AS total
       FROM sales WHERE status='completed' AND kind='sale' AND ts>=? AND ts<?`, start, end).toArray()[0] || {};
@@ -458,7 +481,7 @@ export async function createAndroidRuntime({
     const cashiers = Number(store.sqlite.exec(`SELECT COUNT(DISTINCT COALESCE(NULLIF(cashier,''), employee)) AS n FROM sales
       WHERE status='completed' AND kind='sale' AND ts>=? AND ts<?`, start, end).toArray()[0]?.n) || 0;
     const hours = Array.from({ length: 24 }, () => 0);
-    for (const h of store.sqlite.exec(`SELECT CAST(strftime('%H', ts/1000, 'unixepoch', 'localtime') AS INTEGER) AS hr,
+    for (const h of store.sqlite.exec(`SELECT CAST(strftime('%H', (ts+10800000)/1000, 'unixepoch') AS INTEGER) AS hr,
       COALESCE(SUM(total),0) AS total FROM sales WHERE status='completed' AND kind='sale' AND ts>=? AND ts<? GROUP BY hr`, start, end).toArray()) {
       if (Number(h.hr) >= 0 && Number(h.hr) < 24) hours[Number(h.hr)] = Math.round(Number(h.total) || 0);
     }
@@ -473,13 +496,16 @@ export async function createAndroidRuntime({
       avg_sale: salesCount ? Math.round(total / salesCount) : 0, hours,
     };
   }
-  async function sendDayToCloud(c, day) {
+  async function sendDayToCloud(c, day, kind = 'manual') {
     if (!c.base || !c.cookie) return { ok: false, offline: true };
+    const today = localDay(Date.now());
+    if (day === today && summaryAlreadySent(c, day, kind))
+      return { ok: false, status: 429, data: { error: { code: 'summary_limit', message: summaryLimitMessage(kind) } } };
     const links = cloudEndpoints(c.base);
     const summary = summarizeDay(day);
     const resp = await fetchCloud(`${links.apiBase}/sync/summary`, {
       method: 'POST', headers: { 'content-type': 'application/json', cookie: c.cookie, 'x-csrf-token': c.csrf || '' },
-      body: JSON.stringify(summary),
+      body: JSON.stringify({ ...summary, kind }),
     });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {
@@ -496,16 +522,17 @@ export async function createAndroidRuntime({
     c.lastSyncError = '';
     if (!c.lastDay || day > c.lastDay) c.lastDay = day;
     markDaySent(c, day);
+    if (day === today) markSummarySent(c, day, kind);
     writeCloud(c);
     return { ok: true, summary, lastSyncAt: c.lastSyncAt, lastDay: c.lastDay };
   }
   function saleDaysWithCounts(sinceMs) {
-    return store.sqlite.exec(`SELECT strftime('%Y-%m-%d', ts/1000, 'unixepoch', 'localtime') AS day, COUNT(*) AS n
+    return store.sqlite.exec(`SELECT strftime('%Y-%m-%d', (ts+10800000)/1000, 'unixepoch') AS day, COUNT(*) AS n
       FROM sales WHERE status='completed' AND kind='sale' AND ts>=? GROUP BY day ORDER BY day`, sinceMs).toArray()
       .map((row) => ({ day: String(row.day || ''), n: Number(row.n) || 0 }))
       .filter((row) => /^\d{4}-\d{2}-\d{2}$/.test(row.day) && row.n > 0);
   }
-  async function syncCloudDays({ includeToday = true } = {}) {
+  async function syncCloudDays({ includeToday = true, todayKind = 'manual' } = {}) {
     const c = readCloud();
     if (!c.base || !c.cookie) return false;
     try {
@@ -523,21 +550,32 @@ export async function createAndroidRuntime({
         if (!sent.ok) return false;
       }
       if (includeToday) {
-        const sent = await sendDayToCloud(readCloud(), today);
-        if (!sent.ok) return false;
+        const current = readCloud();
+        if (todayKind === 'auto' && summaryAlreadySent(current, today, 'auto')) {
+          // The automatic summary already went out today.
+        } else {
+          const sent = await sendDayToCloud(current, today, todayKind);
+          if (!sent.ok) {
+            const limited = sent.status === 429 && sent.data?.error?.code === 'summary_limit';
+            // Another device sent the automatic summary today. Count it as done.
+            if (todayKind === 'auto' && limited) {
+              const latest = readCloud(); markSummarySent(latest, today, 'auto'); writeCloud(latest);
+            } else return false;
+          }
+        }
       }
       return await syncBasicData(readCloud());
     } catch { return false; }
   }
   function clearCloudRetry() { if (cloudRetryTimer) { clearTimeout(cloudRetryTimer); cloudRetryTimer = null; } }
-  function scheduleCloudRetry(ms = 10 * 60_000) {
+  function scheduleCloudRetry(kind = '', ms = 10 * 60_000) {
     clearCloudRetry();
     cloudRetryTimer = setTimeout(async () => {
       cloudRetryTimer = null;
       const c = readCloud();
       if (!c.base || !c.cookie) return;
-      const ok = await syncCloudDays({ includeToday: true });
-      if (!ok) scheduleCloudRetry(ms);
+      const ok = await syncCloudDays(kind ? { includeToday: true, todayKind: kind } : { includeToday: false });
+      if (!ok && readCloud().cookie) scheduleCloudRetry(kind, ms);
     }, ms);
   }
   async function catchUpSync() {
@@ -546,18 +584,21 @@ export async function createAndroidRuntime({
     const ok = await syncCloudDays({ includeToday: false });
     if (!ok && readCloud().cookie) scheduleCloudRetry();
   }
-  async function runNightlySync() {
+  async function runAutomaticSummary() {
     const c = readCloud();
     if (!c.base || !c.cookie) return;
-    const ok = await syncCloudDays({ includeToday: true });
+    const ok = await syncCloudDays({ includeToday: true, todayKind: 'auto' });
     if (ok || !readCloud().cookie) clearCloudRetry();
-    else scheduleCloudRetry();
+    else scheduleCloudRetry('auto');
+  }
+  function nextAutoSyncAt(now = Date.now()) {
+    const dayStart = Math.floor((now + DAY_TZ) / 86400_000) * 86400_000 - DAY_TZ;
+    let next = dayStart + (AUTO_SYNC_HOUR * 60 + AUTO_SYNC_MINUTE) * 60_000;
+    if (next <= now) next += 86400_000;
+    return next;
   }
   function scheduleDailySync() {
-    const now = new Date();
-    const next = new Date(now.getFullYear(), now.getMonth(), now.getDate(), AUTO_SYNC_HOUR, AUTO_SYNC_MINUTE, 0, 0);
-    if (next.getTime() <= now.getTime()) next.setDate(next.getDate() + 1);
-    rememberTimer(setTimeout(async () => { await runNightlySync(); scheduleDailySync(); }, next.getTime() - now.getTime()));
+    rememberTimer(setTimeout(async () => { await runAutomaticSummary(); scheduleDailySync(); }, Math.max(1000, nextAutoSyncAt() - Date.now())));
   }
   if (startTimers) {
     scheduleDailySync();
@@ -869,7 +910,7 @@ export async function createAndroidRuntime({
         if (!c.setupSynced) {
           if (await pushSetupToCloud(c)) { c.setupSynced = true; c.settingsPush = true; writeCloud(c); }
         } else if (c.settingsPush) await pushSettingsToCloud(c);
-        const result = await sendDayToCloud(c, day);
+        const result = await sendDayToCloud(c, day, 'manual');
         if (!result.ok) {
           const code = result.data?.error?.code || 'invalid';
           const expired = code === 'unauthorized' || code === 'owner_only';

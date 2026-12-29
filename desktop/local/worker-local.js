@@ -174,6 +174,10 @@ CREATE TABLE IF NOT EXISTS print_jobs(
 CREATE TABLE IF NOT EXISTS cloud_summaries(
   day TEXT PRIMARY KEY, updated_at INTEGER NOT NULL, payload TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS summary_sends(
+  day TEXT NOT NULL, kind TEXT NOT NULL, sent_at INTEGER NOT NULL,
+  PRIMARY KEY(day, kind)
+);
 CREATE TABLE IF NOT EXISTS devices(
   id INTEGER PRIMARY KEY AUTOINCREMENT, device_id TEXT NOT NULL UNIQUE, name TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'pending', requested_at INTEGER NOT NULL, approved_at INTEGER,
@@ -3235,6 +3239,14 @@ export class Pos extends DurableObject {
         const body = await this.readBody(request);
         const day = String(body.day || '');
         if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw { status: 400, code: 'invalid', message: 'Choose a valid day.' };
+        const kind = body.kind === 'auto' ? 'auto' : 'manual';
+        // Today's summary: one automatic send and one manual send at most.
+        // The day follows Saudi time (UTC+3), like every other day in the app.
+        const today = new Date(Date.now() + 10800000).toISOString().slice(0, 10);
+        if (day === today && this.one('SELECT sent_at FROM summary_sends WHERE day=? AND kind=?', day, kind))
+          throw { status: 429, code: 'summary_limit', message: kind === 'auto'
+            ? "Today's automatic summary was already sent."
+            : "Today's summary was already sent manually. You can send it manually once per day." };
         const num = (v) => { const n = Number(v); if (!Number.isFinite(n) || n < 0 || n > 1e12) throw { status: 400, code: 'invalid', message: 'Summary value is out of range.' }; return Math.round(n); };
         const hours = Array.isArray(body.hours) ? body.hours.slice(0, 24).map(num) : [];
         const employees = Array.isArray(body.employees)
@@ -3255,10 +3267,15 @@ export class Pos extends DurableObject {
         };
         this.sql.exec('INSERT OR REPLACE INTO cloud_summaries(day,updated_at,payload) VALUES(?,?,?)',
           day, Date.now(), JSON.stringify(payload));
+        if (day === today) {
+          this.sql.exec('INSERT OR REPLACE INTO summary_sends(day,kind,sent_at) VALUES(?,?,?)', day, kind, Date.now());
+          const cutoff = new Date(Date.now() - 60 * 86400_000 + 10800000).toISOString().slice(0, 10);
+          this.sql.exec('DELETE FROM summary_sends WHERE day<?', cutoff);
+        }
         // A store that receives a Windows app summary is already set up; do not ask onboarding again.
         if (!this.getSetting('onboarding_done')) this.setSetting('onboarding_done', true);
-        this.audit(user, 'sync.summary', 'summary', 0, { day }, this.branchFor(user).id);
-        return json({ ok: true, day, summary: payload });
+        this.audit(user, 'sync.summary', 'summary', 0, { day, kind }, this.branchFor(user).id);
+        return json({ ok: true, day, kind, summary: payload });
       }
     }
     // ---------- reports ----------
