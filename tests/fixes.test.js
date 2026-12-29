@@ -228,7 +228,7 @@ test('pages and API responses send a strict Content-Security-Policy and keep sec
     // The service worker script itself is still reachable and self-hosted.
     res = await fetch(base + '/sw.js');
     assert.equal(res.status, 200);
-    assert.match(await res.text(), /sns-shell-v20/);
+    assert.match(await res.text(), /sns-shell-v21/);
   } finally {
     if (srv) await srv.close();
     fs.rmSync(dataDir, { recursive: true, force: true });
