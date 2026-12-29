@@ -174,14 +174,14 @@ table.list tr.voided td { opacity: .55; text-decoration: line-through; }
 .receipt.w80 { width: 80mm; max-width: 100%; font-size: 12.5px;
   padding: calc(14px + var(--rm-t, 0mm)) calc(17px + var(--rm-r, 0mm)) calc(14px + var(--rm-b, 0mm)) calc(17px + var(--rm-l, 0mm)); }
 .receipt.w58 { width: 58mm; max-width: 100%; font-size: 11.5px;
-  padding: calc(10px + var(--rm-t, 0mm)) calc(13px + var(--rm-r, 0mm)) calc(10px + var(--rm-b, 0mm)) calc(13px + var(--rm-l, 0mm)); }
+  padding: calc(10px + var(--rm-t, 0mm)) calc(10px + var(--rm-r, 0mm)) calc(10px + var(--rm-b, 0mm)) calc(10px + var(--rm-l, 0mm)); }
 .receipt.wa4 { width: 210mm; max-width: 100%; min-height: 297mm; font-size: 12px; border-style: solid;
   padding: calc(12mm + var(--rm-t, 0mm)) calc(12mm + var(--rm-r, 0mm)) calc(12mm + var(--rm-b, 0mm)) calc(12mm + var(--rm-l, 0mm)); }
 .receipt.f-s { font-size: 10.5px; } .receipt.f-l { font-size: 15px; } .receipt.f-xl { font-size: 17px; } .receipt.f-xxl { font-size: 20px; }
 .receipt .r-center { text-align: center; }
 .receipt .r-title { font-weight: 800; margin: 6px 0 2px; }
 .receipt .r-logo { font-weight: 800; font-size: 1.35em; letter-spacing: 1px; }
-.receipt .r-logo img { display: block; max-width: 45mm; max-height: 20mm; margin: 0 auto 4px; object-fit: contain; }
+.receipt .r-logo img { display: block; max-width: min(45mm, 100%); max-height: 20mm; margin: 0 auto 4px; object-fit: contain; }
 .receipt table { width: 100%; border-collapse: collapse; margin: 8px 0; }
 .receipt th { border-block: 1px solid #000; padding: 3px 2px; text-align: start; font-size: .92em; }
 .receipt td { padding: 3px 2px; vertical-align: top; }
@@ -196,7 +196,7 @@ table.list tr.voided td { opacity: .55; text-decoration: line-through; }
 .receipt .r-legal bdi { font-weight: 700; }
 .receipt .r-doc { border-top: 1.2px solid #000; margin-top: 6px; padding-top: 6px; }
 .receipt .r-doc-title { text-align: center; font-weight: 800; font-size: 1.12em; margin: 0 0 5px; letter-spacing: .2px; }
-.receipt .r-invoice { display: flex; align-items: center; justify-content: center; gap: 6px; width: max-content; max-width: 100%; flex-wrap: nowrap; white-space: nowrap;
+.receipt .r-invoice { display: flex; align-items: center; justify-content: center; gap: 6px; width: max-content; max-width: 100%; flex-wrap: wrap; white-space: normal;
   margin: 0 auto 2px; padding: 3px 12px; border: 1.4px solid #000; border-radius: 6px; font-size: .95em; font-weight: 600; }
 .receipt .r-invoice b { font-weight: 800; }
 .receipt .r-meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 10px; border-block: 1px solid #000;
