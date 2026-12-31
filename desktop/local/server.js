@@ -370,21 +370,25 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
   let connectorDiscovery = null;
   // UDP discovery
   try {
+    const discoveredPeers = new Map(); // peer id -> last known url
     const sock = dgram.createSocket({ type: 'udp4', reuseAddr: true });
     sock.on('error', () => {});
     sock.on('message', (msg, rinfo) => {
       let d; try { d = JSON.parse(msg.toString('utf8')); } catch { return; }
       if (!d || d.type !== 'connector-presence' || d.id === connectorSelfId) return;
       const cfg = readConnector();
-      if (!cfg.enabled) return;
+      if (!cfg.enabled || cfg.autoDiscover === false) return;
       // Inventory peers announce as inventory; cashiers collect them.
       const url = `http://${rinfo.address}:${d.port}`;
-      if (d.role === 'inventory' && cfg.role === 'cashier') {
-        if (!connectorPeers.includes(url)) { connectorPeers.push(url); console.log('Connector found inventory at', url); }
-      }
-      if (d.role === 'cashier' && cfg.role === 'inventory') {
-        if (!connectorPeers.includes(url)) { connectorPeers.push(url); console.log('Connector found cashier at', url); }
-      }
+      const wanted = (d.role === 'inventory' && cfg.role === 'cashier')
+        || (d.role === 'cashier' && cfg.role === 'inventory');
+      if (!wanted) return;
+      // The same computer can get a new address from DHCP. Drop its old address
+      // so syncing does not keep trying a dead peer.
+      const previous = discoveredPeers.get(d.id);
+      if (previous && previous !== url) connectorPeers = connectorPeers.filter((p) => p !== previous);
+      discoveredPeers.set(d.id, url);
+      if (!connectorPeers.includes(url)) { connectorPeers.push(url); console.log(`Connector found ${d.role} at`, url); }
     });
     sock.bind(9877, () => { try { sock.setBroadcast(true); } catch {} });
     const bTimer = setInterval(() => {
@@ -556,15 +560,15 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       // tries again on the next tick instead of waiting for a catalogue change.
       if (allSent) connectorLastPushHash = hash;
     } else if (cfg.role === 'cashier') {
-      // find an inventory peer: prefer discovered
-      const peerUrl = connectorPeers[0];
-      if (!peerUrl) return;
-      try {
-        const headers = {};
-        const scfg = readConnector();
-        if (scfg.secret) headers['x-connector-secret'] = scfg.secret;
-        const r = await connectorFetch(peerUrl.replace(/\/$/, '') + '/local-connector/products', { method: 'GET', headers });
-        if (r.ok && Array.isArray(r.data?.products)) {
+      // Try every known inventory peer. A dead first peer must not stop the
+      // cashier from taking the catalogue from a working one.
+      const headers = {};
+      const scfg = readConnector();
+      if (scfg.secret) headers['x-connector-secret'] = scfg.secret;
+      for (const peerUrl of connectorPeers.slice()) {
+        try {
+          const r = await connectorFetch(peerUrl.replace(/\/$/, '') + '/local-connector/products', { method: 'GET', headers });
+          if (!r.ok || !Array.isArray(r.data?.products)) continue;
           const incoming = r.data.products;
           const hash = catalogHash(incoming);
           if (hash !== connectorLastPullHash) {
@@ -588,8 +592,9 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
             connectorLastPullHash = hash;
             if (applied > 0) connectorLastSyncAt = Date.now();
           }
-        }
-      } catch { /* retry later */ }
+          break; // one working inventory peer is enough
+        } catch { /* try the next peer */ }
+      }
     }
   }, 5000);
   if (typeof connectorTimer.unref === 'function') connectorTimer.unref();

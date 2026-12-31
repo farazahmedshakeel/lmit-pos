@@ -28,6 +28,13 @@ const edition = readEdition();
 const isAdmin = edition === 'admin';
 const isTest = edition === 'test';
 const appTitle = isAdmin ? 'SnS PoS Admin' : isTest ? 'SnS PoS Test' : 'SnS PoS';
+// Keep the user edition on its existing profile folder, but give the admin and
+// test editions their own browser storage and single-instance lock. Without
+// this, launching one edition while another runs only focuses the open window,
+// and the editions share the chosen printer, language and saved drafts.
+if (isAdmin || isTest) {
+  try { app.setPath('userData', path.join(app.getPath('appData'), appTitle)); } catch { /* keep default */ }
+}
 
 let mainWindow = null;
 let localServer = null;

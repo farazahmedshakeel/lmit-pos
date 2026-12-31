@@ -68,8 +68,8 @@ export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, 
           ? ['تُكتشف الطابعة المدمجة تلقائياً (Sunmi وiMin وغيرها من خدمات الطباعة الداخلية).', 'اضغط تحديث واختر الطابعة المقترحة مرة واحدة.', 'اضغط طباعة اختبار للتأكد. يتم اختيار أفضل طابعة تلقائياً عند الطباعة.'].map((s) => s)
           : ['The built-in printer is detected automatically (Sunmi, iMin and other built-in print services).', 'Tap Refresh and pick the recommended printer once.', 'Tap Test print to confirm. The best printer is chosen automatically when printing.'])
         : ar()
-          ? ['اضغط طباعة على أي إيصال.', 'اختر الطابعة في النافذة التي تفتح.', 'اجعلها الطابعة الافتراضية في إعدادات الجهاز حتى لا تختارها كل مرة.']
-          : ['Tap Print on any receipt.', 'Pick your printer in the window that opens.', 'Set it as the default printer in device settings to skip the picker.'],
+          ? ['ثبّت تعريف طابعة USB أو Bluetooth في Windows أولاً.', 'اضغط تحديث واختر طابعة الإيصالات من قائمة طابعات Windows بالأعلى.', 'اضغط طباعة اختبار للتأكد. يتم اختيارها تلقائياً عند الطباعة.']
+          : ['Install the Windows driver for the USB or Bluetooth printer first.', 'Tap Refresh and choose the receipt printer from the Windows printers list above.', 'Tap Test print to confirm. It is used automatically when printing.'],
       network: ar()
         ? ['اضغط إضافة طابعة بالأسفل.', 'اختر ESC/POS عبر الشبكة أو Epson ePOS أو Star WebPRNT.', 'أدخل عنوان IP للطابعة مثل 192.168.1.50 ثم احفظ.']
         : ['Tap Add printer below.', 'Choose network ESC/POS, Epson ePOS or Star WebPRNT.', 'Enter the printer IP address, for example 192.168.1.50, then save.'],
