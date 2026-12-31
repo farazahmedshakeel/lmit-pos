@@ -330,6 +330,9 @@ export async function createAndroidRuntime({
       if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
       if (!Array.isArray(data.sales) && !Array.isArray(data.customers) && !data.settings) return false;
       store.pos.mergeBasicLocal(data);
+      // The basic sync copy can hold the default seller name. The live online
+      // settings always win, so the app shows the real store name.
+      await pullSettingsFromCloud(c);
       return true;
     } catch { return false; }
   }
@@ -650,6 +653,9 @@ export async function createAndroidRuntime({
       try { store.sqlite.exec('DELETE FROM sessions'); } catch { /* keep */ }
       lastOnlineAt = Date.now();
       saveOnline();
+      const linked = readCloud();
+      await pullSettingsFromCloud(linked);
+      if (localSalesCount() === 0) await pullBasicDataFromCloud(linked);
       return true;
     } catch { return false; }
   }
@@ -781,6 +787,13 @@ export async function createAndroidRuntime({
           store.sqlite.exec('UPDATE sessions SET expires_at=? WHERE token_hash=?',
             lastOnlineAt + LOCK_MS, await sha256Hex(sessionCookie));
         } catch { /* keep the worker session */ }
+      }
+      // Signing in with an existing account pulls the online store name and
+      // settings, even when this device already has a local owner account.
+      const cloud = readCloud();
+      if (cloud.base && cloud.cookie) {
+        await pullSettingsFromCloud(cloud);
+        if (localSalesCount() === 0) await pullBasicDataFromCloud(cloud);
       }
     }
     if (method === 'POST' && response.ok && /^\/api\/(sales|returns)(\/|$)/.test(path)) {
@@ -946,6 +959,7 @@ export async function createAndroidRuntime({
         const cookie = String(rawCookie || '').split(';')[0];
         if (!cookie) return jsonRes({ error: { code: 'invalid', message: 'The online store did not return a session.' } }, 400);
         const c = await saveCloudConnection({ base, storeUrl, email: body.email, cookie, csrf: data.csrf || '' });
+        await pullSettingsFromCloud(c);
         return jsonRes({ ok: true, connected: true, url: storeUrl, email: c.email, lastSyncAt: c.lastSyncAt || 0, lastDay: c.lastDay || '' });
       } catch {
         return jsonRes({ error: { code: 'offline', message: 'Could not reach the online store. Check the internet connection and the store link.' } }, 503);

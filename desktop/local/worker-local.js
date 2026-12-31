@@ -372,7 +372,7 @@ function apiFeature(method, path) {
   }
   if (path === '/api/sales' && method === 'POST') return 'pos';
   if (path.startsWith('/api/sales')) return 'sales';
-  if (path === '/api/report') return 'dashboard';
+  if (path === '/api/report' || path === '/api/dashboard' || path === '/api/reports') return 'dashboard';
   if (path.startsWith('/api/settings')) return method === 'GET' ? null : 'settings';
   if (path === '/api/password' || path === '/api/backup') return 'settings';
   if (path.startsWith('/api/zatca')) return 'zatca';
@@ -413,6 +413,7 @@ async function tenantRequest(env, request, url, slug, apiPath) {
   headers.set('x-tenant-expires', tenant.subscription_ends_at ? String(tenant.subscription_ends_at) : '');
   headers.set('x-tenant-category', encodeURIComponent(tenant.category || ''));
   headers.set('x-tenant-online', JSON.stringify(tenantOnline(tenant.online_opts)));
+  headers.set('x-tenant-name', encodeURIComponent(tenant.name || ''));
   const stub = env.POS.get(env.POS.idFromName(tenant.do_name));
   return secureResponse(await stub.fetch(new Request(target.toString(), { method: request.method, headers, body: request.body, duplex: 'half' })));
 }
@@ -572,6 +573,23 @@ export class Pos extends DurableObject {
       inserted++;
     }
     return inserted;
+  }
+  tenantName(request) {
+    try { return decodeURIComponent(request.headers.get('x-tenant-name') || '').trim().slice(0, 120); } catch { return ''; }
+  }
+  // The platform admin owns the store name. Existing stores that still hold the
+  // default seller name get the current admin name without a manual edit.
+  applyTenantName(request) {
+    const name = this.tenantName(request);
+    if (!name) return;
+    const current = { ...DEFAULT_SETTINGS.seller, ...this.getSetting('seller') };
+    const saved = String(current.name || '').trim();
+    if (saved !== name && (!saved || saved === DEFAULT_SETTINGS.seller.name)) {
+      this.setSetting('seller', { ...current, name });
+      const only = this.all('SELECT id,name FROM branches');
+      if (only.length === 1 && [saved, 'SnS POS', 'Main branch'].includes(String(only[0].name || '').trim()))
+        this.sql.exec('UPDATE branches SET name=? WHERE id=?', name, only[0].id);
+    }
   }
   getSetting(key) {
     const row = this.one('SELECT value FROM settings WHERE key=?', key);
@@ -1967,6 +1985,7 @@ export class Pos extends DurableObject {
     if (path === '/api/settings') {
       const user = await this.requireUser(request);
       if (method === 'GET') {
+        this.applyTenantName(request);
         const seller = { ...DEFAULT_SETTINGS.seller, ...this.getSetting('seller') };
         const store = { ...DEFAULT_SETTINGS.store, ...this.getSetting('store') };
         const receipt = this.receiptSettings();
@@ -2114,7 +2133,7 @@ export class Pos extends DurableObject {
       if (method === 'GET') {
         const user = await this.requireUser(request, 'reports.view');
         const branch = this.branchFor(user, url.searchParams.get('branch'));
-        const limit = Math.min(Number(url.searchParams.get('limit')) || 50, 200);
+        const limit = Math.max(1, Math.min(Math.floor(Number(url.searchParams.get('limit')) || 50), 200));
         const from = Number(url.searchParams.get('from')) || 0;
         const to = Number(url.searchParams.get('to')) || 0;
         const conds = ['s.branch_id=?'];
@@ -2641,7 +2660,7 @@ export class Pos extends DurableObject {
       const user = await this.requireUser(request, 'purchases.manage');
       if (method === 'GET') {
         const branch = this.branchFor(user, url.searchParams.get('branch'));
-        const limit = Math.min(Number(url.searchParams.get('limit')) || 50, 200);
+        const limit = Math.max(1, Math.min(Math.floor(Number(url.searchParams.get('limit')) || 50), 200));
         return json({ purchases: this.all('SELECT * FROM purchases WHERE branch_id=? ORDER BY id DESC LIMIT ?', branch.id, limit) });
       }
       if (method === 'POST') return await this.createPurchase(request, user);
@@ -2884,7 +2903,7 @@ export class Pos extends DurableObject {
       const user = await this.requireUser(request, 'sales.return');
       if (method === 'GET') {
         const branch = this.branchFor(user, url.searchParams.get('branch'));
-        const limit = Math.min(Number(url.searchParams.get('limit')) || 50, 200);
+        const limit = Math.max(1, Math.min(Math.floor(Number(url.searchParams.get('limit')) || 50), 200));
         return json({ returns: this.all('SELECT * FROM returns WHERE branch_id=? ORDER BY id DESC LIMIT ?', branch.id, limit) });
       }
       if (method === 'POST') return await this.createReturn(request, user);
@@ -3020,7 +3039,7 @@ export class Pos extends DurableObject {
     if (path === '/api/stock/moves' && method === 'GET') {
       const user = await this.requireUser(request, 'inventory.adjust');
       const productId = Number(url.searchParams.get('product'));
-      const limit = Math.min(Number(url.searchParams.get('limit')) || 100, 500);
+      const limit = Math.max(1, Math.min(Math.floor(Number(url.searchParams.get('limit')) || 100), 500));
       const branchId = Number(user.branchId) || Number(url.searchParams.get('branch')) || 0;
       const where = []; const params = [];
       if (productId) { where.push('product_id=?'); params.push(productId); }
@@ -3032,7 +3051,7 @@ export class Pos extends DurableObject {
     // ---------- audit log ----------
     if (path === '/api/audit' && method === 'GET') {
       const user = await this.requireUser(request, 'audit.view');
-      const limit = Math.min(Number(url.searchParams.get('limit')) || 100, 500);
+      const limit = Math.max(1, Math.min(Math.floor(Number(url.searchParams.get('limit')) || 100), 500));
       const branchId = Number(user.branchId) || Number(url.searchParams.get('branch')) || 0;
       const log = branchId
         ? this.all('SELECT * FROM audit_log WHERE branch_id=? ORDER BY id DESC LIMIT ?', branchId, limit)
@@ -3176,7 +3195,7 @@ export class Pos extends DurableObject {
     // ---------- print jobs ----------
     if (path === '/api/print-jobs' && method === 'GET') {
       const user = await this.requireUser(request);
-      const limit = Math.min(Number(url.searchParams.get('limit')) || 30, 100);
+      const limit = Math.max(1, Math.min(Math.floor(Number(url.searchParams.get('limit')) || 30), 100));
       const status = url.searchParams.get('status');
       const branchId = user.branchId && !user.permissions.includes('settings.manage') ? user.branchId : null;
       const cols = 'id,job_id,ts,type,printer_id,printer_name,sale_id,status,attempts,error,created_by,branch_id,completed_at';
@@ -3250,6 +3269,12 @@ export class Pos extends DurableObject {
         const row = this.one("SELECT updated_at,payload FROM cloud_data WHERE key='basic'");
         let data = null;
         try { data = row ? JSON.parse(row.payload) : null; } catch { data = null; }
+        const tenantName = this.tenantName(request);
+        if (tenantName && data && data.settings && data.settings.seller && typeof data.settings.seller === 'object') {
+          const savedName = String(data.settings.seller.name || '').trim();
+          if (!savedName || savedName === DEFAULT_SETTINGS.seller.name)
+            data.settings.seller.name = tenantName;
+        }
         return json({ data, updatedAt: row?.updated_at || 0 });
       }
       if (method === 'POST') {

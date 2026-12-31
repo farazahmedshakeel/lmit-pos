@@ -410,6 +410,7 @@ async function tenantRequest(env, request, url, slug, apiPath) {
   headers.set('x-tenant-expires', tenant.subscription_ends_at ? String(tenant.subscription_ends_at) : '');
   headers.set('x-tenant-category', encodeURIComponent(tenant.category || ''));
   headers.set('x-tenant-online', JSON.stringify(tenantOnline(tenant.online_opts)));
+  headers.set('x-tenant-name', encodeURIComponent(tenant.name || ''));
   const stub = env.POS.get(env.POS.idFromName(tenant.do_name));
   return secureResponse(await stub.fetch(new Request(target.toString(), { method: request.method, headers, body: request.body })));
 }
@@ -569,6 +570,23 @@ export class Pos extends DurableObject {
       inserted++;
     }
     return inserted;
+  }
+  tenantName(request) {
+    try { return decodeURIComponent(request.headers.get('x-tenant-name') || '').trim().slice(0, 120); } catch { return ''; }
+  }
+  // The platform admin owns the store name. Existing stores that still hold the
+  // default seller name get the current admin name without a manual edit.
+  applyTenantName(request) {
+    const name = this.tenantName(request);
+    if (!name) return;
+    const current = { ...DEFAULT_SETTINGS.seller, ...this.getSetting('seller') };
+    const saved = String(current.name || '').trim();
+    if (saved !== name && (!saved || saved === DEFAULT_SETTINGS.seller.name)) {
+      this.setSetting('seller', { ...current, name });
+      const only = this.all('SELECT id,name FROM branches');
+      if (only.length === 1 && [saved, 'SnS POS', 'Main branch'].includes(String(only[0].name || '').trim()))
+        this.sql.exec('UPDATE branches SET name=? WHERE id=?', name, only[0].id);
+    }
   }
   getSetting(key) {
     const row = this.one('SELECT value FROM settings WHERE key=?', key);
@@ -1964,6 +1982,7 @@ export class Pos extends DurableObject {
     if (path === '/api/settings') {
       const user = await this.requireUser(request);
       if (method === 'GET') {
+        this.applyTenantName(request);
         const seller = { ...DEFAULT_SETTINGS.seller, ...this.getSetting('seller') };
         const store = { ...DEFAULT_SETTINGS.store, ...this.getSetting('store') };
         const receipt = this.receiptSettings();
@@ -3247,6 +3266,12 @@ export class Pos extends DurableObject {
         const row = this.one("SELECT updated_at,payload FROM cloud_data WHERE key='basic'");
         let data = null;
         try { data = row ? JSON.parse(row.payload) : null; } catch { data = null; }
+        const tenantName = this.tenantName(request);
+        if (tenantName && data && data.settings && data.settings.seller && typeof data.settings.seller === 'object') {
+          const savedName = String(data.settings.seller.name || '').trim();
+          if (!savedName || savedName === DEFAULT_SETTINGS.seller.name)
+            data.settings.seller.name = tenantName;
+        }
         return json({ data, updatedAt: row?.updated_at || 0 });
       }
       if (method === 'POST') {
