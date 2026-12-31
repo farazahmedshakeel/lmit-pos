@@ -369,7 +369,7 @@ function apiFeature(method, path) {
   }
   if (path === '/api/sales' && method === 'POST') return 'pos';
   if (path.startsWith('/api/sales')) return 'sales';
-  if (path === '/api/report') return 'dashboard';
+  if (path === '/api/report' || path === '/api/dashboard' || path === '/api/reports') return 'dashboard';
   if (path.startsWith('/api/settings')) return method === 'GET' ? null : 'settings';
   if (path === '/api/password' || path === '/api/backup') return 'settings';
   if (path.startsWith('/api/zatca')) return 'zatca';
@@ -2111,7 +2111,7 @@ export class Pos extends DurableObject {
       if (method === 'GET') {
         const user = await this.requireUser(request, 'reports.view');
         const branch = this.branchFor(user, url.searchParams.get('branch'));
-        const limit = Math.min(Number(url.searchParams.get('limit')) || 50, 200);
+        const limit = Math.max(1, Math.min(Math.floor(Number(url.searchParams.get('limit')) || 50), 200));
         const from = Number(url.searchParams.get('from')) || 0;
         const to = Number(url.searchParams.get('to')) || 0;
         const conds = ['s.branch_id=?'];
@@ -2638,7 +2638,7 @@ export class Pos extends DurableObject {
       const user = await this.requireUser(request, 'purchases.manage');
       if (method === 'GET') {
         const branch = this.branchFor(user, url.searchParams.get('branch'));
-        const limit = Math.min(Number(url.searchParams.get('limit')) || 50, 200);
+        const limit = Math.max(1, Math.min(Math.floor(Number(url.searchParams.get('limit')) || 50), 200));
         return json({ purchases: this.all('SELECT * FROM purchases WHERE branch_id=? ORDER BY id DESC LIMIT ?', branch.id, limit) });
       }
       if (method === 'POST') return await this.createPurchase(request, user);
@@ -2881,7 +2881,7 @@ export class Pos extends DurableObject {
       const user = await this.requireUser(request, 'sales.return');
       if (method === 'GET') {
         const branch = this.branchFor(user, url.searchParams.get('branch'));
-        const limit = Math.min(Number(url.searchParams.get('limit')) || 50, 200);
+        const limit = Math.max(1, Math.min(Math.floor(Number(url.searchParams.get('limit')) || 50), 200));
         return json({ returns: this.all('SELECT * FROM returns WHERE branch_id=? ORDER BY id DESC LIMIT ?', branch.id, limit) });
       }
       if (method === 'POST') return await this.createReturn(request, user);
@@ -3017,7 +3017,7 @@ export class Pos extends DurableObject {
     if (path === '/api/stock/moves' && method === 'GET') {
       const user = await this.requireUser(request, 'inventory.adjust');
       const productId = Number(url.searchParams.get('product'));
-      const limit = Math.min(Number(url.searchParams.get('limit')) || 100, 500);
+      const limit = Math.max(1, Math.min(Math.floor(Number(url.searchParams.get('limit')) || 100), 500));
       const branchId = Number(user.branchId) || Number(url.searchParams.get('branch')) || 0;
       const where = []; const params = [];
       if (productId) { where.push('product_id=?'); params.push(productId); }
@@ -3029,7 +3029,7 @@ export class Pos extends DurableObject {
     // ---------- audit log ----------
     if (path === '/api/audit' && method === 'GET') {
       const user = await this.requireUser(request, 'audit.view');
-      const limit = Math.min(Number(url.searchParams.get('limit')) || 100, 500);
+      const limit = Math.max(1, Math.min(Math.floor(Number(url.searchParams.get('limit')) || 100), 500));
       const branchId = Number(user.branchId) || Number(url.searchParams.get('branch')) || 0;
       const log = branchId
         ? this.all('SELECT * FROM audit_log WHERE branch_id=? ORDER BY id DESC LIMIT ?', branchId, limit)
@@ -3173,7 +3173,7 @@ export class Pos extends DurableObject {
     // ---------- print jobs ----------
     if (path === '/api/print-jobs' && method === 'GET') {
       const user = await this.requireUser(request);
-      const limit = Math.min(Number(url.searchParams.get('limit')) || 30, 100);
+      const limit = Math.max(1, Math.min(Math.floor(Number(url.searchParams.get('limit')) || 30), 100));
       const status = url.searchParams.get('status');
       const branchId = user.branchId && !user.permissions.includes('settings.manage') ? user.branchId : null;
       const cols = 'id,job_id,ts,type,printer_id,printer_name,sale_id,status,attempts,error,created_by,branch_id,completed_at';

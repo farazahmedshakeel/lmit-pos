@@ -97,6 +97,8 @@ test('Android local runtime keeps the session after the browser drops the Cookie
     const csrf = r.data.csrf;
     assert.ok(csrf);
     assert.equal(runtime._sessionCookie().length, 64, 'the Android session is stored');
+    const sessionEnd = Number(runtime.store.sqlite.exec('SELECT MAX(expires_at) AS e FROM sessions').toArray()[0]?.e || 0);
+    assert.ok(sessionEnd > Date.now() + 2.5 * 86400_000, 'the Android session stays valid for the offline period');
 
     r = await call('GET', '/api/state');
     assert.equal(r.data.authed, true, 'the device stays signed in after login');

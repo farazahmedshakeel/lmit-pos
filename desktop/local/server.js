@@ -443,7 +443,7 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     const send = (status, data) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(data)); };
     if (req.method !== 'POST') { send(405, { error: 'method not allowed' }); return true; }
     let body = '';
-    for await (const c of req) body += c;
+    try { body = await readBody(req); } catch (error) { send(error?.status || 400, { error: error?.status === 413 ? 'request too large' : 'bad request' }); return true; }
     let parsed;
     try { parsed = JSON.parse(body || '{}'); } catch { send(400, { error: 'bad json' }); return true; }
     const printer = parsed.printer || {};
@@ -646,7 +646,7 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
   async function pingInternet() {
     const urls = process.env.SNS_ONLINE_CHECK_URL
       ? [process.env.SNS_ONLINE_CHECK_URL]
-      : ['https://www.google.com/generate_204', 'https://cloudflare.com/cdn-cgi/trace', 'http://www.msftconnecttest.com/connecttest.txt'];
+      : ['https://www.google.com/generate_204', 'https://cloudflare.com/cdn-cgi/trace'];
     for (const url of urls) {
       const ok = typeof netFetch === 'function' ? await pingWithChromeFetch(url) : await pingOne(url);
       if (ok) return true;
@@ -1482,6 +1482,27 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
   const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url || '/', 'http://127.0.0.1');
+      const remoteAddress = String(req.socket.remoteAddress || '');
+      const loopbackClient = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remoteAddress);
+      // Other computers on the LAN can reach only the product sync endpoints.
+      // Everything else (sales, backups, settings, licence) stays loopback-only.
+      if (!loopbackClient) {
+        if (url.pathname !== '/local-connector/products') {
+          res.writeHead(403, { 'content-type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ error: { code: 'forbidden', message: 'Bad host.' } }));
+          return;
+        }
+        const lanCfg = readConnector();
+        if (!lanCfg.enabled || !lanCfg.secret) {
+          res.writeHead(403, { 'content-type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ error: { code: 'forbidden', message: 'Connector is not enabled.' } }));
+          return;
+        }
+        if (await handleConnector(req, res, url)) return;
+        res.writeHead(404, { 'content-type': 'text/plain' });
+        res.end('Not found');
+        return;
+      }
       // Only local pages may call this server. Reject DNS rebinding hosts and
       // cross-site browser calls so no website can reach the POS or its backups.
       const hostHeader = String(req.headers.host || '');
@@ -1630,7 +1651,7 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     const onListening = () => { server.off('error', onError); resolve(); };
     server.once('error', onError);
     server.once('listening', onListening);
-    server.listen(p, '127.0.0.1');
+    server.listen(p, '0.0.0.0');
   });
   try {
     await listen(port);

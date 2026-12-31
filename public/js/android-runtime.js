@@ -212,7 +212,7 @@ export async function createAndroidRuntime({
     return internetFetch(url, { ...init, __timeout: ms + 1000 });
   }
   async function pingInternet() {
-    const urls = ['https://www.google.com/generate_204', 'https://cloudflare.com/cdn-cgi/trace', 'http://www.msftconnecttest.com/connecttest.txt'];
+    const urls = ['https://www.google.com/generate_204', 'https://cloudflare.com/cdn-cgi/trace'];
     for (const url of urls) {
       try {
         const res = await internetFetch(url, { method: 'GET', __timeout: 4000 });
@@ -691,7 +691,7 @@ export async function createAndroidRuntime({
     const tokenHash = await sha256Hex(token);
     store.sqlite.exec("DELETE FROM sessions WHERE expires_at<?", Date.now());
     store.sqlite.exec("INSERT INTO sessions(token_hash, csrf, expires_at, employee_id, role) VALUES(?,?,?,NULL,'owner')",
-      tokenHash, csrf, Date.now() + 12 * 3600_000);
+      tokenHash, csrf, Date.now() + LOCK_MS);
     sessionCookie = token;
     try { storage?.setItem(SID_KEY, token); } catch { /* ignore */ }
     return csrf;
@@ -771,9 +771,17 @@ export async function createAndroidRuntime({
       }
     }
     // A successful sign-in happened while online, so it starts a new 3-day period.
+    // Keep the local session valid for the same period so an offline restart
+    // during those 3 days does not ask for a sign-in that needs the internet.
     if (method === 'POST' && path === '/api/login' && response.ok) {
       lastOnlineAt = Date.now();
       saveOnline();
+      if (sessionCookie) {
+        try {
+          store.sqlite.exec('UPDATE sessions SET expires_at=? WHERE token_hash=?',
+            lastOnlineAt + LOCK_MS, await sha256Hex(sessionCookie));
+        } catch { /* keep the worker session */ }
+      }
     }
     if (method === 'POST' && response.ok && /^\/api\/(sales|returns)(\/|$)/.test(path)) {
       const cloud = readCloud();
