@@ -3,7 +3,11 @@ import { installerFor, fileSize } from './releases.js';
 const $app = document.getElementById('admin-app');
 const $modal = document.getElementById('admin-modal');
 
-const state = { authed: false, needsSetup: false, csrf: localStorage.getItem('admin_csrf') || '', username: '', tenants: [], featureDefs: [] };
+const state = { authed: false, needsSetup: false, csrf: localStorage.getItem('admin_csrf') || '', username: '', tenants: [], featureDefs: [], onlineDefs: [] };
+function onlineCheckboxes(selected) {
+  const cur = selected || Object.fromEntries(state.onlineDefs.map((o) => [o.key, !o.defaultOff]));
+  return state.onlineDefs.map((o) => `<label><input type="checkbox" name="online" value="${esc(o.key)}" ${cur[o.key] ? 'checked' : ''}> ${esc(o.label)}</label>`).join('');
+}
 const BUSINESS_TYPES = [
   ['cafe', 'Café'], ['restaurant', 'Restaurant'], ['grocery', 'Grocery store'],
   ['supermarket', 'Supermarket'], ['pharmacy', 'Pharmacy'], ['wholesale', 'Wholesale'],
@@ -36,6 +40,7 @@ async function boot() {
     const s = await api('GET', '/api/admin/state');
     state.needsSetup = s.needsSetup;
     state.featureDefs = s.featureDefs || [];
+    state.onlineDefs = s.onlineOptionDefs || [];
     state.username = s.username || '';
     state.authed = s.authed && !!state.csrf;
   } catch { state.authed = false; }
@@ -48,6 +53,7 @@ async function loadTenants() {
   state.tenants = data.tenants || [];
   try { state.requests = (await api('GET', '/api/admin/requests')).requests || []; } catch { state.requests = []; }
   if (data.featureDefs) state.featureDefs = data.featureDefs;
+  if (data.onlineOptionDefs) state.onlineDefs = data.onlineOptionDefs;
 }
 
 function tenantBadge(tenant) {
@@ -68,7 +74,7 @@ function render() {
     const url = `${location.origin}/s/${tenant.slug}/`;
     const plan = tenant.plan || 'Standard';
     return `<tr>
-      <td><b>${esc(tenant.name)}</b>${tenant.category ? ` <span class="badge">${esc((BUSINESS_TYPES.find(([k]) => k === tenant.category) || [tenant.category, tenant.category])[1])}</span>` : ''}${needsDesktop(tenant.category) ? ' <span class="badge off">Windows app</span>' : ''}<div class="store-link">${esc(tenant.owner || 'No owner set')}</div><div class="store-link">${esc(tenant.email || 'No owner email')}</div>${tenant.phone ? `<div class="store-link" dir="ltr">${esc(tenant.phone)}</div>` : ''}<div class="store-link">${tenant.features.length} of ${state.featureDefs.length} modules</div></td>
+      <td><b>${esc(tenant.name)}</b>${tenant.category ? ` <span class="badge">${esc((BUSINESS_TYPES.find(([k]) => k === tenant.category) || [tenant.category, tenant.category])[1])}</span>` : ''}${needsDesktop(tenant.category) ? ' <span class="badge off">Windows app</span>' : ''}<div class="store-link">${esc(tenant.owner || 'No owner set')}</div><div class="store-link">${esc(tenant.email || 'No owner email')}</div>${tenant.phone ? `<div class="store-link" dir="ltr">${esc(tenant.phone)}</div>` : ''}<div class="store-link">${tenant.features.length} of ${state.featureDefs.length} modules</div><div class="store-link">Online dashboard: ${Object.values(tenant.online || {}).filter(Boolean).length} of ${state.onlineDefs.length} sections</div></td>
       <td><a class="store-link" href="${esc(url)}" target="_blank" rel="noopener">s/${esc(tenant.slug)}</a><div class="store-link">${esc(location.host)}</div></td>
       <td><b>${esc(plan)}</b><div class="store-link">${esc(tenant.sub_number || 'No number')}</div><div class="store-link">${tenant.amount ? sar(tenant.amount) : 'No amount set'}</div><div class="store-link">${tenant.subscription_ends_at ? `Until ${esc(fmtDateTime(tenant.subscription_ends_at))}` : 'No expiry date'}</div>${Number.isFinite(tenant.days_left) ? `<div class="store-link">${tenant.days_left > 0 ? `${tenant.days_left} day${tenant.days_left === 1 ? '' : 's'} left` : 'Elapsed'}</div>` : ''}</td>
       <td>${tenantBadge(tenant)}</td>
@@ -161,6 +167,9 @@ function render() {
             <label class="field"><span>Subscription ends</span><input name="subscription_ends_at" type="date" required value="${defaultEnd()}"></label>
             <div class="field"><span>Modules this store can use</span><div class="modules">
               ${state.featureDefs.map((f) => `<label><input type="checkbox" name="features" value="${esc(f.key)}" ${f.defaultOff ? '' : 'checked'}> ${esc(f.label)}</label>`).join('')}
+            </div></div>
+            <div class="field"><span>What the owner sees on the online dashboard</span><div class="modules">
+              ${onlineCheckboxes(null)}
             </div></div>
             <label class="field"><span>Store password</span><input name="password" minlength="8" autocomplete="new-password" placeholder="Leave blank to generate a secure password"></label>
             <div class="err" id="create-err" hidden></div>
@@ -290,6 +299,7 @@ async function createStore(event) {
     category: values.get('category'),
     subscription_ends_at: values.get('subscription_ends_at'),
     features: [...form.querySelectorAll('input[name="features"]:checked')].map((input) => input.value),
+    online: Object.fromEntries(state.onlineDefs.map((o) => [o.key, !!form.querySelector(`input[name="online"][value="${o.key}"]`)?.checked])),
   };
   const password = String(values.get('password') || '');
   if (password) body.password = password;
@@ -471,6 +481,11 @@ function editAccess(id) {
       <div class="modules" style="margin:12px 0">
         ${state.featureDefs.map((f) => `<label><input type="checkbox" name="features" value="${esc(f.key)}" ${tenant.features.includes(f.key) ? 'checked' : ''}> ${esc(f.label)}</label>`).join('')}
       </div>
+      <h3 style="margin:14px 0 4px">What the owner sees on the online dashboard</h3>
+      <p class="muted">Choose which parts the owner sees on the online page. The server enforces the same list. The offline copy stores only the small daily summary rows on the device.</p>
+      <div class="modules" style="margin:8px 0 12px">
+        ${onlineCheckboxes(tenant.online)}
+      </div>
       <div class="row">
         <button class="btn" type="submit">Save access</button>
         <button class="btn line" type="button" id="close-access">Cancel</button>
@@ -481,8 +496,10 @@ function editAccess(id) {
   document.getElementById('access-form').addEventListener('submit', async (event) => {
     event.preventDefault();
     const features = [...event.currentTarget.querySelectorAll('input[name="features"]:checked')].map((input) => input.value);
+    const online = Object.fromEntries(state.onlineDefs.map((o) => [o.key, !!event.currentTarget.querySelector(`input[name="online"][value="${o.key}"]`)?.checked]));
     try {
       await api('POST', `/api/admin/tenants/${id}/features`, { features });
+      await api('POST', `/api/admin/tenants/${id}/online`, { online });
       $modal.innerHTML = '';
       await loadTenants();
       render();

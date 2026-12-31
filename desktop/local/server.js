@@ -1052,9 +1052,16 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       WHERE s.status='completed' AND s.kind='sale' AND s.ts>=? AND s.ts<?`, start, end).toArray()[0]?.n) || 0;
     const cashiers = Number(store.sqlite.exec(`SELECT COUNT(DISTINCT COALESCE(NULLIF(cashier,''), employee)) AS n FROM sales
       WHERE status='completed' AND kind='sale' AND ts>=? AND ts<?`, start, end).toArray()[0]?.n) || 0;
-    const employeeNames = store.sqlite.exec(`SELECT DISTINCT TRIM(COALESCE(NULLIF(cashier,''), employee)) AS name FROM sales
-      WHERE status='completed' AND kind='sale' AND ts>=? AND ts<? AND TRIM(COALESCE(NULLIF(cashier,''), employee))<>'' ORDER BY name`, start, end)
-      .toArray().map((r) => String(r.name || '').slice(0, 60)).filter(Boolean).slice(0, 50);
+    // Small per-employee list for the online owner page. It travels inside the
+    // same daily summary row, so it adds no extra cloud rows.
+    const employees = store.sqlite.exec(`SELECT COALESCE(NULLIF(cashier,''), NULLIF(employee,''), 'owner') AS name,
+      COUNT(*) AS n, COALESCE(SUM(total),0) AS total, MAX(ts) AS last_ts
+      FROM sales WHERE status='completed' AND kind='sale' AND ts>=? AND ts<?
+      GROUP BY name ORDER BY total DESC LIMIT 60`, start, end).toArray()
+      .map((e) => ({
+        name: String(e.name || 'owner').slice(0, 80), count: Number(e.n) || 0,
+        total: Number(e.total) || 0, last_ts: Number(e.last_ts) || 0,
+      }));
     const hours = Array.from({ length: 24 }, () => 0);
     for (const h of store.sqlite.exec(`SELECT CAST(strftime('%H', (ts+10800000)/1000, 'unixepoch') AS INTEGER) AS hr,
       COALESCE(SUM(total),0) AS total FROM sales WHERE status='completed' AND kind='sale' AND ts>=? AND ts<? GROUP BY hr`, start, end).toArray()) {
@@ -1070,9 +1077,9 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       net: Number(row.net) || 0, vat: Number(row.vat) || 0, total,
       cash, card, other, cash_count: cashCount, card_count: cardCount,
       refunds, returns_count: Number(refundRows.n) || 0,
-      expenses, items_sold: Math.round(itemsSold), cashiers, employees: employeeNames,
+      expenses, items_sold: Math.round(itemsSold), cashiers,
       avg_sale: salesCount ? Math.round(total / salesCount) : 0,
-      hours,
+      hours, employees,
     };
   }
   async function sendDayToCloud(c, day, kind = 'manual') {
