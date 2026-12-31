@@ -2,7 +2,9 @@ name: Build Windows installers and publish GitHub Release
 
 on:
   push:
-    branches: ['**']
+    # One release branch only, so a push to an old branch cannot publish a
+    # release without the features that are already in production.
+    branches: ['release/local-connector']
     tags: ['v*']
     paths:
       - 'desktop/**'

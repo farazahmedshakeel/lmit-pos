@@ -114,6 +114,20 @@ test('platform admin creates a store account and the owner can sign in', async (
     assert.equal(toggled.data.tenant.online.employees, true);
     assert.equal(toggled.data.tenant.online.offline_cache, true);
 
+    // A release that does not know a feature or online switch yet must keep it
+    // in the saved tenant settings instead of deleting it.
+    platformSqlite.exec('UPDATE tenants SET features=?, online_opts=? WHERE id=?',
+      JSON.stringify(['dashboard', 'pos', 'future_feature']),
+      JSON.stringify({ totals: true, future_section: true }), created.data.tenant.id);
+    const keptFeatures = await call('POST', `/api/admin/tenants/${created.data.tenant.id}/features`, { features: ['dashboard', 'pos'] });
+    assert.equal(keptFeatures.status, 200, JSON.stringify(keptFeatures.data));
+    assert.ok(keptFeatures.data.tenant.features.includes('future_feature'), 'unknown feature keys stay saved');
+    const keptOnline = await call('POST', `/api/admin/tenants/${created.data.tenant.id}/online`, {
+      online: { totals: true, sales_table: true, reports: false, employees: true, smart: false, offline_cache: true },
+    });
+    assert.equal(keptOnline.status, 200, JSON.stringify(keptOnline.data));
+    assert.equal(keptOnline.data.tenant.online.future_section, true, 'unknown online switches stay saved');
+
     // Updating the subscription also uses the numeric amount check.
     const updated = await call('POST', `/api/admin/tenants/${created.data.tenant.id}/subscription`, {
       plan: 'Pro', amount: 50000, subscription_ends_at: '2027-06-30',

@@ -245,6 +245,9 @@ const ONLINE_OPTION_KEYS = ONLINE_OPTION_DEFS.map((o) => o.key);
 function cleanOnlineOptions(value) {
   const raw = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
   const out = {};
+  // Keep option keys this release does not know yet, so a new release does not
+  // delete switches that were saved by an older or newer release.
+  for (const key of Object.keys(raw)) if (!ONLINE_OPTION_KEYS.includes(key)) out[key] = raw[key];
   for (const def of ONLINE_OPTION_DEFS) out[def.key] = typeof raw[def.key] === 'boolean' ? raw[def.key] : !def.defaultOff;
   return out;
 }
@@ -299,7 +302,9 @@ function tenantFeatures(raw) {
   try {
     const list = JSON.parse(raw);
     if (!Array.isArray(list)) return null;
-    return list.filter((key) => FEATURE_KEYS.includes(key));
+    // Keep unknown feature keys from other releases. They stay stored until a
+    // release that supports them is deployed again.
+    return list.filter((key) => typeof key === 'string' && key.trim());
   } catch { return null; }
 }
 
@@ -4680,14 +4685,17 @@ export class Platform extends DurableObject {
       if (tenantAction[2] === 'features' && method === 'POST') {
         const body = await this.readBody(request);
         if (!Array.isArray(body.features)) throw { status: 400, code: 'invalid', message: 'Send a feature list.' };
-        const features = cleanFeatureList(body.features);
+        const existingFeatures = tenantFeatures(tenant.features) || [];
+        const keepFeatures = existingFeatures.filter((key) => !FEATURE_KEYS.includes(key));
+        const features = [...new Set([...cleanFeatureList(body.features), ...keepFeatures])];
         this.sql.exec('UPDATE tenants SET features=? WHERE id=?', JSON.stringify(features), tenant.id);
         const updated = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,sub_number,created_at,category,online_opts FROM tenants WHERE id=?', tenant.id);
         return json({ tenant: tenantSummary({ ...updated, features }) });
       }
       if (tenantAction[2] === 'online' && method === 'POST') {
         const body = await this.readBody(request);
-        const online = cleanOnlineOptions(body.online ?? body);
+        const existingOnline = tenantOnline(tenant.online_opts);
+        const online = { ...existingOnline, ...cleanOnlineOptions(body.online ?? body) };
         this.sql.exec('UPDATE tenants SET online_opts=? WHERE id=?', JSON.stringify(online), tenant.id);
         const updated = this.one('SELECT id,slug,name,owner,email,phone,plan,amount,subscription_ends_at,active,features,sub_number,created_at,category,online_opts FROM tenants WHERE id=?', tenant.id);
         return json({ tenant: tenantSummary(updated) });
