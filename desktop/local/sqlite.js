@@ -10,6 +10,34 @@ const normalize = (value) => {
   return value;
 };
 
+// Split an SQL script into statements. Semicolons inside strings, quoted names
+// or comments do not end a statement.
+function splitStatements(text) {
+  const out = [];
+  let cur = '';
+  let quote = '';
+  let lineComment = false;
+  let blockComment = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const nx = text[i + 1];
+    if (lineComment) { cur += ch; if (ch === '\n') lineComment = false; continue; }
+    if (blockComment) { cur += ch; if (ch === '*' && nx === '/') { cur += nx; i++; blockComment = false; } continue; }
+    if (quote) {
+      cur += ch;
+      if (ch === quote) { if (nx === quote) { cur += nx; i++; } else quote = ''; }
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') { quote = ch; cur += ch; continue; }
+    if (ch === '-' && nx === '-') { lineComment = true; cur += ch; continue; }
+    if (ch === '/' && nx === '*') { blockComment = true; cur += ch; cur += nx; i++; continue; }
+    if (ch === ';') { if (cur.trim()) out.push(cur.trim()); cur = ''; continue; }
+    cur += ch;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+
 export async function openSqlite(file) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   let db;
@@ -35,22 +63,25 @@ export async function openSqlite(file) {
     const text = String(query ?? '');
     if (!text.trim()) return { toArray: () => [] };
     const args = params.map(normalize);
-    // Multi-statement schema or maintenance script: run it whole.
-    const trimmed = text.trim();
-    const semi = trimmed.indexOf(';');
-    if (semi >= 0 && semi < trimmed.length - 1) {
-      db.exec(trimmed);
-      return { toArray: () => [] };
-    }
-    let stmt;
-    try {
-      stmt = db.prepare(text);
-    } catch {
+    const statements = splitStatements(text);
+    if (!statements.length) return { toArray: () => [] };
+    // Multi-statement schema or maintenance script: run it whole. Parameters
+    // are not allowed there, so a query with values always stays one statement.
+    if (statements.length > 1) {
+      if (args.length > 0) throw new Error('Parameters cannot be used with multiple SQL statements.');
       db.exec(text);
       return { toArray: () => [] };
     }
-    const first = text.trim().split(/\s+/)[0].toUpperCase();
-    const returnsRows = ['SELECT', 'PRAGMA', 'WITH', 'EXPLAIN', 'VALUES'].includes(first) || /\bRETURNING\b/i.test(text);
+    const one = statements[0];
+    let stmt;
+    try {
+      stmt = db.prepare(one);
+    } catch {
+      db.exec(one);
+      return { toArray: () => [] };
+    }
+    const first = one.split(/\s+/)[0].toUpperCase();
+    const returnsRows = ['SELECT', 'PRAGMA', 'WITH', 'EXPLAIN', 'VALUES'].includes(first) || /\bRETURNING\b/i.test(one);
     if (returnsRows) {
       const rows = stmt.all(...args);
       return { toArray: () => rows };

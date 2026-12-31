@@ -596,7 +596,11 @@ public class PrinterEngine {
             else activity.registerReceiver(receiver, filter);
             Intent intent = new Intent(action);
             intent.setPackage(activity.getPackageName());
-            final PendingIntent pi = PendingIntent.getBroadcast(activity, 0, intent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+            // Android 12+ fills the device and permission extras into this intent,
+            // so the intent must be mutable there. Older systems want immutable.
+            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT
+                    | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : PendingIntent.FLAG_IMMUTABLE);
+            final PendingIntent pi = PendingIntent.getBroadcast(activity, 0, intent, piFlags);
             activity.runOnUiThread(new Runnable() {
                 @Override public void run() {
                     try { manager.requestPermission(device, pi); } catch (Throwable ignored) { }

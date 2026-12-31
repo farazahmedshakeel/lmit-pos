@@ -459,19 +459,23 @@ export async function createAndroidRuntime({
       list.push(p);
       paysBySale.set(p.sale_id, list);
     }
-    let cash = 0, card = 0, other = 0;
+    let cash = 0, card = 0, other = 0, cashCount = 0, cardCount = 0;
     for (const s of saleRows) {
       const amount = Number(s.total) || 0;
       const list = paysBySale.get(s.id);
       if (s.payment === 'split' && list?.length) {
+        // A split sale counts once in cash and once in card when both were used.
+        let usedCash = false, usedCard = false;
         for (const p of list) {
           const paid = Number(p.amount) || 0;
-          if (p.method === 'cash') cash += paid;
-          else if (p.method === 'card' || p.method === 'mada') card += paid;
+          if (p.method === 'cash') { cash += paid; if (paid > 0) usedCash = true; }
+          else if (p.method === 'card' || p.method === 'mada') { card += paid; if (paid > 0) usedCard = true; }
           else other += paid;
         }
-      } else if (s.payment === 'cash') cash += amount;
-      else if (s.payment === 'card' || s.payment === 'mada') card += amount;
+        if (usedCash) cashCount++;
+        if (usedCard) cardCount++;
+      } else if (s.payment === 'cash') { cash += amount; cashCount++; }
+      else if (s.payment === 'card' || s.payment === 'mada') { card += amount; cardCount++; }
       else other += amount;
     }
     const refundRows = store.sqlite.exec('SELECT COUNT(*) AS n, COALESCE(SUM(total),0) AS total FROM returns WHERE ts>=? AND ts<?', start, end).toArray()[0] || {};
@@ -481,6 +485,15 @@ export async function createAndroidRuntime({
       WHERE s.status='completed' AND s.kind='sale' AND s.ts>=? AND s.ts<?`, start, end).toArray()[0]?.n) || 0;
     const cashiers = Number(store.sqlite.exec(`SELECT COUNT(DISTINCT COALESCE(NULLIF(cashier,''), employee)) AS n FROM sales
       WHERE status='completed' AND kind='sale' AND ts>=? AND ts<?`, start, end).toArray()[0]?.n) || 0;
+    // Small per-employee list for the online owner page (same as the desktop app).
+    const employees = store.sqlite.exec(`SELECT COALESCE(NULLIF(cashier,''), NULLIF(employee,''), 'owner') AS name,
+      COUNT(*) AS n, COALESCE(SUM(total),0) AS total, MAX(ts) AS last_ts
+      FROM sales WHERE status='completed' AND kind='sale' AND ts>=? AND ts<?
+      GROUP BY name ORDER BY total DESC LIMIT 60`, start, end).toArray()
+      .map((e) => ({
+        name: String(e.name || 'owner').slice(0, 80), count: Number(e.n) || 0,
+        total: Number(e.total) || 0, last_ts: Number(e.last_ts) || 0,
+      }));
     const hours = Array.from({ length: 24 }, () => 0);
     for (const h of store.sqlite.exec(`SELECT CAST(strftime('%H', (ts+10800000)/1000, 'unixepoch') AS INTEGER) AS hr,
       COALESCE(SUM(total),0) AS total FROM sales WHERE status='completed' AND kind='sale' AND ts>=? AND ts<? GROUP BY hr`, start, end).toArray()) {
@@ -492,9 +505,9 @@ export async function createAndroidRuntime({
     const total = Number(row.total) || 0;
     return {
       day, currency, sales_count: salesCount, gross: Number(row.gross) || 0, discount: Number(row.discount) || 0,
-      net: Number(row.net) || 0, vat: Number(row.vat) || 0, total, cash, card, other,
+      net: Number(row.net) || 0, vat: Number(row.vat) || 0, total, cash, card, other, cash_count: cashCount, card_count: cardCount,
       refunds, returns_count: Number(refundRows.n) || 0, expenses, items_sold: Math.round(itemsSold), cashiers,
-      avg_sale: salesCount ? Math.round(total / salesCount) : 0, hours,
+      avg_sale: salesCount ? Math.round(total / salesCount) : 0, hours, employees,
     };
   }
   async function sendDayToCloud(c, day, kind = 'manual') {

@@ -19,6 +19,7 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.regex.Pattern;
 
 // Native SQLite for the Android edition. It gives worker-local.js the same
 // synchronous SQL surface as the Windows edition (desktop/local/sqlite.js).
@@ -72,7 +73,12 @@ public class NativeDb {
                 ic.close();
             }
             return healthy;
-        } catch (Exception ignored) { return true; }
+        } catch (Exception error) {
+            // A corrupt file must be repaired from the newest backup. Other
+            // errors (for example a busy lock) do not mean the file is bad.
+            String msg = String.valueOf(error.getMessage()).toLowerCase(Locale.US);
+            return !(msg.contains("corrupt") || msg.contains("malformed") || msg.contains("not a database"));
+        }
     }
 
     private SQLiteDatabase reopenFromBackup() {
@@ -117,6 +123,36 @@ public class NativeDb {
             return String.valueOf(d);
         }
         return "'" + String.valueOf(value).replace("'", "''") + "'";
+    }
+
+    // Remove string literals, quoted names and comments. Used to find real SQL
+    // keywords, so text values like 'returning customer' are not keywords.
+    private static String stripSqlLiterals(String sql) {
+        StringBuilder out = new StringBuilder(sql.length());
+        char quote = 0;
+        boolean lineComment = false;
+        boolean blockComment = false;
+        for (int i = 0; i < sql.length(); i++) {
+            char ch = sql.charAt(i);
+            char nx = i + 1 < sql.length() ? sql.charAt(i + 1) : 0;
+            if (lineComment) {
+                if (ch == '\n') { lineComment = false; out.append('\n'); }
+                continue;
+            }
+            if (blockComment) {
+                if (ch == '*' && nx == '/') { blockComment = false; out.append(' '); i++; }
+                continue;
+            }
+            if (quote != 0) {
+                if (ch == quote) { if (nx == quote) i++; else quote = 0; }
+                continue;
+            }
+            if (ch == '\'' || ch == '"' || ch == '`') { quote = ch; out.append(' '); continue; }
+            if (ch == '-' && nx == '-') { lineComment = true; i++; continue; }
+            if (ch == '/' && nx == '*') { blockComment = true; i++; continue; }
+            out.append(ch);
+        }
+        return out.toString();
     }
 
     // Replace ? placeholders outside string literals and comments with typed SQL values.
@@ -185,7 +221,8 @@ public class NativeDb {
         String head = firstWord(bound);
         boolean returnsRows = head.equals("SELECT") || head.equals("PRAGMA") || head.equals("WITH")
                 || head.equals("EXPLAIN") || head.equals("VALUES")
-                || bound.toUpperCase(Locale.US).contains("RETURNING");
+                || Pattern.compile("\\bRETURNING\\b", Pattern.CASE_INSENSITIVE)
+                        .matcher(stripSqlLiterals(bound)).find();
         if (returnsRows) {
             Cursor c = db.rawQuery(bound, null);
             try {
