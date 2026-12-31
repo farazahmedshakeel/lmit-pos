@@ -132,16 +132,22 @@
     }
   } catch (error) { /* ignore */ }
   // Detect missing flex gap (Chrome < 84) so CSS can fall back to margins.
+  // Measure real item positions: some Chromium builds know the gap property
+  // for grids but ignore it on flex containers.
   try {
+    var host = document.body || document.documentElement;
     var probe = document.createElement('div');
-    probe.style.display = 'flex';
-    probe.style.gap = '10px';
-    probe.innerHTML = '<span></span><span></span>';
-    document.documentElement.appendChild(probe);
-    var cs = window.getComputedStyle(probe);
-    var gap = cs.gap || cs.columnGap || '';
-    document.documentElement.removeChild(probe);
-    if (gap !== '10px') document.documentElement.classList.add('no-flex-gap');
+    probe.style.cssText = 'display:flex;flex-direction:row;gap:10px;column-gap:10px;position:absolute;left:-9999px;top:0;visibility:hidden;width:100px;height:2px;margin:0;padding:0;border:0;';
+    var first = document.createElement('span');
+    first.style.cssText = 'display:block;flex:0 0 10px;width:10px;height:2px;margin:0;padding:0;border:0;';
+    var second = document.createElement('span');
+    second.style.cssText = first.style.cssText;
+    probe.appendChild(first);
+    probe.appendChild(second);
+    host.appendChild(probe);
+    var distance = second.getBoundingClientRect().left - first.getBoundingClientRect().left;
+    host.removeChild(probe);
+    if (!(distance >= 19)) document.documentElement.classList.add('no-flex-gap');
   } catch (error) { /* ignore */ }
   // Early device-class hint for CSS, refined later by the Android bootstrap.
   try {

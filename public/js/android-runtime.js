@@ -774,8 +774,11 @@ export async function createAndroidRuntime({
       const account = store.pos.getSetting('account');
       const identifier = String(body.identifier || '').trim().toLowerCase();
       const password = String(body.password || '');
-      const emailOk = !account?.email || !identifier || identifier === String(account.email).toLowerCase();
-      let ok = !!account?.pass && emailOk && !!password && await store.pos.verifyPassword(password, account.pass);
+      // On Android an account without an email is a stale/default local account.
+      // It cannot unlock with the old local password; cloud sign-in must replace it.
+      const hasEmail = !!String(account?.email || '').trim();
+      const emailOk = !hasEmail || !identifier || identifier === String(account.email).toLowerCase();
+      let ok = hasEmail && !!account?.pass && emailOk && !!password && await store.pos.verifyPassword(password, account.pass);
       if (!ok && identifier.includes('@') && password) ok = await onlineOwnerLogin(identifier, password);
       if (!ok) {
         unlockFails++;
@@ -799,7 +802,8 @@ export async function createAndroidRuntime({
       return jsonRes({ connected: !!(c.base && c.cookie), url: c.storeUrl || c.base || '', email: c.email || '', lastSyncAt: c.lastSyncAt || 0, lastDay: c.lastDay || '', error: c.lastSyncError || '' });
     }
     if (url.pathname === '/local-cloud/enrol' && method === 'POST') {
-      if (store.pos.hasAccount()) return jsonRes({ error: { code: 'already_setup', message: 'This device already has an account. Sign in.' } }, 409);
+      const existing = store.pos.getSetting('account') || {};
+      if (store.pos.hasAccount() && String(existing.email || '').trim()) return jsonRes({ error: { code: 'already_setup', message: 'This device already has an account. Sign in.' } }, 409);
       const body = readBody();
       let base = '', storeUrl = '';
       try { const links = cloudEndpoints(body.url); base = links.apiBase; storeUrl = links.storeUrl; }
