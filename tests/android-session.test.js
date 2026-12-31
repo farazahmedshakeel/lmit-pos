@@ -52,15 +52,23 @@ test('Android local runtime keeps the session after the browser drops the Cookie
     }
   };
   let runtime;
+  let online = true;
   try {
     runtime = await createAndroidRuntime({
       bridge, PosClass: Pos, origin: 'https://pos.local', storage,
-      requestNative: async () => ({ failed: true, error: 'offline' }),
+      requestNative: async (kind, payload) => {
+        const url = String(payload?.url || '');
+        if (online && /google\.com\/generate_204|cloudflare\.com\/cdn-cgi\/trace|msftconnecttest/.test(url)) {
+          return { ok: true, status: 204, statusText: 'No Content', headers: {}, setCookies: [], body: '' };
+        }
+        return { failed: true, error: 'offline' };
+      },
       startTimers: false, onlineLock: true,
     });
     runtime.store.pos.setSetting('account', {
       pass: await runtime.store.pos.hashPassword('secret123'), email: 'a@b.com',
     });
+    runtime._setLastOnlineAtForTest(Date.now());
     const call = async (method, url, body, csrf) => {
       const res = await runtime.fetch(url, {
         method,
@@ -112,6 +120,31 @@ test('Android local runtime keeps the session after the browser drops the Cookie
     r = await call('GET', '/api/products', undefined, csrf);
     assert.equal(r.status, 401);
     assert.equal(r.data.error.code, 'unauthorized');
+
+    // The APK rejects every sign-in while offline.
+    online = false;
+    r = await call('POST', '/api/login', { identifier: 'a@b.com', secret: 'secret123' });
+    assert.equal(r.status, 503);
+    assert.equal(r.data.error.code, 'offline');
+    online = true;
+
+    // Signing in while online starts a new 3-day period.
+    r = await call('POST', '/api/login', { identifier: 'a@b.com', secret: 'secret123' });
+    assert.equal(r.status, 200);
+    assert.ok(Date.now() - runtime.licenceInfo().lastOnlineAt < 60_000, 'online login resets the 3-day timer');
+
+    // After 3 days the app locks and needs an online sign-in again.
+    runtime._setLastOnlineAtForTest(Date.now() - 4 * 86400_000);
+    r = await call('GET', '/api/state');
+    assert.equal(r.status, 423);
+    assert.equal(r.data.error.code, 'licence_locked');
+    online = false;
+    let unlock = await runtime.fetch('/local-licence/unlock', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ identifier: 'a@b.com', password: 'secret123' }) });
+    assert.equal(unlock.status, 503, 'the lock cannot be cleared offline');
+    online = true;
+    unlock = await runtime.fetch('/local-licence/unlock', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ identifier: 'a@b.com', password: 'secret123' }) });
+    assert.equal(unlock.status, 200);
+    assert.equal(runtime.licenceLocked(), false);
   } finally {
     globalThis.Request = RealRequest;
     globalThis.Response = RealResponse;

@@ -263,7 +263,11 @@ public class NativeDb {
             OutputStreamWriter out = new OutputStreamWriter(new FileOutputStream(tmp), StandardCharsets.UTF_8);
             try { out.write(content == null ? "" : content); } finally { out.close(); }
             if (f.exists()) f.delete();
-            return tmp.renameTo(f) || tmp.exists();
+            if (tmp.renameTo(f)) return true;
+            // Some file systems fail the rename. Copy the finished file instead.
+            copyFile(tmp, f);
+            try { tmp.delete(); } catch (Exception ignored) { }
+            return f.exists();
         } catch (Exception e) { return false; }
     }
 

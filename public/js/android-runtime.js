@@ -224,7 +224,8 @@ export async function createAndroidRuntime({
 
   // ---------- 3-day online sign-in lock (same rules as the Windows app) ----------
   const onlineFile = 'licence/online.json';
-  let lastOnlineAt = Date.now();
+  // No saved online sign-in yet: a restored account must sign in online first.
+  let lastOnlineAt = 0;
   { const saved = readJsonFile(onlineFile); if (Number(saved?.lastOnlineAt) > 0) lastOnlineAt = Number(saved.lastOnlineAt); }
   let lastOnlineCheck = 0;
   let onlineNow = true;
@@ -716,6 +717,14 @@ export async function createAndroidRuntime({
         return jsonRes({ error: { code: 'invalid', message: 'Enter your email (or employee name) and your password or PIN.' } }, 400);
       }
     }
+    // Nobody can sign in on the APK without internet. After sign-in the app
+    // works offline for three days, then it asks for an online sign-in again.
+    if (lock && method === 'POST' && path === '/api/login') {
+      const online = (await checkInternet(true)).online;
+      if (!online) {
+        return jsonRes({ error: { code: 'offline', message: 'No internet connection. Connect to the internet to sign in.' } }, 503);
+      }
+    }
     const request = new Request(origin + url.pathname + url.search, { method, headers, body });
     const runRoute = async (req) => {
       try { return await store.pos.route(req, new URL(req.url), path); }
@@ -747,6 +756,11 @@ export async function createAndroidRuntime({
           for (const line of (response && response._snsCookies) || []) applyCookieHeader(line);
         }
       }
+    }
+    // A successful sign-in happened while online, so it starts a new 3-day period.
+    if (method === 'POST' && path === '/api/login' && response.ok) {
+      lastOnlineAt = Date.now();
+      saveOnline();
     }
     if (method === 'POST' && response.ok && /^\/api\/(sales|returns)(\/|$)/.test(path)) {
       const cloud = readCloud();

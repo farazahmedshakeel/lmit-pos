@@ -1844,6 +1844,7 @@ function renderAuth() {
       state.dataReady = true;
       render();
     } catch (e) {
+      if (e && e.code === 'licence_locked') { renderLicenceLock(); return; }
       const relink = desktop ? link : '';
       if (e && e.code === 'bad_credentials' && ident.includes('@') && relink) {
         try {

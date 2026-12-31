@@ -58,17 +58,24 @@ public class NativeHttp {
             }
             int status = conn.getResponseCode();
             String statusText = conn.getResponseMessage() == null ? "" : conn.getResponseMessage();
-            InputStream stream = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
-            if (stream == null) stream = conn.getInputStream();
-            String encoding = conn.getContentEncoding();
-            if (encoding != null && encoding.toLowerCase().contains("gzip")) stream = new GZIPInputStream(stream);
-            ByteArrayOutputStream buf = new ByteArrayOutputStream();
-            try {
-                byte[] chunk = new byte[16 * 1024];
-                int n;
-                while ((n = stream.read(chunk)) > 0) buf.write(chunk, 0, n);
-            } finally { try { stream.close(); } catch (Exception ignored) { } }
-            String text = new String(buf.toByteArray(), StandardCharsets.UTF_8);
+            InputStream stream = status >= 400 ? conn.getErrorStream() : null;
+            if (stream == null) {
+                // An error response can have no body. Do not call getInputStream
+                // for it: that throws and hides the real HTTP status.
+                try { stream = conn.getInputStream(); } catch (Exception ignored) { stream = null; }
+            }
+            String text = "";
+            if (stream != null) {
+                try {
+                    String encoding = conn.getContentEncoding();
+                    if (encoding != null && encoding.toLowerCase().contains("gzip")) stream = new GZIPInputStream(stream);
+                    ByteArrayOutputStream buf = new ByteArrayOutputStream();
+                    byte[] chunk = new byte[16 * 1024];
+                    int n;
+                    while ((n = stream.read(chunk)) > 0) buf.write(chunk, 0, n);
+                    text = new String(buf.toByteArray(), StandardCharsets.UTF_8);
+                } finally { try { stream.close(); } catch (Exception ignored) { } }
+            }
             JSONObject headerOut = new JSONObject();
             JSONArray cookies = new JSONArray();
             Map<String, List<String>> fields = conn.getHeaderFields();
