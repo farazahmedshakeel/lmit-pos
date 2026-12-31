@@ -815,7 +815,7 @@ export async function createAndroidRuntime({
       // On Android an account without an email is a stale/default local account.
       // It cannot unlock with the old local password; cloud sign-in must replace it.
       const hasEmail = !!String(account?.email || '').trim();
-      const emailOk = !hasEmail || !identifier || identifier === String(account.email).toLowerCase();
+      const emailOk = !hasEmail || identifier === String(account.email).toLowerCase();
       let ok = hasEmail && !!account?.pass && emailOk && !!password && await store.pos.verifyPassword(password, account.pass);
       if (!ok && identifier.includes('@') && password) ok = await onlineOwnerLogin(identifier, password);
       if (!ok) {

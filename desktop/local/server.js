@@ -541,6 +541,7 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       const list = connectorCatalog();
       const hash = catalogHash(list);
       if (hash === connectorLastPushHash) return;
+      let allSent = connectorPeers.length > 0;
       for (const peerUrl of connectorPeers) {
         try {
           const headers = { 'content-type': 'application/json' };
@@ -548,9 +549,12 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
           if (scfg.secret) headers['x-connector-secret'] = scfg.secret;
           const r = await connectorFetch(peerUrl.replace(/\/$/, '') + '/local-connector/products', { method: 'POST', headers, body: JSON.stringify({ products: list }) });
           if (r.ok) connectorLastSyncAt = Date.now();
-        } catch { /* retry later */ }
+          else allSent = false;
+        } catch { allSent = false; }
       }
-      connectorLastPushHash = hash;
+      // Remember the hash only after every peer took the list. A failed push
+      // tries again on the next tick instead of waiting for a catalogue change.
+      if (allSent) connectorLastPushHash = hash;
     } else if (cfg.role === 'cashier') {
       // find an inventory peer: prefer discovered
       const peerUrl = connectorPeers[0];
@@ -709,7 +713,7 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       const account = store.pos.getSetting('account');
       const identifier = String(body.identifier || '').trim().toLowerCase();
       const password = String(body.password || '');
-      const emailOk = !account?.email || !identifier || identifier === String(account.email).toLowerCase();
+      const emailOk = !account?.email || identifier === String(account.email).toLowerCase();
       let ok = !!account?.pass && emailOk && password && await store.pos.verifyPassword(password, account.pass);
       // The platform admin can reset the online owner password. If the local
       // password is stale, accept the new online password and update this computer.

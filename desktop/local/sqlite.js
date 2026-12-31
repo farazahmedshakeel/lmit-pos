@@ -38,6 +38,27 @@ function splitStatements(text) {
   return out;
 }
 
+// Remove string literals, quoted names and comments so SQL keywords are found
+// only in real SQL. Text values like 'returning customer' are not keywords.
+function stripSqlLiterals(sql) {
+  let out = '';
+  let quote = '';
+  let lineComment = false;
+  let blockComment = false;
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i];
+    const nx = sql[i + 1];
+    if (lineComment) { if (ch === '\n') { lineComment = false; out += '\n'; } continue; }
+    if (blockComment) { if (ch === '*' && nx === '/') { blockComment = false; out += ' '; i++; } continue; }
+    if (quote) { if (ch === quote) { if (nx === quote) i++; else quote = ''; } continue; }
+    if (ch === "'" || ch === '"' || ch === '`') { quote = ch; out += ' '; continue; }
+    if (ch === '-' && nx === '-') { lineComment = true; i++; continue; }
+    if (ch === '/' && nx === '*') { blockComment = true; i++; continue; }
+    out += ch;
+  }
+  return out;
+}
+
 export async function openSqlite(file) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   let db;
@@ -80,8 +101,10 @@ export async function openSqlite(file) {
       db.exec(one);
       return { toArray: () => [] };
     }
-    const first = one.split(/\s+/)[0].toUpperCase();
-    const returnsRows = ['SELECT', 'PRAGMA', 'WITH', 'EXPLAIN', 'VALUES'].includes(first) || /\bRETURNING\b/i.test(one);
+    const clean = stripSqlLiterals(one);
+    const firstMatch = /^\s*([A-Za-z_]+)/.exec(clean);
+    const first = (firstMatch ? firstMatch[1] : '').toUpperCase();
+    const returnsRows = ['SELECT', 'PRAGMA', 'WITH', 'EXPLAIN', 'VALUES'].includes(first) || /\bRETURNING\b/i.test(clean);
     if (returnsRows) {
       const rows = stmt.all(...args);
       return { toArray: () => rows };
