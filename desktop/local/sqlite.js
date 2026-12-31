@@ -106,8 +106,17 @@ export async function openSqlite(file) {
     const first = (firstMatch ? firstMatch[1] : '').toUpperCase();
     const returnsRows = ['SELECT', 'PRAGMA', 'WITH', 'EXPLAIN', 'VALUES'].includes(first) || /\bRETURNING\b/i.test(clean);
     if (returnsRows) {
-      const rows = stmt.all(...args);
-      return { toArray: () => rows };
+      try {
+        const rows = stmt.all(...args);
+        return { toArray: () => rows };
+      } catch (error) {
+        // A statement such as WITH ... UPDATE can carry no RETURNING rows.
+        if (/does not return data|no result/i.test(String(error?.message || ''))) {
+          stmt.run(...args);
+          return { toArray: () => [] };
+        }
+        throw error;
+      }
     }
     try {
       stmt.run(...args);

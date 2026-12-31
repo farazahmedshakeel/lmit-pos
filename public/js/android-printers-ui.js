@@ -279,16 +279,26 @@ export function initAndroidPrintersUI({ state, esc, toast, openModal, closeModal
       ? builtList.map((p) => `<option value="${esc(p.id)}">${esc(p.displayName || p.name)}</option>`).join('')
       : `<option value="">${L('لا توجد طابعة مدمجة مكتشفة', 'No built-in printer detected')}</option>`;
     const btNote = $('apr-bt-note');
+    const waitForBluetoothPermission = async () => {
+      const started = Date.now();
+      while (Date.now() - started < 60000) {
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        const bt = await AP.pairedBluetoothDevices();
+        if (bt && bt.permission !== false) return true;
+      }
+      return false;
+    };
     const loadBluetooth = async () => {
       btSel.innerHTML = `<option value="">${L('جار القراءة...', 'Reading...')}</option>`;
       const bt = await AP.pairedBluetoothDevices();
       btNote.hidden = false;
       if (bt.permission === false || !bt.ok && bt.permission !== undefined) {
         btSel.innerHTML = `<option value="">${L('إذن البلوتوث مطلوب', 'Bluetooth permission needed')}</option>`;
-        btNote.innerHTML = `<div class="chev-text"><b>${L('إذن البلوتوث', 'Bluetooth permission')}</b><p>${L('اسمح بالوصول إلى الأجهزة القريبة ثم اضغط الزر.', 'Allow nearby devices, then tap the button.')}</p><button class="btn line sm" id="apr-bt-allow">${L('السماح للبلوتوث', 'Allow Bluetooth')}</button></div>`;
-        $('apr-bt-allow')?.addEventListener('click', async () => {
+        btNote.innerHTML = `<div class="chev-text"><b>${L('إذن البلوتوث', 'Bluetooth permission')}</b><p>${L('اسمح بالوصول إلى الأجهزة القريبة ثم اضغط الزر.', 'Allow nearby devices, then tap the button.')}</p><button class="btn line sm" id="apr-bt-allow-modal">${L('السماح للبلوتوث', 'Allow Bluetooth')}</button></div>`;
+        $('apr-bt-allow-modal')?.addEventListener('click', async () => {
           await AP.ensureBluetoothPermission();
-          setTimeout(() => { loadBluetooth(); if (!$('apr-cancel')) refresh(); }, 1300);
+          await waitForBluetoothPermission();
+          if ($('apr-cancel')) await loadBluetooth();
         });
         return;
       }
@@ -437,7 +447,13 @@ export function initAndroidPrintersUI({ state, esc, toast, openModal, closeModal
     document.getElementById('apr-add-btn')?.addEventListener('click', () => openAddModal(null));
     document.getElementById('apr-bt-allow')?.addEventListener('click', async () => {
       await AP.ensureBluetoothPermission();
-      setTimeout(() => refresh(), 1400);
+      const started = Date.now();
+      while (Date.now() - started < 60000) {
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        const bt = await AP.pairedBluetoothDevices();
+        if (bt && bt.permission !== false) break;
+      }
+      refresh();
     });
     document.getElementById('apr-clear-log')?.addEventListener('click', () => { AP.clearLog(); render(); });
     document.querySelectorAll('[data-apr-add]').forEach((b) => b.addEventListener('click', () => {

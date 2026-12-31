@@ -323,7 +323,7 @@ public class NativeDb {
         return out;
     }
 
-    private static void copyFile(File from, File to) {
+    private static boolean copyFile(File from, File to) {
         try {
             File parent = to.getParentFile();
             if (parent != null && !parent.exists()) parent.mkdirs();
@@ -335,9 +335,24 @@ public class NativeDb {
                     int n;
                     while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
                     out.flush();
+                    try { out.getFD().sync(); } catch (Exception ignored) { }
                 } finally { out.close(); }
             } finally { in.close(); }
-        } catch (Exception ignored) { }
+            return true;
+        } catch (Exception ignored) { return false; }
+    }
+
+    // Write every WAL page into the main file before a backup copy. Use a query
+    // because PRAGMA wal_checkpoint returns rows.
+    private void checkpoint() {
+        Cursor c = null;
+        try {
+            c = db.rawQuery("PRAGMA wal_checkpoint(FULL)", null);
+            if (c != null) c.moveToFirst();
+        } catch (Exception ignored) {
+        } finally {
+            try { if (c != null) c.close(); } catch (Exception ignored) { }
+        }
     }
 
     private void deleteSidecars() {
@@ -353,13 +368,17 @@ public class NativeDb {
             if (clean.isEmpty()) return false;
             if (!clean.endsWith(".sqlite")) clean += ".sqlite";
             File target = new File(backupsDir(), clean);
-            try { db.execSQL("PRAGMA wal_checkpoint(FULL)"); } catch (Exception ignored) { }
-            copyFile(dbFile, target);
+            checkpoint();
+            boolean copied = copyFile(dbFile, target);
+            if (!copied || !target.exists() || target.length() <= 0) {
+                try { target.delete(); } catch (Exception ignored) { }
+                return false;
+            }
             List<File> all = listBackups();
             for (int i = BACKUP_KEEP; i < all.size(); i++) {
                 try { all.get(i).delete(); } catch (Exception ignored) { }
             }
-            return target.exists() && target.length() > 0;
+            return true;
         } catch (Exception e) { return false; }
     }
 

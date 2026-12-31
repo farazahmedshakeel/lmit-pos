@@ -199,7 +199,15 @@ public class HtmlPrinter {
                         });
                     }
                     private void scheduleRender(double rawHeight) {
-                        double cssHeight = Math.min(rawHeight + 2, MAX_CSS_HEIGHT + 2);
+                        // Never cut a long document silently; the missing lines would
+                        // be lost from the paper copy. Ask for the system print service.
+                        if (rawHeight + 2 > MAX_CSS_HEIGHT + 2) {
+                            done[0] = true;
+                            fail(activity, id, "This document is too long to print directly. Choose the system print service for reports.");
+                            cleanup(root, holder, wv);
+                            return;
+                        }
+                        double cssHeight = rawHeight + 2;
                         handler.postDelayed(new Runnable() {
                             @Override public void run() {
                                 if (done[0]) return;
