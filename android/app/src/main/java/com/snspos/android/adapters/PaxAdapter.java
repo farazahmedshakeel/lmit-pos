@@ -76,6 +76,14 @@ public class PaxAdapter extends BuiltInAdapter {
             } catch (Throwable error) {
                 return message(error);
             }
+            try {
+                int status = p.getStatus();
+                if (status == 2) return "The printer is out of paper. Load paper and try again.";
+                if (status == 8) return "The printer is too hot. Wait a moment and try again.";
+                if (status == 9) return "The printer voltage is too low. Check the power.";
+                if (status == 4 || status == -4) return "The printer has an error.";
+                if (status == -2) return "This job is too large for the PAX printer.";
+            } catch (Throwable ignored) { /* status check is best effort */ }
             for (Bitmap page : pages) {
                 try {
                     Bitmap img = EscPos.scaleToWidth(page, Math.min(dots, page.getWidth()));
@@ -89,6 +97,18 @@ public class PaxAdapter extends BuiltInAdapter {
                 if (rc != 0) return "The PAX printer could not print this job (code " + rc + "). Check the paper.";
             } catch (Throwable error) {
                 return message(error);
+            }
+            // start() only starts the print. Wait until the printer is ready again
+            // so the paper is not cut while the receipt is still printing.
+            long deadline = System.currentTimeMillis() + 30000;
+            while (System.currentTimeMillis() < deadline) {
+                int status;
+                try { status = p.getStatus(); } catch (Throwable ignored) { break; }
+                if (status == 0) break;
+                if (status == 2) return "The printer is out of paper. Load paper and try again.";
+                if (status == 8) return "The printer is too hot. Wait a moment and try again.";
+                if (status == 4 || status == -4 || status == -2) return "The printer stopped before the job finished.";
+                try { Thread.sleep(100); } catch (InterruptedException ignored) { break; }
             }
             if (cut) {
                 try { p.cutPaper(0); } catch (Throwable ignored) { }

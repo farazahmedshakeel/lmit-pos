@@ -658,7 +658,7 @@ export async function createAndroidRuntime({
     const prev = readCloud();
     const sameStore = prev.base === base;
     const c = {
-      ...prev, base, storeUrl, email: String(email || '').trim(), cookie, csrf: csrf || '',
+      ...prev, base, storeUrl, email: String(email || '').trim().toLowerCase(), cookie, csrf: csrf || '',
       setupSynced: !!setupSynced, settingsPush: false, lastSyncError: '',
       ...(sameStore ? {} : { sentDays: {}, lastDay: '', lastSyncAt: 0 }),
     };

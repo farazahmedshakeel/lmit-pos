@@ -45,7 +45,9 @@ function resolveDataDir() {
   if (process.env.SNS_DATA_DIR) return process.env.SNS_DATA_DIR;
   const candidates = [];
   if (process.platform === 'win32') {
-    const folder = isTest ? 'SnS PoS Test' : 'SnS PoS';
+    // Each edition keeps its own database and backups, so the admin app can
+    // never open or restore the shop computer's live data by accident.
+    const folder = isAdmin ? 'SnS PoS Admin' : isTest ? 'SnS PoS Test' : 'SnS PoS';
     candidates.push(path.join(process.env.ProgramData || 'C:\\ProgramData', folder));
   }
   candidates.push(path.join(app.getPath('userData'), 'data'));

@@ -1263,7 +1263,7 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     // online settings; it only starts sending settings after the owner saves a
     // settings change on this computer.
     const c = {
-      ...prev, base, storeUrl, email: String(email || '').trim(), cookie, csrf: csrf || '',
+      ...prev, base, storeUrl, email: String(email || '').trim().toLowerCase(), cookie, csrf: csrf || '',
       setupSynced: !!setupSynced, settingsPush: false, lastSyncError: '',
       ...(sameStore ? {} : { sentDays: {}, lastDay: '', lastSyncAt: 0 }),
     };

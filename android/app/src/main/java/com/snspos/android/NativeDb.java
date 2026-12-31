@@ -218,31 +218,46 @@ public class NativeDb {
         catch (Exception e) { params = new JSONArray(); }
         String bound = bindSql(text, params);
         JSONArray rows = new JSONArray();
-        String head = firstWord(bound);
+        // Find keywords only in real SQL. Leading comments and text values such
+        // as 'returning customer' must not change how the statement runs.
+        String clean = stripSqlLiterals(bound);
+        String head = firstWord(clean);
+        boolean hasReturning = Pattern.compile("\\bRETURNING\\b", Pattern.CASE_INSENSITIVE)
+                .matcher(clean).find();
         boolean returnsRows = head.equals("SELECT") || head.equals("PRAGMA") || head.equals("WITH")
-                || head.equals("EXPLAIN") || head.equals("VALUES")
-                || Pattern.compile("\\bRETURNING\\b", Pattern.CASE_INSENSITIVE)
-                        .matcher(stripSqlLiterals(bound)).find();
+                || head.equals("EXPLAIN") || head.equals("VALUES") || hasReturning;
         if (returnsRows) {
-            Cursor c = db.rawQuery(bound, null);
             try {
-                String[] names = c.getColumnNames();
-                int n = names.length;
-                while (c.moveToNext()) {
-                    JSONObject row = new JSONObject();
-                    for (int i = 0; i < n; i++) {
-                        int type = c.getType(i);
-                        Object value;
-                        if (type == Cursor.FIELD_TYPE_NULL) value = JSONObject.NULL;
-                        else if (type == Cursor.FIELD_TYPE_INTEGER) value = c.getLong(i);
-                        else if (type == Cursor.FIELD_TYPE_FLOAT) value = c.getDouble(i);
-                        else if (type == Cursor.FIELD_TYPE_BLOB) value = Base64.encodeToString(c.getBlob(i), Base64.NO_WRAP);
-                        else value = c.getString(i);
-                        row.put(names[i], value);
+                Cursor c = db.rawQuery(bound, null);
+                try {
+                    String[] names = c.getColumnNames();
+                    int n = names.length;
+                    while (c.moveToNext()) {
+                        JSONObject row = new JSONObject();
+                        for (int i = 0; i < n; i++) {
+                            int type = c.getType(i);
+                            Object value;
+                            if (type == Cursor.FIELD_TYPE_NULL) value = JSONObject.NULL;
+                            else if (type == Cursor.FIELD_TYPE_INTEGER) value = c.getLong(i);
+                            else if (type == Cursor.FIELD_TYPE_FLOAT) value = c.getDouble(i);
+                            else if (type == Cursor.FIELD_TYPE_BLOB) value = Base64.encodeToString(c.getBlob(i), Base64.NO_WRAP);
+                            else value = c.getString(i);
+                            row.put(names[i], value);
+                        }
+                        rows.put(row);
                     }
-                    rows.put(row);
+                } finally { c.close(); }
+            } catch (Throwable queryError) {
+                // A statement such as WITH ... UPDATE can carry no RETURNING rows.
+                String msg = String.valueOf(queryError.getMessage()).toLowerCase(Locale.US);
+                if (head.equals("WITH") && !hasReturning
+                        && (msg.contains("does not return data") || msg.contains("no result")
+                        || msg.contains("query or rawquery") || msg.contains("not a query"))) {
+                    db.execSQL(bound);
+                    return rows.toString();
                 }
-            } finally { c.close(); }
+                throw queryError;
+            }
         } else {
             db.execSQL(bound);
         }

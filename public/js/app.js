@@ -1684,6 +1684,9 @@ function renderLicenceLock(force = false) {
   // that is already on screen unless the user asked to redraw it.
   if (!force && document.getElementById('ll-form')) return;
   const ar = state.lang === 'ar';
+  let lockEmail = '';
+  try { lockEmail = localStorage.getItem('pos_login_email') || ''; } catch { /* ignore */ }
+  lockEmail = (state.cloudInfo && state.cloudInfo.email) || lockEmail;
   $app.innerHTML = `
     <div class="login-wrap"><div class="login-box">
       <img class="login-logo" src="/brand/social/sns-pos-primary-horizontal-trim.png" alt="SnS POS" width="938" height="585">
@@ -1691,7 +1694,7 @@ function renderLicenceLock(force = false) {
       <p class="muted">${ar ? 'مرّ أكثر من ثلاثة أيام منذ آخر تسجيل دخول عبر الإنترنت. اتصل بالإنترنت ثم سجّل الدخول للمتابعة.' : 'More than three days have passed since the last online sign-in. Connect to the internet, then sign in to continue.'}</p>
       <div class="err" id="ll-err" hidden></div>
       <form id="ll-form">
-        <input type="email" id="ll-email" autocomplete="email" dir="ltr" placeholder="${ar ? 'البريد الإلكتروني' : 'Email'}" required>
+        <input type="email" id="ll-email" autocomplete="email" dir="ltr" placeholder="${ar ? 'البريد الإلكتروني' : 'Email'}" value="${esc(lockEmail)}" required>
         <input type="password" id="ll-pass" autocomplete="current-password" placeholder="${ar ? 'كلمة المرور' : 'Password'}" required>
         <button class="btn brass" style="width:100%">${ar ? 'تسجيل الدخول والمتابعة' : 'Sign in and continue'}</button>
       </form>
@@ -1774,7 +1777,7 @@ function renderAuth() {
       <form id="auth-form">
         ${enrol ? `<input type="url" id="enrol-url" dir="ltr" placeholder="${L('رابط المتجر (https://.../s/store)', 'Store link (https://.../s/store)')}" value="${esc(savedLink)}" required>` : ''}
         ${!enrol && desktop ? `<input type="url" id="auth-url" dir="ltr" placeholder="${L('رابط المتجر (مطلوب إذا لم يكن الجهاز مربوطاً)', 'Store link (needed if this computer is not linked)')}" value="${esc(savedLink)}"${android ? ' required' : ''}>` : ''}
-        <input type="${enrol ? 'email' : 'text'}" id="auth-ident" autocomplete="${enrol ? 'email' : 'username'}" dir="ltr" placeholder="${enrol ? t('email') : t('login_ident')}" value="${enrol ? '' : esc(savedEmail)}"${enrol || android ? ' required' : ''}>
+        <input type="${enrol ? 'email' : 'text'}" id="auth-ident" autocomplete="${enrol ? 'email' : 'username'}" dir="ltr" placeholder="${enrol ? t('email') : t('login_ident')}" value="${esc(savedEmail)}"${enrol || android ? ' required' : ''}>
         <input type="password" id="auth-pass" autocomplete="current-password" placeholder="${enrol ? t('password') : t('password_or_pin')}" required>
         <button class="btn brass" style="width:100%">${enrol ? L('تسجيل الدخول ومتابعة', 'Sign in and continue') : t('login_title')}</button>
       </form>
