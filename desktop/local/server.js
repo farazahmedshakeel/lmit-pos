@@ -473,8 +473,13 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
 
   async function handleConnector(req, res, url) {
     const send = (status, data) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(data)); };
+    // The shared secret protects product data between computers. The local
+    // settings screen also calls /status and /config from the same origin, so
+    // those two routes must stay usable after a secret is saved; otherwise the
+    // owner cannot read the status or turn the connector off again.
     const cfgAuth = readConnector();
-    if (cfgAuth.secret) {
+    const needsSecret = url.pathname === '/local-connector/products';
+    if (needsSecret && cfgAuth.secret) {
       const supplied = String(req.headers['x-connector-secret'] || '');
       if (supplied !== cfgAuth.secret) { send(401, { error: 'bad or missing connector secret' }); return true; }
     }

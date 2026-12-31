@@ -1601,7 +1601,7 @@ export class Pos extends DurableObject {
             ? false
             : given === accountEmail || given === accountUser;
           if (identityMatches && (await ownerPasswordOk())) ok = true;
-          else if (looksLikeEmail && !accountEmail && (await ownerPasswordOk())) {
+          else if (looksLikeEmail && !accountEmail && this.env.ANDROID !== '1' && (await ownerPasswordOk())) {
             // Old accounts created before emails existed: accept the password once,
             // so the owner can still get in and set an email in Settings.
             ok = true;
@@ -1619,7 +1619,7 @@ export class Pos extends DurableObject {
             // Once an email is on file it is part of the owner sign-in.
             throw { status: 401, code: 'bad_credentials', message: 'PIN or password is not correct.' };
           }
-          ok = await ownerPasswordOk();
+          if (this.env.ANDROID !== '1') ok = await ownerPasswordOk();
         }
       }
       if (!ok) throw {
@@ -1680,7 +1680,7 @@ export class Pos extends DurableObject {
       if (!businessCategory) businessCategory = (this.getSetting('tenant_meta') || {}).category || '';
       return json({
         needsSetup: false,
-        needsEnrolment: this.env.LOCAL_POS === '1' && !this.hasAccount(),
+        needsEnrolment: this.env.LOCAL_POS === '1' && (!this.hasAccount() || (this.env.ANDROID === '1' && !String((this.getSetting('account') || {}).email || '').trim())),
         invitedEmail: '',
         needsOnboarding: fresh,
         authed: !!user,
