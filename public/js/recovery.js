@@ -4,9 +4,9 @@
 // the sale completes. Totals are always recalculated from current product data
 // when the draft is resumed, and the server remains the source of truth at checkout.
 
-const KEY = 'pos_tx_draft';
+const DEFAULT_KEY = 'pos_tx_draft';
 
-export function initRecovery({ state, render, openModal, closeModal, toast, sar, money, esc }) {
+export function initRecovery({ state, render, openModal, closeModal, toast, sar, money, esc, key = DEFAULT_KEY }) {
   let timer = null;
   let last = '';
   const ar = () => state.lang === 'ar';
@@ -33,12 +33,12 @@ export function initRecovery({ state, render, openModal, closeModal, toast, sar,
     if (!state.authed || !state.dataReady) return;
     try {
       const hasSale = state.cart.length || state.cartNote || state.cartCustomer || state.cartDiscount || state.cartPaid;
-      if (!hasSale) { localStorage.removeItem(KEY); last = ''; return; }
+      if (!hasSale) { localStorage.removeItem(key); last = ''; return; }
       const data = snapshot();
       const text = JSON.stringify(data);
       if (text === last) return;
       last = text;
-      localStorage.setItem(KEY, text);
+      localStorage.setItem(key, text);
     } catch { /* storage full or blocked: recovery is optional */ }
   }
 
@@ -55,12 +55,12 @@ export function initRecovery({ state, render, openModal, closeModal, toast, sar,
   }
 
   function clear() {
-    try { localStorage.removeItem(KEY); } catch { /* ignore */ }
+    try { localStorage.removeItem(key); } catch { /* ignore */ }
     last = '';
   }
 
   function readDraft() {
-    try { return JSON.parse(localStorage.getItem(KEY) || 'null'); } catch { return null; }
+    try { return JSON.parse(localStorage.getItem(key) || 'null'); } catch { return null; }
   }
 
   function offer() {

@@ -2,8 +2,14 @@
 // to the store when the connection returns. Each sale has a reference so it can never
 // be recorded twice.
 import { connectionStatus } from './friendly.js';
-const QUEUE = 'pos_offline_queue';
-const FAILED = 'pos_offline_failed';
+// Each store link keeps its own queue, so a sale queued in one store is never
+// sent to another store that is open in the same browser.
+const scope = (() => {
+  try { const m = /^\/s\/([a-z0-9][a-z0-9-]{1,40})(\/|$)/i.exec(location.pathname); return m ? `_${m[1].toLowerCase()}` : ''; }
+  catch { return ''; }
+})();
+const QUEUE = `pos_offline_queue${scope}`;
+const FAILED = `pos_offline_failed${scope}`;
 const read = (k) => { try { return JSON.parse(localStorage.getItem(k) || '[]'); } catch { return []; } };
 const write = (k, v) => localStorage.setItem(k, JSON.stringify(v));
 

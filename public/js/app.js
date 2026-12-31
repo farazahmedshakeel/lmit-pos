@@ -947,6 +947,7 @@ async function renderOnboardingLegacy() {
   document.getElementById('ob-logout').addEventListener('click', async () => {
     try { await api('POST', '/api/logout'); } catch { /* ignore */ }
     localStorage.removeItem(csrfKey); localStorage.removeItem(logoKey); localStorage.removeItem(draftKey);
+    try { recovery?.clear(); } catch { /* ignore */ }
     location.reload();
   });
   document.querySelectorAll('[data-team]').forEach((button) => button.addEventListener('click', () => {
@@ -1247,7 +1248,8 @@ async function renderOnboarding() {
   });
   document.getElementById('su-logout')?.addEventListener('click', async () => {
     try { await api('POST', '/api/logout'); } catch { /* ignore */ }
-    localStorage.removeItem(csrfKey); localStorage.removeItem(logoKey);
+    localStorage.removeItem(csrfKey); localStorage.removeItem(logoKey); localStorage.removeItem(draftKey);
+    try { recovery?.clear(); } catch { /* ignore */ }
     location.reload();
   });
   document.getElementById('su-start')?.addEventListener('click', () => go('business'));
@@ -1629,6 +1631,8 @@ function render() {
     // Signing out removes this store's saved online copy from this device.
     if (state.onlineReadOnly && onlineOpt('offline_cache')) await clearCloudCache(cloudScope());
     navigator.serviceWorker?.controller?.postMessage('clear-api'); state.authed = false; state.csrf = null; localStorage.removeItem(csrfKey); localStorage.removeItem(logoKey);
+    // A signed-out user must not leave an open cart for the next user.
+    try { localStorage.removeItem(draftKey); recovery?.clear(); } catch { /* ignore */ }
     location.reload();
   });
 }
@@ -1767,6 +1771,8 @@ function renderAuth() {
   const writeSaved = (key, value) => { try { if (value) localStorage.setItem(key, value); } catch { /* ignore */ } };
   const savedLink = (state.cloudInfo && (state.cloudInfo.url || '')) || readSaved('pos_login_link');
   const savedEmail = (state.cloudInfo && (state.cloudInfo.email || '')) || readSaved('pos_login_email');
+  // Remember the last username too, so an employee finds their name after sign out.
+  const savedIdent = readSaved('pos_login_ident') || savedEmail;
   const L = setupText;
   $app.innerHTML = `
     <div class="login-wrap"><div class="login-box">
@@ -1777,7 +1783,7 @@ function renderAuth() {
       <form id="auth-form">
         ${enrol ? `<input type="url" id="enrol-url" dir="ltr" placeholder="${L('رابط المتجر (https://.../s/store)', 'Store link (https://.../s/store)')}" value="${esc(savedLink)}" required>` : ''}
         ${!enrol && desktop ? `<input type="url" id="auth-url" dir="ltr" placeholder="${L('رابط المتجر (مطلوب إذا لم يكن الجهاز مربوطاً)', 'Store link (needed if this computer is not linked)')}" value="${esc(savedLink)}"${android ? ' required' : ''}>` : ''}
-        <input type="${enrol ? 'email' : 'text'}" id="auth-ident" autocomplete="${enrol ? 'email' : 'username'}" dir="ltr" placeholder="${enrol ? t('email') : t('login_ident')}" value="${esc(savedEmail)}"${enrol || android ? ' required' : ''}>
+        <input type="${enrol ? 'email' : 'text'}" id="auth-ident" autocomplete="${enrol ? 'email' : 'username'}" dir="ltr" placeholder="${enrol ? t('email') : t('login_ident')}" value="${esc(enrol ? savedEmail : savedIdent)}"${enrol || android ? ' required' : ''}>
         <input type="password" id="auth-pass" autocomplete="current-password" placeholder="${enrol ? t('password') : t('password_or_pin')}" required>
         <button class="btn brass" style="width:100%">${enrol ? L('تسجيل الدخول ومتابعة', 'Sign in and continue') : t('login_title')}</button>
       </form>
@@ -1807,10 +1813,12 @@ function renderAuth() {
         const data = await res.json().catch(() => ({}));
         if (data.pending) {
           if (android) { writeSaved('pos_login_link', url); writeSaved('pos_login_email', ident); }
+          writeSaved('pos_login_ident', ident);
           err.textContent = data.message || 'This new computer was sent to the platform admin for approval. After the admin accepts it, sign in again.'; err.hidden = false; button.disabled = false; return;
         }
         if (!res.ok) throw new Error(friendlyMessage({ code: data.error?.code, message: data.error?.message, status: res.status }, state.lang));
         if (android) { writeSaved('pos_login_link', url); writeSaved('pos_login_email', ident); }
+        writeSaved('pos_login_ident', ident);
         if (data.csrf) { state.csrf = data.csrf; localStorage.setItem(csrfKey, data.csrf); }
         localStorage.removeItem(logoKey);
         location.reload();
@@ -1820,6 +1828,8 @@ function renderAuth() {
     try {
       const body = ident ? { identifier: ident, secret } : { password: secret };
       const res = await api('POST', '/api/login', body);
+      // Keep the username shown next time, for the owner and employees alike.
+      writeSaved('pos_login_ident', ident);
       if (android) {
         writeSaved('pos_login_link', link);
         if (ident.includes('@')) writeSaved('pos_login_email', ident);
@@ -1858,12 +1868,14 @@ function renderAuth() {
           const data = await res.json().catch(() => ({}));
           if (data.pending) {
             if (android) { writeSaved('pos_login_link', relink); writeSaved('pos_login_email', ident); }
+            writeSaved('pos_login_ident', ident);
             err.textContent = data.message || 'This computer was sent to the platform admin for approval. After the admin accepts it, sign in again.';
             err.hidden = false;
             return;
           }
           if (!res.ok) throw new Error(friendlyMessage({ code: data.error?.code, message: data.error?.message, status: res.status }, state.lang));
           if (android) { writeSaved('pos_login_link', relink); writeSaved('pos_login_email', ident); }
+          writeSaved('pos_login_ident', ident);
           if (data.csrf) { state.csrf = data.csrf; localStorage.setItem(csrfKey, data.csrf); }
           localStorage.removeItem(logoKey);
           location.reload();
@@ -7259,7 +7271,7 @@ boot().then(() => {
   printing = initPrinting({ state, api, toast, sar, money, esc });
   printersUI = initPrintersUI({ state, api, esc, toast, openModal, closeModal, can, printing });
   alertsUI = initAlerts({ state, api, toast, openModal, closeModal, sar, can, esc, render: () => render(), navigate: (view) => { state.view = view; render(); } });
-  recovery = initRecovery({ state, render: () => render(), openModal, closeModal, toast, sar, money, esc });
+  recovery = initRecovery({ state, render: () => render(), openModal, closeModal, toast, sar, money, esc, key: `pos_tx_draft${tenantSlug ? `_${tenantSlug}` : ''}` });
   offline = initOffline({ state, api, toast, render: () => render(), loadData, openModal, closeModal, sar, esc });
   if (state.authed && state.dataReady && !state.onlineReadOnly) {
     printing.loadPrinters().catch(() => {});
