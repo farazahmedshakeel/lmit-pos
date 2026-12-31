@@ -705,6 +705,17 @@ export async function createAndroidRuntime({
     if (sessionCookie) headers.set('x-pos-session', sessionCookie);
     if (init.body !== undefined && init.body !== null && !headers.has('content-type')) headers.set('content-type', 'application/json');
     const body = init.body === undefined || init.body === null ? undefined : (typeof init.body === 'string' ? init.body : JSON.stringify(init.body));
+    // The APK requires sign-in credentials: an email (owner) or employee name
+    // with a password or PIN. Password-only and PIN-only login are not allowed.
+    if (method === 'POST' && path === '/api/login' && typeof body === 'string') {
+      let login = {};
+      try { login = JSON.parse(body || '{}'); } catch { login = {}; }
+      const identifier = String(login.identifier ?? login.email ?? login.username ?? login.employee ?? '').trim();
+      const secret = String(login.secret ?? login.pin ?? (typeof login.password === 'string' ? login.password : ''));
+      if (!identifier || !secret) {
+        return jsonRes({ error: { code: 'invalid', message: 'Enter your email (or employee name) and your password or PIN.' } }, 400);
+      }
+    }
     const request = new Request(origin + url.pathname + url.search, { method, headers, body });
     const runRoute = async (req) => {
       try { return await store.pos.route(req, new URL(req.url), path); }

@@ -74,6 +74,15 @@ test('Android local runtime keeps the session after the browser drops the Cookie
     assert.equal(r.status, 200);
     assert.equal(r.data.authed, false);
 
+    r = await call('POST', '/api/login', { password: 'secret123' });
+    assert.equal(r.status, 400, 'the APK rejects password-only login');
+
+    runtime.store.sqlite.exec('INSERT INTO employees(name,role,pin_hash,active,created_at) VALUES(?,?,?,1,?)',
+      'Mona', 'cashier', await runtime.store.pos.hashPassword('1234'), Date.now());
+    r = await call('POST', '/api/login', { identifier: 'Mona', secret: '1234' });
+    assert.equal(r.status, 200, 'an employee signs in with name and PIN');
+    await call('POST', '/api/logout', {}, r.data.csrf);
+
     r = await call('POST', '/api/login', { identifier: 'a@b.com', secret: 'secret123' });
     assert.equal(r.status, 200);
     assert.equal(r.data.ok, true);

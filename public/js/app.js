@@ -1759,7 +1759,11 @@ function renderBootFailure(detail = '', android = false) {
 function renderAuth() {
   const enrol = state.needsEnrolment;
   const desktop = !!window.snsDesktop;
-  const savedLink = (state.cloudInfo && (state.cloudInfo.url || '')) || '';
+  const android = window.snsDesktop?.platform === 'android';
+  const readSaved = (key) => { try { return localStorage.getItem(key) || ''; } catch { return ''; } };
+  const writeSaved = (key, value) => { try { if (value) localStorage.setItem(key, value); } catch { /* ignore */ } };
+  const savedLink = (state.cloudInfo && (state.cloudInfo.url || '')) || readSaved('pos_login_link');
+  const savedEmail = (state.cloudInfo && (state.cloudInfo.email || '')) || readSaved('pos_login_email');
   const L = setupText;
   $app.innerHTML = `
     <div class="login-wrap"><div class="login-box">
@@ -1768,9 +1772,9 @@ function renderAuth() {
       <p class="muted">${enrol ? L('استخدم حساب المتجر الذي أنشأه مسؤول المنصة. لا يوجد إنشاء حساب هنا.', 'Use the store account created by the platform admin. Accounts are not created here.') : t('login_sub')}</p>
       <div class="err" id="auth-err" hidden></div>
       <form id="auth-form">
-        ${enrol ? `<input type="url" id="enrol-url" dir="ltr" placeholder="${L('رابط المتجر (https://.../s/store)', 'Store link (https://.../s/store)')}" required>` : ''}
-        ${!enrol && desktop ? `<input type="url" id="auth-url" dir="ltr" placeholder="${L('رابط المتجر (مطلوب إذا لم يكن الجهاز مربوطاً)', 'Store link (needed if this computer is not linked)')}" value="${esc(savedLink)}">` : ''}
-        <input type="${enrol ? 'email' : 'text'}" id="auth-ident" autocomplete="${enrol ? 'email' : 'username'}" dir="ltr" placeholder="${enrol ? t('email') : t('login_ident')}"${enrol ? ' required' : ''}>
+        ${enrol ? `<input type="url" id="enrol-url" dir="ltr" placeholder="${L('رابط المتجر (https://.../s/store)', 'Store link (https://.../s/store)')}" value="${esc(savedLink)}" required>` : ''}
+        ${!enrol && desktop ? `<input type="url" id="auth-url" dir="ltr" placeholder="${L('رابط المتجر (مطلوب إذا لم يكن الجهاز مربوطاً)', 'Store link (needed if this computer is not linked)')}" value="${esc(savedLink)}"${android ? ' required' : ''}>` : ''}
+        <input type="${enrol ? 'email' : 'text'}" id="auth-ident" autocomplete="${enrol ? 'email' : 'username'}" dir="ltr" placeholder="${enrol ? t('email') : t('login_ident')}" value="${enrol ? '' : esc(savedEmail)}"${enrol || android ? ' required' : ''}>
         <input type="password" id="auth-pass" autocomplete="current-password" placeholder="${enrol ? t('password') : t('password_or_pin')}" required>
         <button class="btn brass" style="width:100%">${enrol ? L('تسجيل الدخول ومتابعة', 'Sign in and continue') : t('login_title')}</button>
       </form>
@@ -1781,9 +1785,15 @@ function renderAuth() {
     event.preventDefault();
     const ident = document.getElementById('auth-ident').value.trim();
     const secret = document.getElementById('auth-pass').value;
+    const link = String((document.getElementById('enrol-url') || document.getElementById('auth-url'))?.value || '').trim();
     const err = document.getElementById('auth-err');
+    if (android && (!link || !ident || !secret)) {
+      err.textContent = setupText('أدخل رابط المتجر والبريد الإلكتروني وكلمة المرور.', 'Enter the store link, email and password.');
+      err.hidden = false;
+      return;
+    }
     if (enrol) {
-      const url = document.getElementById('enrol-url').value.trim();
+      const url = link;
       const button = event.target.querySelector('button');
       button.disabled = true;
       try {
@@ -1792,8 +1802,12 @@ function renderAuth() {
           body: JSON.stringify({ url, email: ident, secret }),
         });
         const data = await res.json().catch(() => ({}));
-        if (data.pending) { err.textContent = data.message || 'This new computer was sent to the platform admin for approval. After the admin accepts it, sign in again.'; err.hidden = false; button.disabled = false; return; }
+        if (data.pending) {
+          if (android) { writeSaved('pos_login_link', url); writeSaved('pos_login_email', ident); }
+          err.textContent = data.message || 'This new computer was sent to the platform admin for approval. After the admin accepts it, sign in again.'; err.hidden = false; button.disabled = false; return;
+        }
         if (!res.ok) throw new Error(friendlyMessage({ code: data.error?.code, message: data.error?.message, status: res.status }, state.lang));
+        if (android) { writeSaved('pos_login_link', url); writeSaved('pos_login_email', ident); }
         if (data.csrf) { state.csrf = data.csrf; localStorage.setItem(csrfKey, data.csrf); }
         localStorage.removeItem(logoKey);
         location.reload();
@@ -1803,6 +1817,10 @@ function renderAuth() {
     try {
       const body = ident ? { identifier: ident, secret } : { password: secret };
       const res = await api('POST', '/api/login', body);
+      if (android) {
+        writeSaved('pos_login_link', link);
+        if (ident.includes('@')) writeSaved('pos_login_email', ident);
+      }
       state.csrf = res.csrf;
       localStorage.setItem(csrfKey, res.csrf); localStorage.removeItem(logoKey);
       state.authed = true;
@@ -1826,20 +1844,22 @@ function renderAuth() {
       state.dataReady = true;
       render();
     } catch (e) {
-      const link = desktop ? String(document.getElementById('auth-url')?.value || '').trim() : '';
-      if (e && e.code === 'bad_credentials' && ident.includes('@') && link) {
+      const relink = desktop ? link : '';
+      if (e && e.code === 'bad_credentials' && ident.includes('@') && relink) {
         try {
           const res = await fetch('/local-cloud/relink', {
             method: 'POST', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ url: link, email: ident, secret }),
+            body: JSON.stringify({ url: relink, email: ident, secret }),
           });
           const data = await res.json().catch(() => ({}));
           if (data.pending) {
+            if (android) { writeSaved('pos_login_link', relink); writeSaved('pos_login_email', ident); }
             err.textContent = data.message || 'This computer was sent to the platform admin for approval. After the admin accepts it, sign in again.';
             err.hidden = false;
             return;
           }
           if (!res.ok) throw new Error(friendlyMessage({ code: data.error?.code, message: data.error?.message, status: res.status }, state.lang));
+          if (android) { writeSaved('pos_login_link', relink); writeSaved('pos_login_email', ident); }
           if (data.csrf) { state.csrf = data.csrf; localStorage.setItem(csrfKey, data.csrf); }
           localStorage.removeItem(logoKey);
           location.reload();
