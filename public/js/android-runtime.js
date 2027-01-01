@@ -172,6 +172,7 @@ export async function createAndroidRuntime({
   const env = { LOCAL_POS: '1', ANDROID: '1' };
   const pos = new PosClass(ctx, env);
   const store = { sqlite, pos, env };
+  try { if (localStorage.getItem('pos_last_synced_sales') === null) localStorage.setItem('pos_last_synced_sales', String(localSalesCount())); } catch { /* ignore */ }
 
   // ---------- internet via the native HTTP client (no CORS limits) ----------
   async function internetFetch(url, init = {}) {
@@ -331,6 +332,9 @@ export async function createAndroidRuntime({
       if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
       if (!Array.isArray(data.sales) && !Array.isArray(data.customers) && !Array.isArray(data.products) && !data.settings) return false;
       store.pos.mergeBasicLocal(data);
+      // Remember how many sales are now in sync, so the Advanced page can show
+      // how many local sales are still waiting to be sent.
+      try { localStorage.setItem('pos_last_synced_sales', String(localSalesCount())); } catch { /* ignore */ }
       // The basic sync copy can hold the default seller name. The live online
       // settings always win, so the app shows the real store name.
       await pullSettingsFromCloud(c);

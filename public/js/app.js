@@ -289,9 +289,27 @@ const T = {
     zatca_otp_hint: 'The code is generated on the Fatoora portal (valid 1 hour).',
     zatca_step: 'Step', zatca_reported: 'Reported', zatca_csid_ok: 'Device paired', zatca_checked_ok: 'Checks passed',
     zatca_s1: 'Prepare device', zatca_s2: 'Enter pairing code', zatca_s3: 'Sample checks', zatca_s4: 'Go live',
-    zatca_advanced: 'Advanced settings', zatca_prod_hint: 'After going live, every invoice is signed and reported to ZATCA automatically.',
+    zatca_advanced: 'Advanced settings',     zatca_prod_hint: 'After going live, every invoice is signed and reported to ZATCA automatically.',
   },
 };
+// Bengali (Bangladesh) interface: start from the English copy so every key resolves.
+// Receipt and sales language stay separate (receipt_lang setting).
+T.bn = Object.assign({}, T.en);
+T.ur = Object.assign({}, T.en);
+// A few common Bangla labels (the rest fall back to English).
+Object.assign(T.bn, {
+  app: 'SnS পয়েন্ট অব সেল', dashboard: 'ড্যাশবোর্ড', pos: 'বিক্রয়', inventory: 'পণ্য ও স্টক', sales: 'বিক্রয় তালিকা',
+  reports: 'রিপোর্ট', settings: 'সেটিংস', logout: 'লগ আউট', search: 'পণ্য খুঁজুন...', cart: 'বর্তমান অর্ডার',
+  empty_cart: 'অর্ডার খালি। পণ্যে ক্লিক করুন।', checkout: 'বিক্রয় সম্পন্ন', cancel: 'বাতিল', save: 'সংরক্ষণ',
+  cash: 'নগদ', card: 'কার্ড', total: 'মোট', qty: 'পরিমাণ', price: 'দাম', stock: 'স্টক',
+});
+// A few common Urdu labels (the rest fall back to English).
+Object.assign(T.ur, {
+  app: 'SnS پوائنٹ آف سیل', dashboard: 'ڈیش بورڈ', pos: 'فروخت', inventory: 'مصنوعات اور اسٹاک', sales: 'فروخت کی فہرست',
+  reports: 'رپورٹس', settings: 'سیٹنگز', logout: 'لاگ آؤٹ', search: 'مصنوعہ تلاش کریں...', cart: 'موجودہ آرڈر',
+  empty_cart: 'آرڈر خالی ہے۔ مصنوعہ چنیں۔', checkout: 'فروخت مکمل', cancel: 'منسوخ', save: 'محفوظ',
+  cash: 'نقد', card: 'کارڈ', total: 'کل', qty: 'مقدار', price: 'قیمت', stock: 'اسٹاک',
+});
 // Additional interface strings for the business management sections.
 Object.assign(T.ar, {
   date: 'التاريخ', hijri: 'التاريخ الهجري', branch: 'الفرع', unit_price: 'سعر الوحدة',
@@ -521,7 +539,7 @@ Object.assign(T.en, {
   role_employees: 'employees', zatca_admin_hint: 'This screen appears only after the platform admin enables e-invoicing for the store.',
 });
 
-const t = (k) => T[state.lang][k] ?? k;
+const t = (k) => (T[state.lang] && T[state.lang][k]) ?? (T.en && T.en[k]) ?? k;
 
 // Permission keys are for the API. People pick permissions, so show a plain
 // label instead of the dotted key. Keep the key in the label's title.
@@ -595,7 +613,7 @@ function downloadBlob(blob, filename) {
   a.href = url; a.download = filename; a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-const fmtTime = (ts) => new Date(ts).toLocaleString(state.lang === 'ar' ? 'ar-SA' : 'en-GB', { dateStyle: 'short', timeStyle: 'short' });
+const fmtTime = (ts) => new Date(ts).toLocaleString(state.lang === 'ar' ? 'ar-SA' : state.lang === 'ur' ? 'ur-PK' : state.lang === 'bn' ? 'bn-BD' : 'en-GB', { dateStyle: 'short', timeStyle: 'short' });
 
 const tenantSlug = /^\/s\/([a-z0-9][a-z0-9-]{1,40})(\/|$)/.exec(location.pathname)?.[1] || '';
 const apiRoot = tenantSlug ? `/api/s/${tenantSlug}` : '/api';
@@ -697,7 +715,7 @@ async function boot() {
   if (siteConfig.brand.nameAr || siteConfig.brand.name) T.ar.app = siteConfig.brand.nameAr || siteConfig.brand.name;
   applyUiFont();
   document.documentElement.lang = state.lang;
-  document.documentElement.dir = state.lang === 'ar' ? 'rtl' : 'ltr';
+  document.documentElement.dir = state.lang === 'ar' || state.lang === 'ur' ? 'rtl' : 'ltr';
   const savedCsrf = localStorage.getItem(csrfKey);
   if (savedCsrf) state.csrf = savedCsrf;
   // The logo animation greets the first load of a session, not every render.
@@ -857,7 +875,7 @@ function onboardingEmployee(index, roles) {
 
 async function renderOnboardingLegacy() {
   document.documentElement.lang = state.lang;
-  document.documentElement.dir = state.lang === 'ar' ? 'rtl' : 'ltr';
+  document.documentElement.dir = state.lang === 'ar' || state.lang === 'ur' ? 'rtl' : 'ltr';
   let seller = state.settings?.seller || {};
   let store = state.settings?.store || {};
   try {
@@ -940,7 +958,7 @@ async function renderOnboardingLegacy() {
   list.querySelectorAll('.ob-emp').forEach(wireEmployee);
   document.getElementById('ob-add').addEventListener('click', addEmployee);
   document.getElementById('ob-lang').addEventListener('click', () => {
-    state.lang = state.lang === 'ar' ? 'en' : 'ar';
+    state.lang = state.lang === 'ar' ? 'en' : state.lang === 'en' ? 'bn' : state.lang === 'bn' ? 'ur' : 'ar';
     localStorage.setItem('pos_lang', state.lang);
     renderOnboarding();
   });
@@ -1017,7 +1035,7 @@ function backupDone() {
 function backupStatusText() {
   if (!state.lastBackupAt) return setupText('لم تُنشئ نسخة احتياطية بعد.', 'No backup yet.');
   let when = state.lastBackupAt;
-  try { when = new Date(state.lastBackupAt).toLocaleString(state.lang === 'ar' ? 'ar-SA' : 'en-GB', { dateStyle: 'medium', timeStyle: 'short' }); } catch { /* keep raw */ }
+  try { when = new Date(state.lastBackupAt).toLocaleString(state.lang === 'ar' ? 'ar-SA' : state.lang === 'ur' ? 'ur-PK' : state.lang === 'bn' ? 'bn-BD' : 'en-GB', { dateStyle: 'medium', timeStyle: 'short' }); } catch { /* keep raw */ }
   return setupText(`آخر نسخة احتياطية: ${when}`, `Last backup: ${when}`);
 }
 function setupText(ar, en) { return state.lang === 'ar' ? ar : en; }
@@ -1032,7 +1050,7 @@ function readBackupData(data) {
 function confirmRestore(data, verified, afterRestore) {
   const L = setupText;
   const sellerName = verified.settings?.seller?.name || data.store_name || L('متجر بدون اسم', 'Unnamed store');
-  const lastSale = verified.sales.length ? new Date(Math.max(...verified.sales.map((s) => Number(s.ts) || 0))).toLocaleDateString(state.lang === 'ar' ? 'ar-SA' : 'en-GB') : '';
+  const lastSale = verified.sales.length ? new Date(Math.max(...verified.sales.map((s) => Number(s.ts) || 0))).toLocaleDateString(state.lang === 'ar' ? 'ar-SA' : state.lang === 'ur' ? 'ur-PK' : state.lang === 'bn' ? 'bn-BD' : 'en-GB') : '';
   openModal(`<h2>${L('استعادة نسخة احتياطية', 'Restore Backup')}</h2>
     <div class="card" style="margin:8px 0">
       <div><b>${esc(sellerName)}</b></div>
@@ -1080,7 +1098,7 @@ function confirmRestore(data, verified, afterRestore) {
 
 async function renderOnboarding() {
   document.documentElement.lang = state.lang;
-  document.documentElement.dir = state.lang === 'ar' ? 'rtl' : 'ltr';
+  document.documentElement.dir = state.lang === 'ar' || state.lang === 'ur' ? 'rtl' : 'ltr';
   if (!state.authed) { renderAuth(); return; }
   if (!state.setup) state.setup = { step: 'welcome', loaded: false, parsed: null };
   if (!state.setup.loaded) {
@@ -1144,8 +1162,10 @@ async function renderOnboarding() {
     body = `${head(L('اللغة والعملة', 'Language and money'), L('يمكنك تغيير أي إعداد لاحقاً من الإعدادات.', 'You can change any of these later in Settings.'))}
       <div class="ob-field"><span>${L('لغة التطبيق', 'App language')}</span>
         <div class="row">
-          <button class="btn ${ar ? '' : 'line'}" id="su-lang-ar" type="button">العربية</button>
-          <button class="btn ${ar ? 'line' : ''}" id="su-lang-en" type="button">English</button>
+          <button class="btn ${state.lang === 'ar' ? '' : 'line'}" id="su-lang-ar" type="button">العربية</button>
+          <button class="btn ${state.lang === 'en' ? '' : 'line'}" id="su-lang-en" type="button">English</button>
+          <button class="btn ${state.lang === 'bn' ? '' : 'line'}" id="su-lang-bn" type="button">বাংলা</button>
+          <button class="btn ${state.lang === 'ur' ? '' : 'line'}" id="su-lang-ur" type="button">اردو</button>
         </div>
       </div>
       <div class="ob-grid">
@@ -1242,7 +1262,7 @@ async function renderOnboarding() {
   const errText = (e) => e?.message || friendlyMessage('generic', state.lang);
 
   document.getElementById('su-lang')?.addEventListener('click', () => {
-    state.lang = state.lang === 'ar' ? 'en' : 'ar';
+    state.lang = state.lang === 'ar' ? 'en' : state.lang === 'en' ? 'bn' : state.lang === 'bn' ? 'ur' : 'ar';
     localStorage.setItem('pos_lang', state.lang);
     render();
   });
@@ -1309,6 +1329,8 @@ async function renderOnboarding() {
   if (step === 'money') {
     document.getElementById('su-lang-ar')?.addEventListener('click', () => { state.lang = 'ar'; localStorage.setItem('pos_lang', 'ar'); render(); });
     document.getElementById('su-lang-en')?.addEventListener('click', () => { state.lang = 'en'; localStorage.setItem('pos_lang', 'en'); render(); });
+    document.getElementById('su-lang-bn')?.addEventListener('click', () => { state.lang = 'bn'; localStorage.setItem('pos_lang', 'bn'); render(); });
+    document.getElementById('su-lang-ur')?.addEventListener('click', () => { state.lang = 'ur'; localStorage.setItem('pos_lang', 'ur'); render(); });
     document.getElementById('su-next')?.addEventListener('click', async () => {
       const button = document.getElementById('su-next');
       button.disabled = true;
@@ -1453,7 +1475,9 @@ function viewAdvanced() {
   }
   const L = setupText;
   const online = state.internetOnline;
-  const pending = pendingCount();
+  const pending = (window.snsAndroid && window.__snsRuntime?.sqlite)
+    ? Math.max(0, Number(window.__snsRuntime.sqlite.exec('SELECT COUNT(*) AS n FROM sales').toArray()[0]?.n) || 0) - Number(localStorage.getItem('pos_last_synced_sales') || 0)
+    : pendingCount();
   const agent = printersUI?.agentState?.() || { checked: false, ok: false };
   const sub = state.subscription || {};
   const androidInfo = (() => {
@@ -1533,7 +1557,7 @@ function wireAdvanced() {
 
 function render() {
   document.documentElement.lang = state.lang;
-  document.documentElement.dir = state.lang === 'ar' ? 'rtl' : 'ltr';
+  document.documentElement.dir = state.lang === 'ar' || state.lang === 'ur' ? 'rtl' : 'ltr';
   document.body.classList.remove('pos-screen-open');
   if (!state.authed) { renderAuth(); return; }
   if (state.needsOnboarding) { renderOnboarding(); return; }
@@ -1624,7 +1648,7 @@ function render() {
   });
   document.getElementById('quick-btn')?.addEventListener('click', openQuickPalette);
   document.getElementById('lang-btn').addEventListener('click', () => {
-    state.lang = state.lang === 'ar' ? 'en' : 'ar';
+    state.lang = state.lang === 'ar' ? 'en' : state.lang === 'en' ? 'bn' : state.lang === 'bn' ? 'ur' : 'ar';
     localStorage.setItem('pos_lang', state.lang);
     render();
   });
@@ -1707,7 +1731,7 @@ function renderLicenceLock(force = false) {
       <p style="margin-top:12px"><button type="button" class="btn line sm" id="ll-lang">${ar ? 'English' : 'العربية'}</button></p>
     </div></div>`;
   document.getElementById('ll-lang')?.addEventListener('click', () => {
-    state.lang = state.lang === 'ar' ? 'en' : 'ar';
+    state.lang = state.lang === 'ar' ? 'en' : state.lang === 'en' ? 'bn' : state.lang === 'bn' ? 'ur' : 'ar';
     localStorage.setItem('pos_lang', state.lang);
     renderLicenceLock(true);
   });
@@ -3015,7 +3039,7 @@ function openQuickPalette() {
     { label: t('pos_cash_fund'), hint: 'F1', run: openCashPanel },
     { label: t('pos_shortcuts'), hint: '?', run: shortcutsModal },
     { label: t('lang'), hint: state.lang === 'ar' ? 'English' : 'العربية', run: () => {
-      state.lang = state.lang === 'ar' ? 'en' : 'ar';
+      state.lang = state.lang === 'ar' ? 'en' : state.lang === 'en' ? 'bn' : state.lang === 'bn' ? 'ur' : 'ar';
       localStorage.setItem('pos_lang', state.lang); render();
     } },
   );
@@ -3652,7 +3676,7 @@ async function standaloneReceiptHtml(settings, root) {
   const clone = root.cloneNode(true);
   clone.classList.remove('a4-preview-fit');
   clone.style.removeProperty('--a4-zoom');
-  const dir = clone.getAttribute('dir') || document.documentElement.getAttribute('dir') || (state.lang === 'ar' ? 'rtl' : 'ltr');
+  const dir = clone.getAttribute('dir') || document.documentElement.getAttribute('dir') || (state.lang === 'ar' || state.lang === 'ur' ? 'rtl' : 'ltr');
   // Copy the old-WebView flag into the standalone print page so the receipt
   // gap fallbacks in app.css still apply there.
   const gapClass = document.documentElement.classList.contains('no-flex-gap') ? ' class="no-flex-gap"' : '';
@@ -4062,7 +4086,7 @@ function showPrintTable(title, headers, rows) {
   </div></div>`;
   document.getElementById('pt-close').addEventListener('click', () => { $modal.innerHTML = ''; });
   document.getElementById('pt-print').addEventListener('click', () => {
-    const html = `<!doctype html><html dir="${state.lang === 'ar' ? 'rtl' : 'ltr'}"><head><meta charset="utf-8"><title>${esc(title)}</title>
+    const html = `<!doctype html><html dir="${state.lang === 'ar' || state.lang === 'ur' ? 'rtl' : 'ltr'}"><head><meta charset="utf-8"><title>${esc(title)}</title>
       <style>@page{size:A4;margin:12mm}body{font-family:'IBM Plex Sans Arabic',system-ui,sans-serif;color:#111;font-size:12px}
       h1{font-size:17px;margin:0 0 8px}table{width:100%;border-collapse:collapse;margin-top:8px}
       th,td{border-bottom:1px solid #ccc;padding:5px 6px;text-align:start}th{background:#f4f1ea}</style></head><body>
@@ -4585,7 +4609,7 @@ function wireReports() {
 function subDateTime(ts) {
   if (!ts) return '-';
   const d = new Date(ts);
-  const fmt = new Intl.DateTimeFormat(state.lang === 'ar' ? 'ar-SA' : 'en-GB', {
+  const fmt = new Intl.DateTimeFormat(state.lang === 'ar' ? 'ar-SA' : state.lang === 'ur' ? 'ur-PK' : state.lang === 'bn' ? 'bn-BD' : 'en-GB', {
     day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true,
     timeZone: 'Asia/Riyadh',
   });
@@ -7128,7 +7152,7 @@ async function wireCloudSync() {
         : setupText('غير مربوط بعد.', 'Not connected yet.');
       return;
     }
-    const when = info.lastSyncAt ? new Date(info.lastSyncAt).toLocaleString(state.lang === 'ar' ? 'ar-SA' : 'en-GB', { dateStyle: 'medium', timeStyle: 'short' }) : '';
+    const when = info.lastSyncAt ? new Date(info.lastSyncAt).toLocaleString(state.lang === 'ar' ? 'ar-SA' : state.lang === 'ur' ? 'ur-PK' : state.lang === 'bn' ? 'bn-BD' : 'en-GB', { dateStyle: 'medium', timeStyle: 'short' }) : '';
     statusEl.textContent = when
       ? setupText(`مربوط. آخر إرسال: ${when}`, `Connected. Last sent: ${when}`)
       : setupText('مربوط. لم يُرسل ملخص بعد.', 'Connected. No summary sent yet.');
