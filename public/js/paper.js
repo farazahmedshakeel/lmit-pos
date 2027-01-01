@@ -25,6 +25,7 @@ export function reportBaseCss() {
     .rep .rep-note{margin-top:8px;font-size:11px;color:#555}
     .rep .riyal-icon{display:inline-block;width:.8em;height:1em;vertical-align:-.12em;margin-inline-start:.18em}
     .rep td .riyal-icon{margin-inline-start:0}
+    @supports not (margin-inline-start:0){html[dir="rtl"] .rep .riyal-icon{margin-right:.18em}html[dir="ltr"] .rep .riyal-icon{margin-left:.18em}html[dir="rtl"] .rep td .riyal-icon{margin-right:0}html[dir="ltr"] .rep td .riyal-icon{margin-left:0}}
   `;
 }
 

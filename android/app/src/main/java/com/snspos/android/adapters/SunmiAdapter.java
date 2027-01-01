@@ -20,7 +20,9 @@ import java.util.concurrent.TimeUnit;
 public class SunmiAdapter extends BuiltInAdapter {
     private volatile SunmiPrinterService service;
     private volatile boolean tried = false;
-    private volatile int dots = 576;
+    // Most SUNMI terminals use 58mm paper. Keep 384 dots until the service
+    // confirms an 80mm head so a receipt is never clipped on the right side.
+    private volatile int dots = 384;
     private volatile String model = "";
     private final CountDownLatch bound = new CountDownLatch(1);
 

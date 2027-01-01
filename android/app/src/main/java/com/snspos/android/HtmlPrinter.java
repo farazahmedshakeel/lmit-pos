@@ -77,12 +77,12 @@ public class HtmlPrinter {
     private static void startSystemPrint(final MainActivity activity, final String id, String html, final String jobKind) {
         final FrameLayout root = activity.findViewById(android.R.id.content);
         final FrameLayout holder = new FrameLayout(activity);
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(820, 1);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(820, 1200);
         holder.setLayoutParams(lp);
         holder.setTranslationX(-30000);
         root.addView(holder);
         final WebView wv = activity.createPrintWebView();
-        holder.addView(wv, new FrameLayout.LayoutParams(820, 1));
+        holder.addView(wv, new FrameLayout.LayoutParams(820, 1200));
         final AssetClient client = new AssetClient(activity, true);
         final boolean[] started = new boolean[]{false};
         final boolean[] done = new boolean[]{false};
@@ -145,6 +145,7 @@ public class HtmlPrinter {
         final AssetClient client = new AssetClient(activity, true);
         final Handler handler = new Handler(Looper.getMainLooper());
         final boolean[] done = new boolean[]{false};
+        final boolean[] scheduled = new boolean[]{false};
 
         double widthMm = requestedWidthMm > 0 ? requestedWidthMm : 80;
         if (widthMm > 300) widthMm = 300;
@@ -188,17 +189,30 @@ public class HtmlPrinter {
                             return;
                         }
                         // Older WebView builds do not resolve promises in evaluateJavascript.
-                        // Use a plain synchronous measurement as a fallback.
-                        wv.evaluateJavascript("Math.ceil(Math.max(document.body?document.body.scrollHeight:0,document.documentElement?document.documentElement.scrollHeight:0,1))", new ValueCallback<String>() {
-                            @Override public void onReceiveValue(String plain) {
+                        // Measure again after local fonts and images have loaded.
+                        final String plainJs = "Math.ceil(Math.max(document.body?document.body.scrollHeight:0,document.documentElement?document.documentElement.scrollHeight:0,1))";
+                        wv.evaluateJavascript(plainJs, new ValueCallback<String>() {
+                            @Override public void onReceiveValue(final String firstPlain) {
                                 if (done[0]) return;
-                                double h = parseHeight(plain);
-                                if (h <= 0) h = 700;
-                                scheduleRender(h);
+                                handler.postDelayed(new Runnable() {
+                                    @Override public void run() {
+                                        if (done[0]) return;
+                                        wv.evaluateJavascript(plainJs, new ValueCallback<String>() {
+                                            @Override public void onReceiveValue(String plain) {
+                                                if (done[0]) return;
+                                                double h = Math.max(parseHeight(firstPlain), parseHeight(plain));
+                                                if (h <= 0) h = 700;
+                                                scheduleRender(h);
+                                            }
+                                        });
+                                    }
+                                }, 450);
                             }
                         });
                     }
                     private void scheduleRender(double rawHeight) {
+                        if (scheduled[0] || done[0]) return;
+                        scheduled[0] = true;
                         // Never cut a long document silently; the missing lines would
                         // be lost from the paper copy. Ask for the system print service.
                         if (rawHeight + 2 > MAX_CSS_HEIGHT + 2) {

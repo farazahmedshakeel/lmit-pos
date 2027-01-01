@@ -102,7 +102,17 @@ public class AssetClient extends WebViewClient {
 
     @Override
     public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-        Uri uri = request.getUrl();
+        return handleUrl(request.getUrl());
+    }
+
+    // Older WebViews call this overload instead of WebResourceRequest.
+    @Override
+    @SuppressWarnings("deprecation")
+    public boolean shouldOverrideUrlLoading(WebView view, String url) {
+        return handleUrl(url == null ? null : Uri.parse(url));
+    }
+
+    private boolean handleUrl(Uri uri) {
         if (uri == null) return false;
         String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.US);
         String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.US);

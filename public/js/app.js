@@ -1534,6 +1534,7 @@ function wireAdvanced() {
 function render() {
   document.documentElement.lang = state.lang;
   document.documentElement.dir = state.lang === 'ar' ? 'rtl' : 'ltr';
+  document.body.classList.remove('pos-screen-open');
   if (!state.authed) { renderAuth(); return; }
   if (state.needsOnboarding) { renderOnboarding(); return; }
   if (!state.dataReady) { renderSkeleton(); return; }
@@ -1568,6 +1569,7 @@ function render() {
   };
   const visibleTabs = groups.flatMap(([, ids]) => ids);
   if (!visibleTabs.includes(state.view)) state.view = visibleTabs[0] || 'none';
+  document.body.classList.toggle('pos-screen-open', state.view === 'pos');
   const nav = groups.map(([title, ids]) => `<div class="side-group">
       <div class="side-title">${esc(t(title))}</div>
       ${ids.map((id) => `<button data-view="${id}" aria-current="${state.view === id}">${esc(labels[id])}</button>`).join('')}
@@ -3571,7 +3573,7 @@ function receiptPrintHeightMm(el, settings = state.settings) {
   const padTop = width === '58' ? '10px' : '14px';
   const host = document.createElement('div');
   host.setAttribute('aria-hidden', 'true');
-  host.style.cssText = `position:fixed;top:0;inset-inline-start:-10000px;visibility:hidden;pointer-events:none;width:${printable}mm;background:#fff`;
+  host.style.cssText = `position:fixed;top:0;left:-10000px;visibility:hidden;pointer-events:none;width:${printable}mm;background:#fff`;
   const clone = el.cloneNode(true);
   clone.classList.remove('a4-preview-fit');
   clone.style.removeProperty('--a4-zoom');
@@ -3689,7 +3691,7 @@ async function printReceiptOffscreen(sale, items, { duplicate = false } = {}) {
   }
   const host = document.createElement('div');
   host.setAttribute('aria-hidden', 'true');
-  host.style.cssText = 'position:fixed;top:0;inset-inline-start:-10000px;visibility:hidden;pointer-events:none';
+  host.style.cssText = 'position:fixed;top:0;left:-10000px;visibility:hidden;pointer-events:none';
   document.body.appendChild(host);
   try {
     host.innerHTML = receiptHtml(sale, items, settings);
@@ -6667,7 +6669,7 @@ function viewReportsPro() {
     ${pageHead(t('reports'), `<button class="btn line sm" id="rep-csv">${t('export_excel')}</button>
       <button class="btn line sm" id="rep-print">${t('print_report')}</button>`)}
     <div class="card">
-      <div class="row" style="margin-bottom:12px;flex-wrap:wrap">
+      <div class="row rep-filter-row" style="margin-bottom:12px;flex-wrap:wrap">
         <label class="field grow"><span>${t('report_kind')}</span><select id="rep-kind">
           ${(state.onlineReadOnly ? ['sales_daily', 'payments', 'vat'] : REPORT_KINDS).map((k) => `<option value="${k}"${k === state.reportKind ? ' selected' : ''}>${reportLabel(k)}</option>`).join('')}
         </select></label>

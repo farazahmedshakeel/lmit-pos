@@ -131,6 +131,34 @@
       };
     }
   } catch (error) { /* ignore */ }
+  // Blob/File .text() and .arrayBuffer() arrived in Chrome 76. Android saves
+  // backups, reports and CSV files through these, so add them for old WebView.
+  if (window.Blob && typeof Blob.prototype.arrayBuffer !== 'function') {
+    Blob.prototype.arrayBuffer = function () {
+      var blob = this;
+      return new Promise(function (resolve, reject) {
+        try {
+          var reader = new FileReader();
+          reader.onload = function () { resolve(reader.result); };
+          reader.onerror = function () { reject(reader.error || new Error('Could not read the file.')); };
+          reader.readAsArrayBuffer(blob);
+        } catch (error) { reject(error); }
+      });
+    };
+  }
+  if (window.Blob && typeof Blob.prototype.text !== 'function') {
+    Blob.prototype.text = function () {
+      var blob = this;
+      return new Promise(function (resolve, reject) {
+        try {
+          var reader = new FileReader();
+          reader.onload = function () { resolve(String(reader.result == null ? '' : reader.result)); };
+          reader.onerror = function () { reject(reader.error || new Error('Could not read the file.')); };
+          reader.readAsText(blob);
+        } catch (error) { reject(error); }
+      });
+    };
+  }
   // Detect missing flex gap (Chrome < 84) so CSS can fall back to margins.
   // Measure real item positions: some Chromium builds know the gap property
   // for grids but ignore it on flex containers.

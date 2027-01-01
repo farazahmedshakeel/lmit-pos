@@ -171,7 +171,9 @@ public class SnsBridge {
                         try { os.write(bytes); os.flush(); } finally { os.close(); }
                         where = "Downloads/SnS PoS/" + name;
                     } else {
-                        File dir = new File(activity.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "SnS PoS");
+                        File baseDir = activity.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+                        if (baseDir == null) baseDir = activity.getFilesDir();
+                        File dir = new File(baseDir, "SnS PoS");
                         if (!dir.exists()) dir.mkdirs();
                         File file = new File(dir, name);
                         FileOutputStream os = new FileOutputStream(file);

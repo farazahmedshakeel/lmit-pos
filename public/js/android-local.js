@@ -90,7 +90,20 @@ if (typeof Array.prototype.flatMap !== 'function') {
     const srcHeaders = init.headers || (input && input.headers);
     if (srcHeaders) { try { new Headers(srcHeaders).forEach((value, key) => { headers[key] = value; }); } catch { /* ignore */ } }
     const body = init.body === undefined || init.body === null ? null : (typeof init.body === 'string' ? init.body : String(init.body));
-    const result = await requestNative('httpRequest', { method, url: raw, headers, body, timeoutMs: 15000 });
+    const signal = init.signal;
+    if (signal && signal.aborted) { const aborted = new Error('Aborted'); aborted.name = 'AbortError'; throw aborted; }
+    const nativePromise = requestNative('httpRequest', { method, url: raw, headers, body, timeoutMs: 15000 });
+    let abortHandler = null;
+    const result = await new Promise((resolve, reject) => {
+      if (signal && typeof signal.addEventListener === 'function') {
+        abortHandler = () => { const aborted = new Error('Aborted'); aborted.name = 'AbortError'; reject(aborted); };
+        signal.addEventListener('abort', abortHandler, { once: true });
+      }
+      nativePromise.then((value) => {
+        if (signal && abortHandler) { try { signal.removeEventListener('abort', abortHandler); } catch { /* ignore */ } }
+        resolve(value);
+      }, (error) => reject(error));
+    });
     if (!result || result.failed) throw new TypeError(result?.error || 'Network request failed');
     const text = result.body == null ? '' : String(result.body);
     const headerMap = result.headers && typeof result.headers === 'object' ? result.headers : {};

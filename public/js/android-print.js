@@ -340,7 +340,14 @@ export async function printHtml(html, { deviceName = '', widthMm = 80, heightMm 
   const s = sdk();
   if (!s || typeof s.printHtml !== 'function') return { ok: false, error: 'Printing is only available in the SnS PoS app.' };
   const explicit = explicitName !== undefined ? explicitName : deviceName;
-  const resolved = await resolveTarget(jobKind, { explicitName: explicit || '', target });
+  // A4 documents (reports, tax return, A4 receipts and label sheets) must not be
+  // shrunk onto a 58/80mm receipt head. Use the Android system print service
+  // so the user gets a real A4 page or PDF.
+  const a4 = String(pageSize || '').toUpperCase() === 'A4' || Number(widthMm) >= 200;
+  const resolved = await resolveTarget(jobKind, {
+    explicitName: explicit || '',
+    target: target || (a4 ? { id: 'system', name: 'System print service', displayName: 'System print service', source: 'system', transport: 'system', dots: 576, paperMm: 80, kind: '80', status: 'connected', active: true } : null),
+  });
   if (!resolved) {
     return { ok: false, error: isArabic() ? 'لم يتم العثور على طابعة. افتح الإعدادات > الطابعات وأضف طابعة.' : 'No printer was found. Open Settings > Printers and add a printer.' };
   }
