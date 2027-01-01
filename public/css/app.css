@@ -18,7 +18,7 @@
 html.ui-font-large { zoom: 1.1; }
 html.ui-font-xlarge { zoom: 1.22; }
 @media print { html.ui-font-large, html.ui-font-xlarge { zoom: 1; } }
-html, body { margin: 0; padding: 0; }
+html, body { margin: 0; padding: 0; overflow-x: hidden; }
 body { background: var(--cream-50); color: var(--ink); font: 15px/1.55 'Jost', 'IBM Plex Sans Arabic', system-ui, 'Segoe UI', Tahoma, sans-serif; }
 body[dir="ltr"] { text-align: left; }
 button { font: inherit; cursor: pointer; border: 0; border-radius: 8px; background: none; color: inherit; }

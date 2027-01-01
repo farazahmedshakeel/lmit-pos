@@ -1290,7 +1290,7 @@ export class Pos extends DurableObject {
     if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
     const arr = (key) => (Array.isArray(data[key]) ? data[key].filter((x) => x && typeof x === 'object' && !Array.isArray(x)) : []);
     const cols = (table) => this.all(`PRAGMA table_info(${table})`).map((c) => c.name);
-    const counts = { sales: 0, sale_items: 0, payments: 0, returns: 0, customers: 0, suppliers: 0, employees: 0, purchases: 0, expenses: 0 };
+    const counts = { sales: 0, sale_items: 0, payments: 0, returns: 0, customers: 0, suppliers: 0, employees: 0, products: 0, purchases: 0, expenses: 0 };
     this.ctx.storage.transactionSync(() => {
       const pick = (row, allowed, extra = {}) => {
         const out = {};
@@ -1360,6 +1360,44 @@ export class Pos extends DurableObject {
             this.sql.exec(`UPDATE employees SET ${sets.join(',')} WHERE id=?`, ...params, local.id);
             local.updated_at = incomingAt;
           }
+        }
+      }
+
+      // Products: small-business online stores share their catalogue. Match by
+      // barcode, then by names. A product added in the online store reaches this
+      // device, and a product added here reaches the online store.
+      const productCols = cols('products');
+      const productKey = (p) => {
+        const bc = String(p.barcode || '').trim();
+        return bc ? `b:${bc}` : `n:${String(p.name_ar || '').trim().toLowerCase()}|${String(p.name_en || '').trim().toLowerCase()}`;
+      };
+      const productByKey = new Map(this.all('SELECT * FROM products').map((p) => [productKey(p), p]));
+      const defaultBranchId = Number(this.defaultBranch()?.id) || 1;
+      for (const p of arr('products')) {
+        if (!String(p.name_ar || p.name_en || '').trim()) continue;
+        const key = productKey(p);
+        const local = productByKey.get(key);
+        const row = pick(p, productCols, { stock: p.stock === undefined ? undefined : Number(p.stock) || 0 });
+        delete row.id;
+        let id = local?.id || 0;
+        if (local) {
+          const sets = []; const params = [];
+          for (const field of Object.keys(row)) {
+            if (field === 'id' || row[field] === undefined) continue;
+            sets.push(`${field}=?`); params.push(row[field]);
+          }
+          if (sets.length) {
+            this.sql.exec(`UPDATE products SET ${sets.join(',')} WHERE id=?`, ...params, id);
+            counts.products++;
+          }
+        } else {
+          id = insert('products', row, productCols);
+          if (id) { productByKey.set(key, this.one('SELECT * FROM products WHERE id=?', id)); counts.products++; }
+        }
+        if (id && p.stock !== undefined && p.stock !== null) {
+          const qty = Math.round((Number(p.stock) || 0) * 1000) / 1000;
+          this.sql.exec('INSERT OR REPLACE INTO stock_levels(product_id,branch_id,qty) VALUES(?,?,?)', id, defaultBranchId, qty);
+          this.syncStock(id);
         }
       }
 
