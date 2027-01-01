@@ -5,7 +5,7 @@
 
 export function initAlerts({ state, api, toast, openModal, closeModal, sar, can, esc, render, navigate }) {
   const ar = () => state.lang === 'ar';
-  const L = (a, e) => (ar() ? a : e);
+  const L = (a, e, b, u) => (ar() ? a : (state.lang === 'bn' ? (b || e) : state.lang === 'ur' ? (u || e) : e));
   const stateKey = 'alertsData';
   // The store logo is kept on this computer only. Saving alert settings must
   // not drop it from memory until the next data load.

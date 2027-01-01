@@ -47,7 +47,7 @@ public class AssetClient extends WebViewClient {
         if (p.endsWith(".webp")) return "image/webp";
         if (p.endsWith(".gif")) return "image/gif";
         if (p.endsWith(".ico")) return "image/x-icon";
-        if (p.endsWith(".woff")) return "font/woff";
+        if (p.endsWith(".woff")) return "application/font-woff";
         if (p.endsWith(".woff2")) return "font/woff2";
         if (p.endsWith(".ttf")) return "font/ttf";
         if (p.endsWith(".otf")) return "font/otf";

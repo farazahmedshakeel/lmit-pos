@@ -1618,7 +1618,7 @@ function backupStatusText() {
   try { when = new Date(state.lastBackupAt).toLocaleString(state.lang === 'ar' ? 'ar-SA' : state.lang === 'ur' ? 'ur-PK' : state.lang === 'bn' ? 'bn-BD' : 'en-GB', { dateStyle: 'medium', timeStyle: 'short' }); } catch { /* keep raw */ }
   return setupText(`آخر نسخة احتياطية: ${when}`, `Last backup: ${when}`);
 }
-function setupText(ar, en) { return state.lang === 'ar' ? ar : en; }
+function setupText(ar, en, bn, ur) { return state.lang === 'ar' ? ar : state.lang === 'bn' ? (bn || en) : state.lang === 'ur' ? (ur || en) : en; }
 function readBackupData(data) {
   if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
   const products = Array.isArray(data.products) ? data.products : [];
@@ -2167,9 +2167,9 @@ function render() {
   const labels = {
     dashboard: t('dashboard'), pos: t('pos'), sales: t('sales'), customers: t('customers'),
     inventory: t('inventory'), purchases: t('purchases'), suppliers: t('suppliers'),
-    cash: t('cash_register'), expenses: t('expenses'), reports: t('reports'), insights: state.lang === 'ar' ? 'المركز الذكي' : 'Smart Center',
+    cash: t('cash_register'), expenses: t('expenses'), reports: t('reports'), insights: state.lang === 'ar' ? 'المركز الذكي' : state.lang === 'bn' ? 'স্মার্ট সেন্টার' : state.lang === 'ur' ? 'سمارٹ سینٹر' : 'Smart Center',
     employees: t('employees'), branches: t('branches'), settings: t('settings'),
-    advanced: state.lang === 'ar' ? 'إعدادات متقدمة' : 'Advanced Settings',
+    advanced: state.lang === 'ar' ? 'إعدادات متقدمة' : state.lang === 'bn' ? 'অ্যাডভান্সড সেটিংস' : state.lang === 'ur' ? 'اعلیٰ ترتیبات' : 'Advanced Settings',
   };
   const visibleTabs = groups.flatMap(([, ids]) => ids);
   if (!visibleTabs.includes(state.view)) state.view = visibleTabs[0] || 'none';
@@ -2191,7 +2191,7 @@ function render() {
           ${state.onlineReadOnly ? '' : `<button class="ghost quick-launch" id="quick-btn">${t('quick_actions')} <kbd>Ctrl K</kbd></button>`}
           ${state.onlineReadOnly ? '' : (alertsUI ? alertsUI.bellHtml() : '')}
           <button class="ghost" id="lang-btn">${t('lang')}</button>
-          <button class="ghost" id="logout-btn" title="${state.lang === 'ar' ? 'خروج أو تبديل المستخدم' : 'Sign out or switch user'}">${t('logout')} / ${state.lang === 'ar' ? 'تبديل' : 'Switch'}</button>
+          <button class="ghost" id="logout-btn" title="${state.lang === 'ar' ? 'خروج أو تبديل المستخدم' : state.lang === 'bn' ? 'সাইন আউট বা ব্যবহারকারী পরিবর্তন' : state.lang === 'ur' ? 'سائن آؤٹ یا صارف تبدیل' : 'Sign out or switch user'}">${t('logout')} / ${state.lang === 'ar' ? 'تبديل' : state.lang === 'bn' ? 'পরিবর্তন' : state.lang === 'ur' ? 'تبدیل' : 'Switch'}</button>
         </div>
       </aside>
       <div class="side-scrim" id="side-scrim"></div>
@@ -2244,9 +2244,9 @@ function render() {
 }
 function renderView() {
   if (state.onlineReadOnly && state.user?.employeeId)
-    return `<div class="card"><h2>${state.lang === 'ar' ? 'المبيعات لصاحب المتجر فقط' : 'Sales are for the store owner only'}</h2><p class="muted">${state.lang === 'ar' ? 'سجّل الدخول بحساب صاحب المتجر لعرض المبيعات.' : 'Sign in with the store owner account to see sales.'}</p></div>`;
+    return `<div class="card"><h2>${state.lang === 'ar' ? 'المبيعات لصاحب المتجر فقط' : state.lang === 'bn' ? 'বিক্রয় শুধুমাত্র স্টোর মালিকের জন্য' : state.lang === 'ur' ? 'فروخت صرف اسٹور مالک کے لیے' : 'Sales are for the store owner only'}</h2><p class="muted">${state.lang === 'ar' ? 'سجّل الدخول بحساب صاحب المتجر لعرض المبيعات.' : state.lang === 'bn' ? 'বিক্রয় দেখতে স্টোর মালিক অ্যাকাউন্ট দিয়ে সাইন ইন করুন।' : state.lang === 'ur' ? 'فروخت دیکھنے کے لیے اسٹور مالک اکاؤنٹ سے سائن ان کریں۔' : 'Sign in with the store owner account to see sales.'}</p></div>`;
   if (state.view === 'none')
-    return `<div class="card"><h2>${state.lang === 'ar' ? 'لا توجد أقسام مفعّلة' : 'No sections enabled'}</h2><p class="muted">${state.lang === 'ar' ? 'تواصل مع مالك المنصة لتفعيل الأقسام.' : 'Contact the platform owner to enable sections for this store.'}</p></div>`;
+    return `<div class="card"><h2>${state.lang === 'ar' ? 'لا توجد أقسام مفعّلة' : state.lang === 'bn' ? 'কোনো বিভাগ সক্রিয় নেই' : state.lang === 'ur' ? 'کوئی سیکشن فعال نہیں' : 'No sections enabled'}</h2><p class="muted">${state.lang === 'ar' ? 'تواصل مع مالك المنصة لتفعيل الأقسام.' : state.lang === 'bn' ? 'এই স্টোরের জন্য বিভাগ সক্রিয় করতে প্ল্যাটফর্ম মালিকের সাথে যোগাযোগ করুন।' : state.lang === 'ur' ? 'اس اسٹور کے لیے سیکشن فعال کروانے کے لیے پلیٹ فارم مالک سے رابطہ کریں۔' : 'Contact the platform owner to enable sections for this store.'}</p></div>`;
   if (state.onlineReadOnly) {
     if (state.view === 'sales') return viewCloudSales();
     if (state.view === 'reports') return viewReportsPro();
@@ -5779,8 +5779,10 @@ function wireZatca() {
 const PAY_LABELS = {
   ar: { cash: 'نقداً', card: 'بطاقة', mada: 'مدى', transfer: 'تحويل بنكي', credit: 'آجل', split: 'دفع مقسم', other: 'أخرى', account: 'على الحساب' },
   en: { cash: 'Cash', card: 'Card', mada: 'Mada', transfer: 'Bank transfer', credit: 'On account', split: 'Split', other: 'Other', account: 'On account' },
+  bn: { cash: 'নগদ', card: 'কার্ড', mada: 'Mada', transfer: 'ব্যাংক ট্রান্সফার', credit: 'বাকিতে', split: 'বিভক্ত পেমেন্ট', other: 'অন্যান্য', account: 'হিসাবে' },
+  ur: { cash: 'نقد', card: 'کارڈ', mada: 'Mada', transfer: 'بینک ٹرانسفر', credit: 'ادھار', split: 'تقسیم شدہ', other: 'دیگر', account: 'اکاؤنٹ' },
 };
-const payName = (method, lang = state.lang) => PAY_LABELS[lang === 'ar' ? 'ar' : 'en'][method] || String(method || '');
+const payName = (method, lang = state.lang) => (PAY_LABELS[lang] || PAY_LABELS.en)[method] || String(method || '');
 const can = (perm) => !state.user?.permissions || state.user.permissions.includes(perm);
 const todayMs = () => [dayStart(todayStr()), dayEnd(todayStr())];
 
@@ -5918,7 +5920,7 @@ function viewDashboard() {
       </section>
       <section class="card">
         <h2>${t('sales')} · 7</h2>
-        <div class="week-sum"><div><span>${t('total')}</span><b>${signedSar(weekTotal)}</b></div><div><span>${state.lang === 'ar' ? 'المتوسط اليومي' : 'Daily average'}</span><b>${signedSar(weekAvg)}</b></div></div>
+        <div class="week-sum"><div><span>${t('total')}</span><b>${signedSar(weekTotal)}</b></div><div><span>${state.lang === 'ar' ? 'المتوسط اليومي' : state.lang === 'bn' ? 'দৈনিক গড়' : state.lang === 'ur' ? 'روزانہ اوسط' : 'Daily average'}</span><b>${signedSar(weekAvg)}</b></div></div>
         <div class="bars">${bars}</div>
       </section>
       <section class="card tap"${goAttr('reports', 'data-report="products"')}>
@@ -6317,7 +6319,7 @@ function viewCloudDashboard() {
     </div>` : '';
   const week = showTotals ? `<section class="card" style="margin-bottom:12px">
       <h2>${t('sales')} · 7</h2>
-      <div class="week-sum"><div><span>${t('total')}</span><b>${signedSar(weekTotal)}</b></div><div><span>${state.lang === 'ar' ? 'المتوسط اليومي' : 'Daily average'}</span><b>${signedSar(weekAvg)}</b></div></div>
+      <div class="week-sum"><div><span>${t('total')}</span><b>${signedSar(weekTotal)}</b></div><div><span>${state.lang === 'ar' ? 'المتوسط اليومي' : state.lang === 'bn' ? 'দৈনিক গড়' : state.lang === 'ur' ? 'روزانہ اوسط' : 'Daily average'}</span><b>${signedSar(weekAvg)}</b></div></div>
       <div class="bars">${bars}</div>
     </section>` : '';
   const table = showTable ? `<section class="card">
@@ -7185,13 +7187,13 @@ function transferForm() {
 const REPORT_KINDS = ['sales_daily', 'products', 'categories', 'employees', 'branches', 'payments', 'profit',
   'expenses', 'vat', 'inventory', 'stock', 'customers', 'suppliers', 'returns', 'cash', 'closing'];
 const REPORT_LABELS = {
-  sales_daily: ['المبيعات اليومية', 'Daily sales'], products: ['المبيعات حسب الصنف', 'Sales by product'],
-  categories: ['المبيعات حسب التصنيف', 'Sales by category'], employees: ['أداء الموظفين', 'Employee performance'],
-  branches: ['أداء الفروع', 'Branch performance'], payments: ['طرق الدفع', 'Payment methods'],
-  profit: ['الأرباح', 'Profit'], expenses: ['المصروفات', 'Expenses'], vat: ['ضريبة القيمة المضافة', 'VAT'],
-  inventory: ['قيمة المخزون', 'Inventory valuation'], stock: ['حركة المخزون', 'Stock movements'],
-  customers: ['العملاء', 'Customers'], suppliers: ['الموردون', 'Suppliers'], returns: ['المرتجعات', 'Returns'],
-  cash: ['جلسات الصندوق', 'Cash sessions'], closing: ['الإغلاق اليومي', 'Daily closing'],
+  sales_daily: ['المبيعات اليومية', 'Daily sales', 'দৈনিক বিক্রয়', 'روزانہ فروخت'], products: ['المبيعات حسب الصنف', 'Sales by product', 'পণ্য অনুযায়ী বিক্রয়', 'پروڈکٹ کے مطابق فروخت'],
+  categories: ['المبيعات حسب التصنيف', 'Sales by category', 'বিভাগ অনুযায়ী বিক্রয়', 'کیٹیگری کے مطابق فروخت'], employees: ['أداء الموظفين', 'Employee performance', 'কর্মচারী পারফরম্যান্স', 'ملازم کی کارکردگی'],
+  branches: ['أداء الفروع', 'Branch performance', 'শাখা পারফরম্যান্স', 'برانچ کارکردگی'], payments: ['طرق الدفع', 'Payment methods', 'পেমেন্ট পদ্ধতি', 'ادائیگی کے طریقے'],
+  profit: ['الأرباح', 'Profit', 'লাভ', 'منافع'], expenses: ['المصروفات', 'Expenses', 'খরচ', 'اخراجات'], vat: ['ضريبة القيمة المضافة', 'VAT', 'ভ্যাট', 'ویلیو ایڈڈ ٹیکس'],
+  inventory: ['قيمة المخزون', 'Inventory valuation', 'ইনভেন্টরি মূল্যায়ন', 'انوینٹری ویلیوایشن'], stock: ['حركة المخزون', 'Stock movements', 'স্টক মুভমেন্ট', 'اسٹاک موومنٹ'],
+  customers: ['العملاء', 'Customers', 'গ্রাহক', 'کسٹمرز'], suppliers: ['الموردون', 'Suppliers', 'সরবরাহকারী', 'سپلائرز'], returns: ['المرتجعات', 'Returns', 'রিটার্ন', 'واپسی'],
+  cash: ['جلسات الصندوق', 'Cash sessions', 'ক্যাশ সেশন', 'کیش سیشن'], closing: ['الإغلاق اليومي', 'Daily closing', 'দৈনিক ক্লোজিং', 'روزانہ کلوزنگ'],
 };
 const MONEY_COLS = new Set(['total', 'net', 'vat', 'discount', 'profit', 'cost', 'cost_value', 'retail_value', 'amount',
   'opening', 'counted', 'expected', 'difference', 'sales_total', 'balance', 'price', 'line_net', 'gross', 'sales', 'refunds']);
@@ -7221,29 +7223,30 @@ function reportFootRow(kind, rows, cols) {
 }
 const DATE_COLS = new Set(['ts', 'opened_at', 'closed_at', 'created_at']);
 const COL_LABELS = {
-  day: ['اليوم', 'Day'], count: ['العدد', 'Count'], name: ['الاسم', 'Name'], qty: ['الكمية', 'Qty'],
-  method: ['الطريقة', 'Method'], category: ['التصنيف', 'Category'], stock: ['المخزون', 'Stock'],
-  barcode: ['الباركود', 'Barcode'], phone: ['الهاتف', 'Phone'], number: ['الرقم', 'Number'],
-  reason: ['السبب', 'Reason'], register: ['الصندوق', 'Register'], status: ['الحالة', 'Status'],
-  employee: ['الموظف', 'Employee'], kind: ['النوع', 'Kind'], ref: ['المرجع', 'Ref'], note: ['ملاحظة', 'Note'],
-  balance: ['الرصيد', 'Balance'], product: ['المنتج', 'Product'], low_stock: ['حد التنبيه', 'Low stock'],
-  expiry: ['الانتهاء', 'Expiry'], cost: ['التكلفة', 'Cost'], price: ['السعر', 'Price'],
-  cost_value: ['قيمة التكلفة', 'Cost value'], retail_value: ['قيمة البيع', 'Retail value'],
-  refund_method: ['طريقة الاسترداد', 'Refund method'], sales_count: ['الفواتير', 'Sales'],
-  iso: ['التاريخ', 'Date'], date: ['التاريخ', 'Date'], ts: ['الوقت', 'Time'], sale: ['الفاتورة', 'Sale'],
-  supplier: ['المورد', 'Supplier'], branch: ['الفرع', 'Branch'], username: ['المستخدم', 'Username'],
-  role: ['الدور', 'Role'], email: ['البريد', 'Email'], address: ['العنوان', 'Address'],
-  website: ['الموقع', 'Website'], amount: ['المبلغ', 'Amount'], opening: ['الافتتاحي', 'Opening'],
-  counted: ['المعدود', 'Counted'], difference: ['الفرق', 'Difference'], expected: ['المتوقع', 'Expected'],
-  sales: ['المبيعات', 'Sales'], refunds: ['المرتجعات', 'Refunds'], gross: ['الإجمالي', 'Gross'], discount: ['الخصم', 'Discount'], vat: ['الضريبة', 'VAT'],
-  net: ['الصافي', 'Net'], paid: ['المدفوع', 'Paid'], value: ['القيمة', 'Value'],
+  day: ['اليوم', 'Day', 'দিন', 'دن'], count: ['العدد', 'Count', 'সংখ্যা', 'تعداد'], name: ['الاسم', 'Name', 'নাম', 'نام'], qty: ['الكمية', 'Qty', 'পরিমাণ', 'مقدار'],
+  method: ['الطريقة', 'Method', 'পদ্ধতি', 'طریقہ'], category: ['التصنيف', 'Category', 'বিভাগ', 'کیٹیگری'], stock: ['المخزون', 'Stock', 'স্টক', 'اسٹاک'],
+  barcode: ['الباركود', 'Barcode', 'বারকোড', 'بارکوڈ'], phone: ['الهاتف', 'Phone', 'ফোন', 'فون'], number: ['الرقم', 'Number', 'নম্বর', 'نمبر'],
+  reason: ['السبب', 'Reason', 'কারণ', 'وجہ'], register: ['الصندوق', 'Register', 'রেজিস্টার', 'رجسٹر'], status: ['الحالة', 'Status', 'স্ট্যাটাস', 'اسٹیٹس'],
+  employee: ['الموظف', 'Employee', 'কর্মচারী', 'ملازم'], kind: ['النوع', 'Kind', 'ধরন', 'قسم'], ref: ['المرجع', 'Ref', 'রেফারেন্স', 'حوالہ'], note: ['ملاحظة', 'Note', 'নোট', 'نوٹ'],
+  balance: ['الرصيد', 'Balance', 'ব্যালেন্স', 'بیلنس'], product: ['المنتج', 'Product', 'পণ্য', 'پروڈکٹ'], low_stock: ['حد التنبيه', 'Low stock', 'কম স্টক', 'کم اسٹاک'],
+  expiry: ['الانتهاء', 'Expiry', 'মেয়াদ', 'میعاد'], cost: ['التكلفة', 'Cost', 'খরচ', 'لاگت'], price: ['السعر', 'Price', 'দাম', 'قیمت'],
+  cost_value: ['قيمة التكلفة', 'Cost value', 'খরচ মূল্য', 'لاگت قیمت'], retail_value: ['قيمة البيع', 'Retail value', 'বিক্রয় মূল্য', 'فروخت قیمت'],
+  refund_method: ['طريقة الاسترداد', 'Refund method', 'রিফান্ড পদ্ধতি', 'واپسی طریقہ'], sales_count: ['الفواتير', 'Sales', 'বিক্রয়', 'فروخت'],
+  iso: ['التاريخ', 'Date', 'তারিখ', 'تاریخ'], date: ['التاريخ', 'Date', 'তারিখ', 'تاریخ'], ts: ['الوقت', 'Time', 'সময়', 'وقت'], sale: ['الفاتورة', 'Sale', 'বিক্রয়', 'فروخت'],
+  supplier: ['المورد', 'Supplier', 'সরবরাহকারী', 'سپلائر'], branch: ['الفرع', 'Branch', 'শাখা', 'برانچ'], username: ['المستخدم', 'Username', 'ব্যবহারকারী', 'صارف نام'],
+  role: ['الدور', 'Role', 'ভূমিকা', 'کردار'], email: ['البريد', 'Email', 'ইমেইল', 'ای میل'], address: ['العنوان', 'Address', 'ঠিকানা', 'پتہ'],
+  website: ['الموقع', 'Website', 'ওয়েবসাইট', 'ویب سائٹ'], amount: ['المبلغ', 'Amount', 'পরিমাণ', 'رقم'], opening: ['الافتتاحي', 'Opening', 'শুরু', 'آغاز'],
+  counted: ['المعدود', 'Counted', 'গণনা', 'گنتی'], difference: ['الفرق', 'Difference', 'পার্থক্য', 'فرق'], expected: ['المتوقع', 'Expected', 'প্রত্যাশিত', 'متوقع'],
+  sales: ['المبيعات', 'Sales', 'বিক্রয়', 'فروخت'], refunds: ['المرتجعات', 'Refunds', 'রিফান্ড', 'واپسی'], gross: ['الإجمالي', 'Gross', 'মোট', 'ناخالص'], discount: ['الخصم', 'Discount', 'ছাড়', 'رعایت'], vat: ['الضريبة', 'VAT', 'ভ্যাট', 'ٹیکس'],
+  net: ['الصافي', 'Net', 'নিট', 'خالص'], paid: ['المدفوع', 'Paid', 'পরিশোধিত', 'ادا شدہ'], value: ['القيمة', 'Value', 'মূল্য', 'قیمت'],
 };
 function reportLabel(kind) {
-  const pair = REPORT_LABELS[kind] || [kind, kind];
-  return pair[state.lang === 'ar' ? 0 : 1];
+  const pair = REPORT_LABELS[kind] || [kind, kind, kind, kind];
+  const idx = state.lang === 'ar' ? 0 : state.lang === 'bn' ? 2 : state.lang === 'ur' ? 3 : 1;
+  return pair[idx] || pair[1] || kind;
 }
 function colLabel(key) {
-  if (COL_LABELS[key]) return COL_LABELS[key][state.lang === 'ar' ? 0 : 1];
+  if (COL_LABELS[key]) { const _cl = COL_LABELS[key]; const _ci = state.lang === 'ar' ? 0 : state.lang === 'bn' ? 2 : state.lang === 'ur' ? 3 : 1; return _cl[_ci] || _cl[1] || key; }
   const translated = t(key);
   if (translated !== key) return translated;
   return key.replace(/_/g, ' ');

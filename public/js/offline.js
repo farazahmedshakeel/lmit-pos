@@ -20,7 +20,7 @@ export const enqueue = (entry) => { const q = read(QUEUE); q.push(entry); write(
 
 export function initOffline({ state, api, toast, render, loadData, openModal, closeModal, sar, esc }) {
   const ar = () => state.lang === 'ar';
-  const L = (a, e) => (ar() ? a : e);
+  const L = (a, e, b, u) => (ar() ? a : (state.lang === 'bn' ? (b || e) : state.lang === 'ur' ? (u || e) : e));
   let flushing = false;
   let pill = document.getElementById('net-pill');
   if (!pill) {

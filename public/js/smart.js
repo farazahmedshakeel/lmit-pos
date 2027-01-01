@@ -51,7 +51,9 @@ export function initSmart(ctx) {
     return text.split(riyalSvg).map((part) => esc(part)).join(riyalSvg);
   };
   const ar = () => state.lang === 'ar';
-  const L = (a, e) => (ar() ? a : e);
+  const bn = () => state.lang === 'bn';
+  const ur = () => state.lang === 'ur';
+  const L = (a, e, b, u) => (ar() ? a : bn() ? (b || e) : ur() ? (u || e) : e);
   const storeName = () => {
     const s = state.settings?.seller || {};
     const st = state.settings?.store || {};

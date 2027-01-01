@@ -10,7 +10,7 @@ export function initRecovery({ state, render, openModal, closeModal, toast, sar,
   let timer = null;
   let last = '';
   const ar = () => state.lang === 'ar';
-  const L = (a, e) => (ar() ? a : e);
+  const L = (a, e, b, u) => (ar() ? a : (state.lang === 'bn' ? (b || e) : state.lang === 'ur' ? (u || e) : e));
 
   function snapshot() {
     return {

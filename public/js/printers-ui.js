@@ -13,7 +13,7 @@ const ENCODINGS = [['cp1256', 'Windows-1256 (Arabic)'], ['cp1252', 'Windows-1252
 
 export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, can, printing }) {
   const ar = () => state.lang === 'ar';
-  const L = (a, e) => (ar() ? a : e);
+  const L = (a, e, b, u) => (ar() ? a : (state.lang === 'bn' ? (b || e) : state.lang === 'ur' ? (u || e) : e));
   const fmt = (ts) => (ts ? new Date(ts).toLocaleString(ar() ? 'ar-SA' : 'en-GB') : '-');
   let agentState = { checked: false, ok: false, error: '' };
   let sysPrinters = [];
