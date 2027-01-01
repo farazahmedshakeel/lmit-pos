@@ -1014,7 +1014,7 @@ export class Pos extends DurableObject {
     const out = {
       version: 3, basic: true,
       customers: arr(base.customers), suppliers: arr(base.suppliers),
-      employees: arr(base.employees), branches: arr(base.branches),
+      employees: arr(base.employees), branches: arr(base.branches), products: arr(base.products),
       sales: arr(base.sales), sale_items: arr(base.sale_items), payments: arr(base.payments),
       returns: arr(base.returns), return_items: arr(base.return_items),
       purchases: arr(base.purchases), purchase_items: arr(base.purchase_items), purchase_payments: arr(base.purchase_payments),
@@ -1023,7 +1023,7 @@ export class Pos extends DurableObject {
     };
     const maxId = (list) => list.reduce((max, row) => Math.max(max, Number(row.id) || 0), 0);
     const stripId = (row, extra = {}) => { const copy = { ...row, ...extra }; delete copy.id; return copy; };
-    const counts = { sales: 0, returns: 0, customers: 0, suppliers: 0, employees: 0, purchases: 0, expenses: 0 };
+    const counts = { sales: 0, returns: 0, customers: 0, suppliers: 0, employees: 0, products: 0, purchases: 0, expenses: 0 };
 
     // Customers and suppliers: add missing records, keep existing balances.
     const customerMap = new Map();
@@ -1072,6 +1072,30 @@ export class Pos extends DurableObject {
       }
       const row = { ...e, id: ++nextEmployee, updated_at: stampOf(e) };
       out.employees.push(row); employeeByName.set(key, row); counts.employees++;
+    }
+
+    // Products travel for the small-business online stores so a product added on
+    // the Android app is also visible in the online store. Match by barcode, then
+    // by the two names. Desktop categories strip this list before the merge.
+    const productKey = (p) => {
+      const bc = String(p.barcode || '').trim();
+      if (bc) return `b:${bc}`;
+      return `n:${String(p.name_ar || '').trim().toLowerCase()}|${String(p.name_en || '').trim().toLowerCase()}`;
+    };
+    const productByKey = new Map(out.products.map((p) => [productKey(p), p]));
+    let nextProduct = maxId(out.products);
+    for (const p of arr(incoming.products)) {
+      if (!String(p.name_ar || p.name_en || '').trim()) continue;
+      const key = productKey(p);
+      const currentProduct = productByKey.get(key);
+      if (currentProduct) {
+        for (const field of ['name_ar', 'name_en', 'category', 'barcode', 'sku', 'unit', 'price', 'cost', 'wholesale', 'stock', 'low_stock', 'expiry', 'stop_sale', 'note', 'description', 'discount', 'tax', 'active', 'sort']) {
+          if (p[field] !== undefined && p[field] !== null) currentProduct[field] = p[field];
+        }
+        continue;
+      }
+      const row = { ...p, id: ++nextProduct };
+      out.products.push(row); productByKey.set(key, row); counts.products++;
     }
 
     // Branches keep their ids because branches are shared by every computer.
@@ -3164,7 +3188,7 @@ export class Pos extends DurableObject {
         const name = this.vStr(body.name, 'name', { max: 80, req: true });
         const role = Object.keys(ROLE_DEFS).includes(body.role) ? body.role : 'cashier';
         const pin = String(body.pin ?? '');
-        if (pin && !/^\d{4,8}$/.test(pin)) throw { status: 400, code: 'invalid', message: 'PIN must be 4 to 8 digits.' };
+        if (!/^\d{4,8}$/.test(pin)) throw { status: 400, code: 'invalid', message: 'PIN must be 4 to 8 digits.' };
         const perms = cleanPermissions(role, body.permissions);
         if (perms.some((p) => !user.permissions.includes(p)))
           throw { status: 403, code: 'permission', message: 'You cannot grant a permission you do not have.' };
@@ -3495,6 +3519,10 @@ export class Pos extends DurableObject {
     // Only the store owner (settings.manage) may read or write the shared copy.
     if (path === '/api/sync/data') {
       const user = await this.requireUser(request, 'settings.manage');
+      let category = '';
+      try { category = decodeURIComponent(request.headers.get('x-tenant-category') || ''); } catch { category = ''; }
+      if (!category) category = (this.getSetting('tenant_meta') || {}).category || '';
+      const allowProducts = !isDesktopCategory(category);
       if (method === 'GET') {
         const row = this.one("SELECT updated_at,payload FROM cloud_data WHERE key='basic'");
         let data = null;
@@ -3505,6 +3533,48 @@ export class Pos extends DurableObject {
           if (!savedName || savedName === DEFAULT_SETTINGS.seller.name)
             data.settings.seller.name = tenantName;
         }
+        // Employees created in the online store live in the SQL table. Add them
+        // so every computer and Android device receives the same employee list.
+        const empRows = this.all('SELECT id,name,role,pin_hash,permissions,branch_id,active,created_at,updated_at FROM employees');
+        if (empRows.length) {
+          if (!data || typeof data !== 'object' || Array.isArray(data)) data = { version: 3, basic: true };
+          const list = Array.isArray(data.employees) ? data.employees.slice() : [];
+          const byName = new Map(list.map((e) => [String(e.name || '').trim().toLowerCase(), e]));
+          for (const e of empRows) {
+            const key = String(e.name || '').trim().toLowerCase();
+            if (!key) continue;
+            const current = byName.get(key);
+            if (!current) { list.push(e); byName.set(key, e); }
+            else if ((Number(e.updated_at) || 0) >= (Number(current.updated_at) || 0)) Object.assign(current, e);
+          }
+          data.employees = list;
+        }
+        // Small-business stores keep their products online. Desktop categories
+        // stay Windows-only, so their products are never sent to the cloud.
+        if (allowProducts) {
+          const branch = this.defaultBranch();
+          const rows = this.all(`SELECT p.*, COALESCE(sl.qty, 0) AS branch_stock
+            FROM products p LEFT JOIN stock_levels sl ON sl.product_id=p.id AND sl.branch_id=?
+            ORDER BY p.active DESC, p.sort, p.id LIMIT 5000`, branch?.id || 1);
+          if (rows.length) {
+            if (!data || typeof data !== 'object' || Array.isArray(data)) data = { version: 3, basic: true };
+            const list = Array.isArray(data.products) ? data.products.slice() : [];
+            const keyOf = (p) => {
+              const bc = String(p.barcode || '').trim();
+              return bc ? `b:${bc}` : `n:${String(p.name_ar || '').trim().toLowerCase()}|${String(p.name_en || '').trim().toLowerCase()}`;
+            };
+            const byKey = new Map(list.map((p) => [keyOf(p), p]));
+            for (const p of rows) {
+              const { branch_stock, ...product } = p;
+              const row = { ...product, stock: branch_stock, stock_total: product.stock };
+              const key = keyOf(row);
+              const current = byKey.get(key);
+              if (current) Object.assign(current, row);
+              else { list.push(row); byKey.set(key, row); }
+            }
+            data.products = list;
+          }
+        }
         return json({ data, updatedAt: row?.updated_at || 0 });
       }
       if (method === 'POST') {
@@ -3512,6 +3582,7 @@ export class Pos extends DurableObject {
         const incoming = body?.data ?? body ?? {};
         if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming))
           throw { status: 400, code: 'invalid', message: 'Send the store data to sync.' };
+        if (!allowProducts) delete incoming.products;
         // Merge inside one transaction so two computers that sync at the same
         // moment never replace each other's sales.
         const merged = this.ctx.storage.transactionSync(() => {
@@ -3519,9 +3590,60 @@ export class Pos extends DurableObject {
           let current = null;
           try { current = row ? JSON.parse(row.payload) : null; } catch { current = null; }
           const result = this.mergeBasicPayload(current, incoming);
+          if (!allowProducts) delete result.data.products;
+          const now = Date.now();
+          const arr = (value) => (Array.isArray(value) ? value.filter((x) => x && typeof x === 'object' && !Array.isArray(x)) : []);
+          // Keep the live employees table in step with the shared copy so online
+          // sign-in works for employees created on a local computer or Android.
+          for (const e of arr(result.data.employees)) {
+            const empName = String(e.name || '').trim().slice(0, 80);
+            if (!empName) continue;
+            const existing = this.one('SELECT id,updated_at,pin_hash,permissions FROM employees WHERE lower(name)=lower(?)', empName);
+            const incomingAt = Number(e.updated_at) || 0;
+            const perms = typeof e.permissions === 'string' ? e.permissions : JSON.stringify(Array.isArray(e.permissions) ? e.permissions : []);
+            const active = e.active === 0 || e.active === false ? 0 : 1;
+            if (!existing) {
+              this.run('INSERT INTO employees(name,role,pin_hash,permissions,branch_id,active,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)',
+                empName, String(e.role || 'cashier'), String(e.pin_hash || ''), perms, Number(e.branch_id) || 1, active, Number(e.created_at) || incomingAt || now, incomingAt || now);
+            } else if (incomingAt > (Number(existing.updated_at) || 0)) {
+              this.sql.exec('UPDATE employees SET role=?, pin_hash=?, permissions=?, branch_id=?, active=?, updated_at=? WHERE id=?',
+                String(e.role || 'cashier'), e.pin_hash ? String(e.pin_hash) : existing.pin_hash, perms || existing.permissions,
+                Number(e.branch_id) || 1, active, incomingAt, existing.id);
+            }
+          }
+          // Products from an Android/Windows small-business device become live cloud
+          // products, so the online store shows the same catalogue and stock.
+          if (allowProducts) {
+            const branch = this.branchFor(user);
+            const num = (v, d = 0) => { const n = Number(v); return Number.isFinite(n) ? Math.round(n) : d; };
+            for (const p of arr(incoming.products)) {
+              const nameAr = String(p.name_ar || p.name_en || '').trim().slice(0, 120);
+              const nameEn = String(p.name_en || p.name_ar || '').trim().slice(0, 120);
+              if (!nameAr && !nameEn) continue;
+              const barcode = String(p.barcode || '').trim().slice(0, 64);
+              let existing = barcode ? this.one('SELECT * FROM products WHERE barcode=?', barcode) : null;
+              if (!existing) existing = this.one('SELECT * FROM products WHERE lower(name_ar)=lower(?) AND lower(name_en)=lower(?) LIMIT 1', nameAr, nameEn);
+              const stock = Math.max(-1_000_000, Math.min(1_000_000, num(p.stock, 0)));
+              const active = p.active === 0 || p.active === false ? 0 : 1;
+              if (existing) {
+                this.sql.exec(`UPDATE products SET name_ar=?,name_en=?,category=?,barcode=?,unit=?,price=?,cost=?,stock=?,low_stock=?,
+                  expiry=?,stop_sale=?,note=?,discount=?,tax=?,active=?,sort=? WHERE id=?`,
+                  nameAr, nameEn, String(p.category || ''), barcode, String(p.unit || ''), num(p.price), num(p.cost), stock,
+                  Math.max(0, num(p.low_stock, 5)), String(p.expiry || ''), p.stop_sale ? 1 : 0, String(p.note || ''),
+                  Math.max(0, Math.min(100, num(p.discount))), Math.max(0, Math.min(100, num(p.tax, 15))), active, num(p.sort), existing.id);
+                this.sql.exec('INSERT OR REPLACE INTO stock_levels(product_id,branch_id,qty) VALUES(?,?,?)', existing.id, branch.id, stock);
+              } else {
+                const id = this.run(`INSERT INTO products(name_ar,name_en,category,barcode,unit,price,cost,stock,low_stock,expiry,stop_sale,note,discount,tax,active,sort)
+                  VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+                  nameAr, nameEn, String(p.category || ''), barcode, String(p.unit || ''), num(p.price), num(p.cost), stock,
+                  Math.max(0, num(p.low_stock, 5)), String(p.expiry || ''), p.stop_sale ? 1 : 0, String(p.note || ''),
+                  Math.max(0, Math.min(100, num(p.discount))), Math.max(0, Math.min(100, num(p.tax, 15))), active, num(p.sort));
+                this.sql.exec('INSERT OR REPLACE INTO stock_levels(product_id,branch_id,qty) VALUES(?,?,?)', id, branch.id, stock);
+              }
+            }
+          }
           const payload = JSON.stringify(result.data);
           if (payload.length > 24_000_000) throw { status: 413, code: 'too_large', message: 'The store data is too large for the online copy.' };
-          const now = Date.now();
           this.sql.exec("INSERT OR REPLACE INTO cloud_data(key,updated_at,payload) VALUES('basic',?,?)",
             now, payload);
           return { counts: result.counts, sales: result.data.sales.length, bytes: payload.length, updatedAt: now };

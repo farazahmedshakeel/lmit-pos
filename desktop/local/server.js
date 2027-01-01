@@ -1263,6 +1263,51 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     } catch { return false; }
   }
 
+  // Verify an employee against the online store when this computer does not have
+  // that employee yet (for example, created on another device or the web).
+  async function onlineEmployeeLogin(identifier, secret) {
+    const name = String(identifier || '').trim();
+    const pin = String(secret || '');
+    const c = readCloud();
+    if (!name || name.includes('@') || !pin || !c.base || typeof internetFetch !== 'function') return false;
+    try {
+      const res = await fetchCloud(`${c.base}/login`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ identifier: name, secret: pin }),
+      }, 8000);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.employee) return false;
+      const rawCookie = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie()[0] : res.headers.get('set-cookie');
+      const cookie = String(rawCookie || '').split(';')[0];
+      if (!cookie) return false;
+      let permissions = null;
+      let branchId = 0;
+      try {
+        const st = await fetchCloud(`${c.base}/state`, { headers: { cookie } }, 8000);
+        const state = await st.json().catch(() => ({}));
+        if (state?.user) {
+          permissions = Array.isArray(state.user.permissions) ? state.user.permissions : null;
+          branchId = Number(state.user.branchId) || 0;
+        }
+      } catch { /* keep the employee fields from the login reply */ }
+      const empName = String(data.employee.name || name).trim().slice(0, 80);
+      const role = String(data.employee.role || 'cashier');
+      const now = Date.now();
+      const pinHash = await store.pos.hashPassword(pin);
+      const existing = store.sqlite.exec('SELECT id FROM employees WHERE lower(name)=lower(?)', empName).toArray()[0];
+      const permJson = permissions ? JSON.stringify(permissions) : null;
+      if (existing) {
+        const branch = branchId || Number(store.sqlite.exec('SELECT branch_id FROM employees WHERE id=?', existing.id).toArray()[0]?.branch_id) || 1;
+        if (permJson !== null) store.sqlite.exec('UPDATE employees SET role=?, pin_hash=?, permissions=?, branch_id=?, active=1, updated_at=? WHERE id=?', role, pinHash, permJson, branch, now, existing.id);
+        else store.sqlite.exec('UPDATE employees SET role=?, pin_hash=?, branch_id=?, active=1, updated_at=? WHERE id=?', role, pinHash, branch, now, existing.id);
+      } else {
+        store.sqlite.exec('INSERT INTO employees(name,role,pin_hash,permissions,branch_id,active,created_at,updated_at) VALUES(?,?,?,?,?,1,?,?)',
+          empName, role, pinHash, permJson || '', branchId || 1, now, now);
+      }
+      return true;
+    } catch { return false; }
+  }
+
   async function saveCloudConnection({ base, storeUrl, email, cookie, csrf, pushSetup = true, setupSynced = false }) {
     const prev = readCloud();
     const sameStore = prev.base === base;
@@ -1595,19 +1640,22 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       if (onlineLock && req.method === 'POST' && url.pathname === '/api/login' && response.status === 401 && typeof body === 'string') {
         let login = {};
         try { login = JSON.parse(body || '{}'); } catch { login = {}; }
-        const identifier = String(login.identifier ?? login.email ?? login.username ?? '').trim();
-        const secret = String(login.secret ?? login.password ?? '');
-        if (identifier.includes('@') && secret) {
+        const identifier = String(login.identifier ?? login.email ?? login.username ?? login.employee ?? '').trim();
+        const secret = String(login.secret ?? login.pin ?? login.password ?? '');
+        if (identifier && secret) {
           const err = await response.clone().json().catch(() => null);
           const code = err?.error?.code || '';
-          if ((code === 'bad_credentials' || code === 'email_required') && await onlineOwnerLogin(identifier, secret)) {
-            response = await worker.default.fetch(new Request(origin + (req.url || '/'), init), store.env);
+          if (code === 'bad_credentials' || code === 'email_required' || code === 'invalid') {
+            const ok = identifier.includes('@')
+              ? await onlineOwnerLogin(identifier, secret)
+              : await onlineEmployeeLogin(identifier, secret);
+            if (ok) response = await worker.default.fetch(new Request(origin + (req.url || '/'), init), store.env);
           }
         }
       }
-      // A completed sale, refund or void is merged with the shared copy shortly
+      // A completed sale, refund, void or product/employee change is merged with the shared copy shortly
       // after it is saved, so other computers see it without waiting for the night.
-      if (req.method === 'POST' && response.ok && /^\/api\/(sales|returns)(\/|$)/.test(url.pathname)) {
+      if (req.method !== 'GET' && response.ok && /^\/api\/(sales|returns|products|employees)(\/|$)/.test(url.pathname)) {
         const cloud = readCloud();
         if (cloud.base && cloud.cookie) scheduleBasicSync();
       }

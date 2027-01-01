@@ -293,8 +293,9 @@ export async function createAndroidRuntime({
     const all = (table) => { try { return store.sqlite.exec(`SELECT * FROM ${table}`).toArray(); } catch { return []; } };
     const get = (key) => { try { return store.pos.getSetting(key); } catch { return null; } };
     return {
-      version: 2, basic: true, exported_at: new Date().toISOString(),
+      version: 3, basic: true, exported_at: new Date().toISOString(),
       customers: all('customers'), suppliers: all('suppliers'), employees: all('employees'), branches: all('branches'),
+      products: all('products'),
       sales: all('sales'), sale_items: all('sale_items'), payments: all('payments'),
       returns: all('returns'), return_items: all('return_items'),
       purchases: all('purchases'), purchase_items: all('purchase_items'), purchase_payments: all('purchase_payments'),
@@ -328,7 +329,7 @@ export async function createAndroidRuntime({
       const body = await res.json().catch(() => ({}));
       const data = body?.data;
       if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
-      if (!Array.isArray(data.sales) && !Array.isArray(data.customers) && !data.settings) return false;
+      if (!Array.isArray(data.sales) && !Array.isArray(data.customers) && !Array.isArray(data.products) && !data.settings) return false;
       store.pos.mergeBasicLocal(data);
       // The basic sync copy can hold the default seller name. The live online
       // settings always win, so the app shows the real store name.
@@ -660,6 +661,57 @@ export async function createAndroidRuntime({
     } catch { return false; }
   }
 
+  // Verify an employee on the online store when this device or computer does not
+  // have that employee yet. The employee then signs in locally with their own
+  // name and PIN, so their sales keep their own cashier name.
+  async function onlineEmployeeLogin(identifier, secret) {
+    const name = String(identifier || '').trim();
+    const pin = String(secret || '');
+    const c = readCloud();
+    if (!name || name.includes('@') || !pin || !c.base) return false;
+    try {
+      const res = await fetchCloud(`${c.base}/login`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ identifier: name, secret: pin }),
+      }, 8000);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.employee) return false;
+      const rawCookie = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie()[0] : res.headers.get('set-cookie');
+      const cookie = String(rawCookie || '').split(';')[0];
+      if (!cookie) return false;
+      let permissions = null;
+      let branchId = 0;
+      try {
+        const st = await fetchCloud(`${c.base}/state`, { headers: { cookie } }, 8000);
+        const state = await st.json().catch(() => ({}));
+        if (state?.user) {
+          permissions = Array.isArray(state.user.permissions) ? state.user.permissions : null;
+          branchId = Number(state.user.branchId) || 0;
+        }
+      } catch { /* keep the employee fields from the login reply */ }
+      const empName = String(data.employee.name || name).trim().slice(0, 80);
+      const role = String(data.employee.role || 'cashier');
+      const now = Date.now();
+      const pinHash = await store.pos.hashPassword(pin);
+      const existing = store.sqlite.exec('SELECT id FROM employees WHERE lower(name)=lower(?)', empName).toArray()[0];
+      const permJson = permissions ? JSON.stringify(permissions) : null;
+      if (existing) {
+        const branch = branchId || Number(store.sqlite.exec('SELECT branch_id FROM employees WHERE id=?', existing.id).toArray()[0]?.branch_id) || 1;
+        if (permJson !== null) {
+          store.sqlite.exec('UPDATE employees SET role=?, pin_hash=?, permissions=?, branch_id=?, active=1, updated_at=? WHERE id=?',
+            role, pinHash, permJson, branch, now, existing.id);
+        } else {
+          store.sqlite.exec('UPDATE employees SET role=?, pin_hash=?, branch_id=?, active=1, updated_at=? WHERE id=?',
+            role, pinHash, branch, now, existing.id);
+        }
+      } else {
+        store.sqlite.exec('INSERT INTO employees(name,role,pin_hash,permissions,branch_id,active,created_at,updated_at) VALUES(?,?,?,?,?,1,?,?)',
+          empName, role, pinHash, permJson || '', branchId || 1, now, now);
+      }
+      return true;
+    } catch { return false; }
+  }
+
   async function saveCloudConnection({ base, storeUrl, email, cookie, csrf, pushSetup = true, setupSynced = false }) {
     const prev = readCloud();
     const sameStore = prev.base === base;
@@ -758,21 +810,27 @@ export async function createAndroidRuntime({
     let response = await runRoute(request);
     const cookies = (response && response._snsCookies) || [];
     for (const line of cookies) applyCookieHeader(line);
-    // Owner password changed online: check with the online store, then retry.
-    if (lock && method === 'POST' && path === '/api/login' && response.status === 401 && typeof body === 'string') {
+    // Owner password changed online, or an employee was created on another
+    // device: check with the online store, then retry local sign-in.
+    if (method === 'POST' && path === '/api/login' && response.status === 401 && typeof body === 'string') {
       let login = {};
       try { login = JSON.parse(body || '{}'); } catch { login = {}; }
-      const identifier = String(login.identifier ?? login.email ?? login.username ?? '').trim();
-      const secret = String(login.secret ?? login.password ?? '');
-      if (identifier.includes('@') && secret) {
+      const identifier = String(login.identifier ?? login.email ?? login.username ?? login.employee ?? '').trim();
+      const secret = String(login.secret ?? login.pin ?? login.password ?? '');
+      if (identifier && secret) {
         const err = await response.clone().json().catch(() => null);
         const code = err?.error?.code || '';
-        if ([ 'bad_credentials', 'email_required' ].includes(code) && await onlineOwnerLogin(identifier, secret)) {
-          const retryHeaders = new Headers(init.headers || {});
-          if (sessionCookie) retryHeaders.set('x-pos-session', sessionCookie);
-          const retry = new Request(origin + url.pathname + url.search, { method, headers: retryHeaders, body });
-          response = await runRoute(retry);
-          for (const line of (response && response._snsCookies) || []) applyCookieHeader(line);
+        if ([ 'bad_credentials', 'email_required', 'invalid' ].includes(code)) {
+          const ok = identifier.includes('@')
+            ? await onlineOwnerLogin(identifier, secret)
+            : await onlineEmployeeLogin(identifier, secret);
+          if (ok) {
+            const retryHeaders = new Headers(init.headers || {});
+            if (sessionCookie) retryHeaders.set('x-pos-session', sessionCookie);
+            const retry = new Request(origin + url.pathname + url.search, { method, headers: retryHeaders, body });
+            response = await runRoute(retry);
+            for (const line of (response && response._snsCookies) || []) applyCookieHeader(line);
+          }
         }
       }
     }
@@ -796,7 +854,7 @@ export async function createAndroidRuntime({
         if (localSalesCount() === 0) await pullBasicDataFromCloud(cloud);
       }
     }
-    if (method === 'POST' && response.ok && /^\/api\/(sales|returns)(\/|$)/.test(path)) {
+    if (method !== 'GET' && response.ok && /^\/api\/(sales|returns|products|employees)(\/|$)/.test(path)) {
       const cloud = readCloud();
       if (cloud.base && cloud.cookie) scheduleBasicSync();
     }

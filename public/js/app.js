@@ -6472,6 +6472,7 @@ function employeeForm(row) {
       permissions: [...document.querySelectorAll('.emp-perm:checked')].map((i) => i.value),
     };
     const pin = document.getElementById('emp-pin').value.trim();
+    if (!row && !/^\d{4,8}$/.test(pin)) { modalError('emp-err', new Error('PIN must be 4 to 8 digits.')); return; }
     if (pin) body.pin = pin;
     if (row) body.active = document.getElementById('emp-active').checked;
     try {
