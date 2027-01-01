@@ -243,8 +243,7 @@ html.no-flex-gap[dir="ltr"] .print-preview-head > * + * { margin-left: 10px; }
 .receipt .r-logo img { display: block; max-width: 45mm; max-width: min(45mm, 100%); max-height: 20mm; margin: 0 auto 4px; object-fit: contain; }
 .receipt table { width: 100%; border-collapse: collapse; margin: 8px 0; }
 .receipt th { border-block: 1px solid #000; padding: 3px 2px; text-align: start; font-size: .92em; }
-@supports not (margin-inline-start: 0) { html[dir="rtl"] .receipt th { border-top: 1px solid #000; border-bottom: 1px solid #000; } }
-@supports not (margin-inline-start: 0) { html[dir="ltr"] .receipt th { border-top: 1px solid #000; border-bottom: 1px solid #000; } }
+@supports not (margin-inline-start: 0) { .receipt th { border-top: 1px solid #000; border-bottom: 1px solid #000; } }
 .receipt td { padding: 3px 2px; vertical-align: top; }
 /* Thermal receipt hierarchy: strong store name and title, quiet labels, bold
    values, and full-width rows that waste no paper. */
@@ -266,8 +265,7 @@ html.no-flex-gap[dir="ltr"] .receipt .r-invoice > * + * { margin-left: 6px; }
 .receipt .r-invoice b { font-weight: 800; }
 .receipt .r-meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 10px; border-block: 1px solid #000;
   padding: 5px 0; margin: 1px 0 3px; font-size: .86em; grid-gap: 2px 10px; }
-@supports not (margin-inline-start: 0) { html[dir="rtl"] .receipt .r-meta-grid { border-top: 1px solid #000; border-bottom: 1px solid #000; } }
-@supports not (margin-inline-start: 0) { html[dir="ltr"] .receipt .r-meta-grid { border-top: 1px solid #000; border-bottom: 1px solid #000; } }
+@supports not (margin-inline-start: 0) { .receipt .r-meta-grid { border-top: 1px solid #000; border-bottom: 1px solid #000; } }
 .receipt .r-meta-row.r-span-2 { grid-column: 1 / -1; }
 .receipt .r-meta-row { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; line-height: 1.35; min-width: 0; }
 html.no-flex-gap .receipt .r-meta-row > * + * { margin-inline-start: 6px; }
@@ -291,8 +289,7 @@ html.no-flex-gap[dir="ltr"] .receipt .r-meta-row > * + * { margin-left: 6px; }
    names wrap between words (not inside a word). */
 .receipt .r-items { width: 100%; table-layout: fixed; margin: 5px 0 4px; }
 .receipt .r-items th { font-size: .72em; font-weight: 700; color: #000; border-block: 1.2px solid #000; white-space: nowrap; padding: 3px 1px; }
-@supports not (margin-inline-start: 0) { html[dir="rtl"] .receipt .r-items th { border-top: 1.2px solid #000; border-bottom: 1.2px solid #000; } }
-@supports not (margin-inline-start: 0) { html[dir="ltr"] .receipt .r-items th { border-top: 1.2px solid #000; border-bottom: 1.2px solid #000; } }
+@supports not (margin-inline-start: 0) { .receipt .r-items th { border-top: 1.2px solid #000; border-bottom: 1.2px solid #000; } }
 .receipt .r-items th:nth-child(2) { width: 11%; }
 .receipt .r-items th:nth-child(3) { width: 18%; }
 .receipt .r-items th:nth-child(4) { width: 19%; }
@@ -326,11 +323,9 @@ html.no-flex-gap[dir="ltr"] .receipt .r-payment div > * + * { margin-left: 10px;
 .receipt .r-payment b { font-weight: 700; white-space: nowrap; }
 .receipt .r-credit { border-top-style: solid; }
 .receipt.r-dense .r-items td { padding-block: 1.5px; line-height: 1.24; }
-@supports not (margin-inline-start: 0) { html[dir="rtl"] .receipt.r-dense .r-items td { padding-top: 1.5px; padding-bottom: 1.5px; } }
-@supports not (margin-inline-start: 0) { html[dir="ltr"] .receipt.r-dense .r-items td { padding-top: 1.5px; padding-bottom: 1.5px; } }
+@supports not (margin-inline-start: 0) { .receipt.r-dense .r-items td { padding-top: 1.5px; padding-bottom: 1.5px; } }
 .receipt.r-dense .r-items th { padding-block: 2px; }
-@supports not (margin-inline-start: 0) { html[dir="rtl"] .receipt.r-dense .r-items th { padding-top: 2px; padding-bottom: 2px; } }
-@supports not (margin-inline-start: 0) { html[dir="ltr"] .receipt.r-dense .r-items th { padding-top: 2px; padding-bottom: 2px; } }
+@supports not (margin-inline-start: 0) { .receipt.r-dense .r-items th { padding-top: 2px; padding-bottom: 2px; } }
 .receipt.r-dense .r-contact, .receipt.r-dense .r-party { line-height: 1.3; }
 .receipt .r-qr { text-align: center; margin: 8px 0 2px; }
 .receipt .r-qr svg { width: 44mm; height: 44mm; }
@@ -411,14 +406,12 @@ html.no-flex-gap[dir="ltr"] .a4-doc-number > * + * { margin-left: 6mm; }
 .a4-barcode .r-barcode { width: 100%; height: 13mm; }
 .a4-barcode small { display: block; margin-top: 1mm; font-size: 9.5px; letter-spacing: .08em; direction: ltr; text-align: center; }
 .a4-parties { display: grid; grid-template-columns: repeat(auto-fit, minmax(38mm, 1fr)); gap: 3mm 6mm; margin: 5mm 0; padding: 3.5mm 0; border-block: 1px solid #bbb; grid-gap: 3mm 6mm; }
-@supports not (margin-inline-start: 0) { html[dir="rtl"] .a4-parties { border-top: 1px solid #bbb; border-bottom: 1px solid #bbb; } }
-@supports not (margin-inline-start: 0) { html[dir="ltr"] .a4-parties { border-top: 1px solid #bbb; border-bottom: 1px solid #bbb; } }
+@supports not (margin-inline-start: 0) { .a4-parties { border-top: 1px solid #bbb; border-bottom: 1px solid #bbb; } }
 .a4-parties span { display: block; margin-bottom: .5mm; font-size: 9px; color: #555; text-transform: uppercase; letter-spacing: .03em; }
 .a4-parties b { font-size: 11.5px; font-weight: 700; }
 .a4-items { width: 100%; table-layout: fixed; border-collapse: collapse; margin: 5mm 0; font-size: 11.5px; }
 .a4-items th { padding: 2.2mm 1.6mm; border-block: 1.5px solid #111; background: #f1f1ef; color: #222; font-size: 10px; font-weight: 700; text-align: start; white-space: nowrap; }
-@supports not (margin-inline-start: 0) { html[dir="rtl"] .a4-items th { border-top: 1.5px solid #111; border-bottom: 1.5px solid #111; } }
-@supports not (margin-inline-start: 0) { html[dir="ltr"] .a4-items th { border-top: 1.5px solid #111; border-bottom: 1.5px solid #111; } }
+@supports not (margin-inline-start: 0) { .a4-items th { border-top: 1.5px solid #111; border-bottom: 1.5px solid #111; } }
 .a4-items td { padding: 2.2mm 1.6mm; border-bottom: .5px solid #c9c9c9; vertical-align: top; }
 .a4-items .a4-num { width: 9mm; text-align: center; white-space: nowrap; }
 .a4-items .a4-qty { width: 15mm; text-align: center; white-space: nowrap; }
@@ -509,61 +502,6 @@ h1, h2, .cat-title, .stat .v, .cart-totals .t.grand { font-family: 'Jost', 'IBM 
 .btn.brass { background: var(--brass-500); }
 .chips button[aria-current="true"] { background: var(--forest-800); border-color: var(--forest-800); }
 .receipt .r-logo { font-family: 'Bodoni Moda', serif; }
-
-/* Chrome 62 (and other old WebViews) lack flex gap: fall back to margins. */
-html.no-flex-gap .row { gap: 0; }
-html.no-flex-gap .row > * + * { margin-inline-start: 10px; }
-html.no-flex-gap .topbar { gap: 0; }
-html.no-flex-gap .topbar > * + * { margin-inline-start: 12px; }
-html.no-flex-gap .tabs { gap: 0; }
-html.no-flex-gap .tabs > * + * { margin-inline-start: 4px; }
-html.no-flex-gap .chips { gap: 0; }
-html.no-flex-gap .chips > * + * { margin-inline-start: 6px; }
-html.no-flex-gap .side-nav { gap: 0; }
-html.no-flex-gap .side-nav > * + * { margin-top: 2px; }
-html.no-flex-gap .side-foot { gap: 0; }
-html.no-flex-gap .side-foot > * + * { margin-top: 8px; }
-html.no-flex-gap .cart-line { gap: 0; }
-html.no-flex-gap .cart-line > * + * { margin-inline-start: 8px; }
-html.no-flex-gap .cart-line .qty { gap: 0; }
-html.no-flex-gap .cart-line .qty > * + * { margin-inline-start: 4px; }
-html.no-flex-gap .inv-meta { gap: 0; }
-html.no-flex-gap .inv-meta > * + * { margin-inline-start: 6px; }
-html.no-flex-gap .quick-discounts { gap: 0; }
-html.no-flex-gap .quick-discounts > * + * { margin-inline-start: 6px; }
-html.no-flex-gap .dash-head { gap: 0; }
-html.no-flex-gap .dash-head > * + * { margin-inline-start: 14px; }
-html.no-flex-gap .page-head { gap: 0; }
-html.no-flex-gap .page-head > * + * { margin-inline-start: 10px; }
-html.no-flex-gap .settings-nav { gap: 0; }
-html.no-flex-gap .settings-nav > * + * { margin-inline-start: 7px; }
-html.no-flex-gap .contact-body { gap: 0; }
-html.no-flex-gap .contact-body > * + * { margin-top: 2px; }
-/* Product cards (flex column) */
-html.no-flex-gap .product { gap: 0; }
-html.no-flex-gap .product > * + * { margin-top: 6px; }
-html.no-flex-gap .product .p-price { gap: 0; }
-html.no-flex-gap .product .p-price > * + * { margin-inline-start: 6px; }
-html.no-flex-gap .pos-catalog-panel .product { gap: 0; }
-html.no-flex-gap .pos-catalog-panel .product > * + * { margin-top: 8px; }
-html.no-flex-gap .pos-catalog-panel .product-row { gap: 0; }
-html.no-flex-gap .pos-catalog-panel .product-row > * + * { margin-inline-start: 8px; }
-html.no-flex-gap .pos-catalog-panel .product-row .p-price { gap: 0; }
-html.no-flex-gap .pos-catalog-panel .product-row .p-price > * + * { margin-top: 1px; }
-/* Cart lines and totals */
-html.no-flex-gap .cart-line .sub { gap: 0; }
-html.no-flex-gap .cart-line .sub > * + * { margin-inline-start: 2px; }
-html.no-flex-gap .cart-totals .t { gap: 0; }
-html.no-flex-gap .cart-totals .t > * + * { margin-inline-start: 10px; }
-/* Modal header rows */
-html.no-flex-gap .modal .row { gap: 0; }
-html.no-flex-gap .modal .row > * + * { margin-inline-start: 10px; }
-/* Settings forms and blocks */
-html.no-flex-gap .settings-block-head { gap: 0; }
-html.no-flex-gap .settings-block-head > * + * { margin-inline-start: 12px; }
-/* Stat cards */
-html.no-flex-gap .stat { gap: 0; }
-html.no-flex-gap .stat > * + * { margin-top: 2px; }
 
 /* Device-class hooks set by the Android bootstrap. */
 html.device-terminal body { font-size: 13.5px; }
@@ -696,8 +634,7 @@ html.no-flex-gap[dir="ltr"] .qp-item > * + * { margin-left: 10px; }
 @supports not (margin-inline-start: 0) { html[dir="rtl"] .receipt.w80.r-space-wide .r-items td.r-prod, html[dir="rtl"] .receipt.w58.r-space-wide .r-items td.r-prod { padding-right: 1px; padding-left: 4px; } }
 @supports not (margin-inline-start: 0) { html[dir="ltr"] .receipt.w80.r-space-wide .r-items td.r-prod, html[dir="ltr"] .receipt.w58.r-space-wide .r-items td.r-prod { padding-left: 1px; padding-right: 4px; } }
 .receipt.r-layout-modern .r-items th { border-block: 2px solid #000; background: #f6f5f1; }
-@supports not (margin-inline-start: 0) { html[dir="rtl"] .receipt.r-layout-modern .r-items th { border-top: 2px solid #000; border-bottom: 2px solid #000; } }
-@supports not (margin-inline-start: 0) { html[dir="ltr"] .receipt.r-layout-modern .r-items th { border-top: 2px solid #000; border-bottom: 2px solid #000; } }
+@supports not (margin-inline-start: 0) { .receipt.r-layout-modern .r-items th { border-top: 2px solid #000; border-bottom: 2px solid #000; } }
 .receipt.r-layout-modern .r-tot .grand td { border-top: 2px double #000; }
 .printer-setup { margin-bottom: 10px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px; background: #fbfaf5; font-size: 12px; color: var(--muted); }
 .printer-setup summary { cursor: pointer; font-weight: 700; color: var(--forest-800); }
@@ -775,7 +712,7 @@ html.no-flex-gap[dir="ltr"] .designer-preview-head > * + * { margin-left: 10px; 
 /* A4 on narrow screens: stack the header, totals and items; print keeps full A4. */
 @media screen and (max-width: 760px) {
   .receipt.wa4 { width: 100% !important; min-height: 0; padding: calc(6mm + var(--rm-t, 0mm)) calc(4mm + var(--rm-r, 0mm)) calc(6mm + var(--rm-b, 0mm)) calc(4mm + var(--rm-l, 0mm)); }
-  .receipt.wa4 .a4-head, .receipt.wa4 .a4-bottom { grid-template-columns: 1fr; gap: 4mm; }
+  .receipt.wa4 .a4-head, .receipt.wa4 .a4-bottom { grid-template-columns: 1fr; gap: 4mm; grid-gap: 4mm; }
   .receipt.wa4 .a4-payment { max-width: none; }
   .receipt.wa4 .a4-items { font-size: 9.5px; }
   .receipt.wa4 .a4-items .a4-num { width: 6mm; }
@@ -1139,9 +1076,6 @@ kbd { font-family: inherit; }
 .held-meta { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; font-size: 11px; color: var(--muted); }
 html.no-flex-gap .held-meta > * + * { margin-top: 2px; }
 .held-actions { grid-column: 1 / -1; display: flex; gap: 5px; justify-content: flex-end; }
-html.no-flex-gap .held-actions > * + * { margin-inline-start: 5px; }
-html.no-flex-gap[dir="rtl"] .held-actions > * + * { margin-right: 5px; }
-html.no-flex-gap[dir="ltr"] .held-actions > * + * { margin-left: 5px; }
 .pick-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; text-align: start; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
 html.no-flex-gap .pick-row > * + * { margin-inline-start: 8px; }
 html.no-flex-gap[dir="rtl"] .pick-row > * + * { margin-right: 8px; }
@@ -1635,7 +1569,7 @@ html.no-flex-gap[dir="ltr"] .adv-rows > div > * + * { margin-left: 14px; }
 /* Paper size picker */
 .paper-back{position:fixed;top:0;right:0;bottom:0;left:0;z-index:10000;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;padding:16px}
 .paper-box{background:var(--paper,#fff);color:inherit;border-radius:14px;padding:18px;width:360px;max-width:100%;width:min(360px,100%);display:grid;gap:12px;text-align:center;box-shadow:0 10px 40px rgba(0,0,0,.3); grid-gap: 12px; }
-.paper-opts{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.paper-opts{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;grid-gap:8px}
 .paper-opts .btn{display:flex;flex-direction:column;gap:2px;padding:12px 4px;font-weight:700}
 html.no-flex-gap .paper-opts .btn > * + * { margin-top: 2px; }
 .paper-opts small{font-weight:400;font-size:11px;opacity:.8}
@@ -1774,9 +1708,9 @@ html.no-flex-gap .pos-entry > * + * { margin-inline-start: 6px; }
 html.no-flex-gap[dir="rtl"] .pos-entry > * + * { margin-right: 6px; }
 html.no-flex-gap[dir="ltr"] .pos-entry > * + * { margin-left: 6px; }
 .pos-scan-box, .pos-search-box { display: flex; align-items: center; gap: 6px; height: 36px; min-width: 0; border: 1px solid var(--line); border-radius: 8px; background: #fff; padding: 0 8px; }
-html.no-flex-gap .pos-scan-box, .pos-search-box > * + * { margin-inline-start: 6px; }
-html.no-flex-gap[dir="rtl"] .pos-scan-box, .pos-search-box > * + * { margin-right: 6px; }
-html.no-flex-gap[dir="ltr"] .pos-scan-box, .pos-search-box > * + * { margin-left: 6px; }
+html.no-flex-gap .pos-scan-box > * + *, html.no-flex-gap .pos-search-box > * + * { margin-inline-start: 6px; }
+html.no-flex-gap[dir="rtl"] .pos-scan-box > * + *, html.no-flex-gap[dir="rtl"] .pos-search-box > * + * { margin-right: 6px; }
+html.no-flex-gap[dir="ltr"] .pos-scan-box > * + *, html.no-flex-gap[dir="ltr"] .pos-search-box > * + * { margin-left: 6px; }
 .pos-scan-box { flex: 1 1 130px; border-color: var(--forest-600); }
 .pos-search-box { flex: 1.25 1 180px; }
 .pos-scan-box > span, .pos-search-box > span { font-size: 9.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .4px; color: var(--muted); white-space: nowrap; flex: 0 0 auto; }

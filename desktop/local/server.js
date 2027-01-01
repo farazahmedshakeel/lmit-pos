@@ -880,6 +880,9 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
       // Merge the shared copy into this computer. Existing local sales are kept
       // and sales from other computers are added once, by invoice UUID.
       store.pos.mergeBasicLocal(data);
+      // The live online settings are authoritative, so a stale shared copy
+      // cannot keep an old store name or receipt setup on this computer.
+      await pullSettingsFromCloud(c);
       return true;
     } catch { return false; }
   }
@@ -1100,7 +1103,7 @@ export async function startLocalServer({ dataDir, publicDir, adminOnly = false, 
     const summary = summarizeDay(day);
     const resp = await fetchCloud(`${links.apiBase}/sync/summary`, {
       method: 'POST', headers: { 'content-type': 'application/json', cookie: c.cookie, 'x-csrf-token': c.csrf || '' },
-      body: JSON.stringify({ ...summary, kind }),
+      body: JSON.stringify({ ...summary, kind, device_id: deviceId() }),
     });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {

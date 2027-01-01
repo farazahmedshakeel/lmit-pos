@@ -42,7 +42,8 @@ CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY, csrf TEXT NOT N
 CREATE TABLE IF NOT EXISTS rate_limits(key TEXT PRIMARY KEY, n INTEGER NOT NULL, reset INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS branches(
   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, phone TEXT NOT NULL DEFAULT '',
-  address TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL DEFAULT 0
+  address TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS stock_levels(
   product_id INTEGER NOT NULL, branch_id INTEGER NOT NULL, qty INTEGER NOT NULL DEFAULT 0,
@@ -118,7 +119,7 @@ CREATE TABLE IF NOT EXISTS return_items(
 CREATE TABLE IF NOT EXISTS employees(
   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'cashier',
   pin_hash TEXT NOT NULL DEFAULT '', permissions TEXT NOT NULL DEFAULT '', branch_id INTEGER NOT NULL DEFAULT 1,
-  active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL DEFAULT 0
+  active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS audit_log(
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, actor TEXT NOT NULL DEFAULT '',
@@ -174,6 +175,14 @@ CREATE TABLE IF NOT EXISTS cloud_summaries(
 CREATE TABLE IF NOT EXISTS summary_sends(
   day TEXT NOT NULL, kind TEXT NOT NULL, sent_at INTEGER NOT NULL,
   PRIMARY KEY(day, kind)
+);
+CREATE TABLE IF NOT EXISTS cloud_summary_devices(
+  day TEXT NOT NULL, device_id TEXT NOT NULL, updated_at INTEGER NOT NULL, payload TEXT NOT NULL,
+  PRIMARY KEY(day, device_id)
+);
+CREATE TABLE IF NOT EXISTS summary_device_sends(
+  day TEXT NOT NULL, kind TEXT NOT NULL, device_id TEXT NOT NULL, sent_at INTEGER NOT NULL,
+  PRIMARY KEY(day, kind, device_id)
 );
 CREATE INDEX IF NOT EXISTS idx_cloud_summaries_updated ON cloud_summaries(updated_at);
 CREATE TABLE IF NOT EXISTS devices(
@@ -272,6 +281,66 @@ function onlineSummaryRow(day, updatedAt, data, opts) {
   if (opts.smart === true && Array.isArray(data.hours)) out.hours = data.hours;
   if (opts.employees === true && Array.isArray(data.employees)) out.employees = data.employees;
   return out;
+}
+// Two terminals can trade on the same day. Each device sends its own day totals,
+// and the online copy adds them together instead of replacing one device's sales.
+const SUMMARY_SUM_FIELDS = ['sales_count', 'gross', 'discount', 'net', 'vat', 'total', 'cash', 'card', 'other',
+  'refunds', 'returns_count', 'expenses', 'items_sold', 'cash_count', 'card_count'];
+function mergeSummaryPayloads(payloads) {
+  const list = (Array.isArray(payloads) ? payloads : []).filter((p) => p && typeof p === 'object' && !Array.isArray(p));
+  const out = {};
+  let currency = 'SAR';
+  let hasHours = false;
+  let cashierSum = 0;
+  let hasEmployees = false;
+  const hours = Array.from({ length: 24 }, () => 0);
+  const empMap = new Map();
+  for (const p of list) {
+    if (p.currency) currency = String(p.currency).slice(0, 12);
+    for (const f of SUMMARY_SUM_FIELDS) if (p[f] !== undefined) out[f] = (Number(out[f]) || 0) + (Number(p[f]) || 0);
+    if (Array.isArray(p.hours) && p.hours.length === 24) {
+      hasHours = true;
+      for (let i = 0; i < 24; i++) hours[i] += Number(p.hours[i]) || 0;
+    }
+    if (Array.isArray(p.employees)) {
+      hasEmployees = true;
+      for (const e of p.employees) {
+        if (!e || typeof e !== 'object') continue;
+        const name = String(e.name || 'owner').trim().slice(0, 80) || 'owner';
+        const row = empMap.get(name) || { name, count: 0, total: 0, last_ts: 0 };
+        row.count += Number(e.count) || 0;
+        row.total += Number(e.total) || 0;
+        row.last_ts = Math.max(row.last_ts, Number(e.last_ts) || 0);
+        empMap.set(name, row);
+      }
+    }
+    cashierSum += Number(p.cashiers) || 0;
+  }
+  for (const f of ['sales_count', 'gross', 'discount', 'net', 'vat', 'total', 'cash', 'card', 'other', 'refunds', 'returns_count', 'expenses', 'items_sold']) {
+    if (out[f] === undefined) out[f] = 0;
+  }
+  const employees = [...empMap.values()];
+  out.currency = currency;
+  out.avg_sale = out.sales_count ? Math.round((Number(out.total) || 0) / (Number(out.sales_count) || 1)) : 0;
+  out.cashiers = hasEmployees && employees.length ? employees.length : cashierSum;
+  if (hasHours) out.hours = hours;
+  if (employees.length) out.employees = employees;
+  return out;
+}
+// Same record created on two devices at the same time: the smaller key keeps the
+// original invoice number, the other gets a stable suffix. Every device applies
+// the same rule, so both devices show the same numbers after sync.
+function syncedRecordKey(row) {
+  return String(row?.uuid || row?.client_ref || `${row?.number || ''}|${row?.ts || ''}`);
+}
+function uniqueSyncedNumber(base, key, taken) {
+  const root = String(base || '').trim() || 'SNS';
+  if (!taken || !taken.has(root)) return root;
+  const suffix = String(key || '').replace(/[^A-Za-z0-9]/g, '').slice(0, 6) || 'sync';
+  let number = `${root}-${suffix}`;
+  let n = 1;
+  while (taken.has(number)) number = `${root}-${suffix}-${++n}`;
+  return number;
 }
 
 // Permissions are additive per employee. Roles are presets the owner can adjust.
@@ -506,6 +575,10 @@ export class Pos extends DurableObject {
       const secols = this.sql.exec('PRAGMA table_info(sessions)').toArray().map((c) => c.name);
       for (const [col, type] of [['employee_id', 'INTEGER'], ['role', "TEXT NOT NULL DEFAULT 'owner'"]])
         if (!secols.includes(col)) this.sql.exec(`ALTER TABLE sessions ADD COLUMN ${col} ${type}`);
+      const ecols = this.sql.exec('PRAGMA table_info(employees)').toArray().map((c) => c.name);
+      if (!ecols.includes('updated_at')) this.sql.exec('ALTER TABLE employees ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0');
+      const bcols = this.sql.exec('PRAGMA table_info(branches)').toArray().map((c) => c.name);
+      if (!bcols.includes('updated_at')) this.sql.exec('ALTER TABLE branches ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0');
       try { this.sql.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_sales_client_ref ON sales(client_ref) WHERE client_ref IS NOT NULL AND client_ref <> ''"); } catch { /* older duplicate references: lookup still protects */ }
       for (const [key, value] of Object.entries(DEFAULT_SETTINGS))
         this.sql.exec('INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)', key, JSON.stringify(value));
@@ -519,8 +592,9 @@ export class Pos extends DurableObject {
       }
       if (!this.one('SELECT id FROM branches LIMIT 1')) {
         const seller = { ...DEFAULT_SETTINGS.seller, ...this.getSetting('seller') };
-        this.sql.exec('INSERT INTO branches(name,phone,address,active,created_at) VALUES(?,?,?,1,?)',
-          seller.branch_name || seller.name || 'Main branch', seller.phone || '', seller.address || '', Date.now());
+        const now = Date.now();
+        this.sql.exec('INSERT INTO branches(name,phone,address,active,created_at,updated_at) VALUES(?,?,?,1,?,?)',
+          seller.branch_name || seller.name || 'Main branch', seller.phone || '', seller.address || '', now, now);
       }
       const branchId = this.one('SELECT id FROM branches ORDER BY id LIMIT 1').id;
       this.sql.exec('INSERT OR IGNORE INTO stock_levels(product_id,branch_id,qty) SELECT id,?,stock FROM products', branchId);
@@ -585,7 +659,7 @@ export class Pos extends DurableObject {
       this.setSetting('seller', { ...current, name });
       const only = this.all('SELECT id,name FROM branches');
       if (only.length === 1 && [saved, 'SnS POS', 'Main branch'].includes(String(only[0].name || '').trim()))
-        this.sql.exec('UPDATE branches SET name=? WHERE id=?', name, only[0].id);
+        this.sql.exec('UPDATE branches SET name=?, updated_at=? WHERE id=?', name, Date.now(), only[0].id);
     }
   }
   getSetting(key) {
@@ -730,7 +804,7 @@ export class Pos extends DurableObject {
       this.setSetting('seller', { ...seller, name: storeName });
       const only = this.all('SELECT id,name FROM branches');
       if (only.length === 1 && ['SnS POS', 'Main branch'].includes(only[0].name))
-        this.sql.exec('UPDATE branches SET name=? WHERE id=?', storeName, only[0].id);
+        this.sql.exec('UPDATE branches SET name=?, updated_at=? WHERE id=?', storeName, Date.now(), only[0].id);
     }
     if (category !== undefined) {
       const meta = this.getSetting('tenant_meta') || {};
@@ -761,7 +835,7 @@ export class Pos extends DurableObject {
       this.setSetting('seller', { ...seller, name: storeName });
       const only = this.all('SELECT id,name FROM branches');
       if (only.length === 1 && [oldName, 'SnS POS', 'Main branch'].includes(only[0].name))
-        this.sql.exec('UPDATE branches SET name=? WHERE id=?', storeName, only[0].id);
+        this.sql.exec('UPDATE branches SET name=?, updated_at=? WHERE id=?', storeName, Date.now(), only[0].id);
     }
     return { ok: true };
   }
@@ -890,8 +964,8 @@ export class Pos extends DurableObject {
         const branches = list('branches');
         for (const b of branches) {
           if (!b || b.id == null) continue;
-          this.sql.exec('INSERT OR REPLACE INTO branches(id,name,phone,address,active,created_at) VALUES(?,?,?,?,?,?)',
-            b.id, String(b.name || 'Branch'), String(b.phone || ''), String(b.address || ''), b.active === 0 ? 0 : 1, Number(b.created_at) || Date.now());
+          this.sql.exec('INSERT OR REPLACE INTO branches(id,name,phone,address,active,created_at,updated_at) VALUES(?,?,?,?,?,?,?)',
+            b.id, String(b.name || 'Branch'), String(b.phone || ''), String(b.address || ''), b.active === 0 ? 0 : 1, Number(b.created_at) || Date.now(), Number(b.updated_at) || 0);
         }
         restored.branches = branches.length;
       }
@@ -977,7 +1051,9 @@ export class Pos extends DurableObject {
       supplierByKey.set(key, id); supplierMap.set(s.id, id); counts.suppliers++;
     }
 
-    // Employees are matched by name; a changed PIN or permission list updates the shared record.
+    // Employees are matched by name. The newest edit (updated_at) wins, so a
+    // stale copy on a second device can never roll back a newer PIN or role.
+    const stampOf = (row) => Number(row?.updated_at) || 0;
     let nextEmployee = maxId(out.employees);
     const employeeByName = new Map(out.employees.map((e) => [String(e.name || '').trim().toLowerCase(), e]));
     for (const e of arr(incoming.employees)) {
@@ -985,12 +1061,16 @@ export class Pos extends DurableObject {
       if (!key) continue;
       const currentEmployee = employeeByName.get(key);
       if (currentEmployee) {
-        for (const field of ['role', 'pin_hash', 'permissions', 'branch_id', 'active']) {
-          if (e[field] !== undefined && e[field] !== null && !(field === 'pin_hash' && !e[field])) currentEmployee[field] = e[field];
+        const incomingAt = stampOf(e), currentAt = stampOf(currentEmployee);
+        // Two old records with no timestamp keep the old last-write behavior.
+        if (incomingAt > currentAt || (incomingAt === currentAt && incomingAt === 0)) {
+          for (const field of ['role', 'pin_hash', 'permissions', 'branch_id', 'active', 'updated_at']) {
+            if (e[field] !== undefined && e[field] !== null && !(field === 'pin_hash' && !e[field])) currentEmployee[field] = e[field];
+          }
         }
         continue;
       }
-      const row = { ...e, id: ++nextEmployee };
+      const row = { ...e, id: ++nextEmployee, updated_at: stampOf(e) };
       out.employees.push(row); employeeByName.set(key, row); counts.employees++;
     }
 
@@ -1000,16 +1080,26 @@ export class Pos extends DurableObject {
       if (b.id == null) continue;
       const id = Number(b.id);
       const currentBranch = branchById.get(id);
-      if (currentBranch) Object.assign(currentBranch, { ...b, id });
-      else { const row = { ...b, id }; out.branches.push(row); branchById.set(id, row); }
+      if (currentBranch) {
+        const incomingAt = stampOf(b), currentAt = stampOf(currentBranch);
+        if (incomingAt >= currentAt) Object.assign(currentBranch, { ...b, id, updated_at: incomingAt });
+      } else {
+        const row = { ...b, id, updated_at: stampOf(b) };
+        out.branches.push(row); branchById.set(id, row);
+      }
     }
 
     // Sales: match by invoice UUID, then by offline client_ref. The same invoice
     // sent twice (or retried after a failed connection) is stored only once.
+    // If two devices made an invoice with the same number, the same winner rule
+    // runs here and on the devices, so both devices agree on the numbers.
     const saleKey = (s) => (s.uuid ? `u:${s.uuid}` : (s.client_ref ? `r:${s.client_ref}` : `n:${s.number}|${s.ts}`));
     const existingSales = new Map(out.sales.map((s) => [saleKey(s), s]));
     const existingRefs = new Map();
     for (const s of out.sales) if (s.client_ref) existingRefs.set(s.client_ref, s);
+    const saleNumbers = new Set(out.sales.map((s) => String(s.number || '')).filter(Boolean));
+    const saleNumberOwner = new Map();
+    for (const s of out.sales) if (s.number) saleNumberOwner.set(String(s.number), s);
     let nextSale = maxId(out.sales);
     const saleMap = new Map();
     const newSaleIds = new Set();
@@ -1018,10 +1108,25 @@ export class Pos extends DurableObject {
       const existing = existingSales.get(key) || (s.client_ref ? existingRefs.get(s.client_ref) : null);
       if (existing) { saleMap.set(s.id, existing.id); continue; }
       const id = ++nextSale;
-      const row = { ...s, id, session_id: null };
+      let number = String(s.number || '').trim() || `SYNC-${Date.now()}`;
+      const owner = saleNumberOwner.get(number);
+      if (owner) {
+        const ownerKey = syncedRecordKey(owner), incomingKey = syncedRecordKey(s);
+        if (incomingKey < ownerKey) {
+          const otherTaken = new Set(saleNumbers);
+          const moved = uniqueSyncedNumber(number, ownerKey, otherTaken);
+          owner.number = moved;
+          saleNumberOwner.delete(number); saleNumberOwner.set(moved, owner);
+          saleNumbers.add(moved);
+        } else {
+          number = uniqueSyncedNumber(number, incomingKey, saleNumbers);
+        }
+      }
+      const row = { ...s, id, number, session_id: null };
       if (row.customer_id != null) row.customer_id = customerMap.get(row.customer_id) ?? null;
       if (!row.branch_id) row.branch_id = 1;
       out.sales.push(row);
+      saleNumberOwner.set(number, row); saleNumbers.add(number);
       existingSales.set(key, row); if (row.client_ref) existingRefs.set(row.client_ref, row);
       saleMap.set(s.id, id); newSaleIds.add(id); counts.sales++;
     }
@@ -1041,6 +1146,9 @@ export class Pos extends DurableObject {
     const incomingSaleUuid = new Map(arr(incoming.sales).map((s) => [s.id, s.uuid || '']));
     const returnKey = (r, saleUuid) => (r.uuid ? `u:${r.uuid}` : `s:${saleUuid || ''}|${r.number}|${r.ts}|${r.total}|${r.refund_method}`);
     const returnByKey = new Map(out.returns.map((r) => [returnKey(r, cloudSaleUuid.get(r.sale_id)), r.id]));
+    const returnNumbers = new Set(out.returns.map((r) => String(r.number || '')).filter(Boolean));
+    const returnNumberOwner = new Map();
+    for (const r of out.returns) if (r.number) returnNumberOwner.set(String(r.number), r);
     let nextReturn = maxId(out.returns);
     const returnMap = new Map();
     const newReturnIds = new Set();
@@ -1049,9 +1157,23 @@ export class Pos extends DurableObject {
       if (returnByKey.has(key)) { returnMap.set(r.id, returnByKey.get(key)); continue; }
       const id = ++nextReturn;
       const saleId = r.sale_id != null ? saleMap.get(r.sale_id) : null;
-      const row = stripId(r, { id, sale_id: saleId ?? null, session_id: null });
+      let number = String(r.number || '').trim() || `RET-${String(id).padStart(6, '0')}`;
+      const owner = returnNumberOwner.get(number);
+      if (owner) {
+        const ownerKey = syncedRecordKey(owner), incomingKey = syncedRecordKey(r);
+        if (incomingKey < ownerKey) {
+          const otherTaken = new Set(returnNumbers);
+          const moved = uniqueSyncedNumber(number, ownerKey, otherTaken);
+          owner.number = moved;
+          returnNumberOwner.delete(number); returnNumberOwner.set(moved, owner);
+          returnNumbers.add(moved);
+        } else {
+          number = uniqueSyncedNumber(number, incomingKey, returnNumbers);
+        }
+      }
+      const row = stripId(r, { id, number, sale_id: saleId ?? null, session_id: null });
       if (row.customer_id != null) row.customer_id = customerMap.get(row.customer_id) ?? null;
-      out.returns.push(row);
+      out.returns.push(row); returnNumberOwner.set(number, row); returnNumbers.add(number);
       returnByKey.set(key, id); returnMap.set(r.id, id); newReturnIds.add(id); counts.returns++;
     }
     for (const ri of arr(incoming.return_items)) {
@@ -1110,16 +1232,22 @@ export class Pos extends DurableObject {
       expenseKeys.add(key); counts.expenses++;
     }
 
-    // Store settings: merge known keys only. Never let an empty object wipe settings.
+    // Store settings: merge known keys only. Existing shared values win, so a
+    // device pushing an old copy never rolls back settings changed elsewhere.
     const settings = incoming.settings && typeof incoming.settings === 'object' && !Array.isArray(incoming.settings) ? incoming.settings : null;
     if (settings) {
       for (const key of ['seller', 'store', 'receipt', 'alerts']) {
         if (settings[key] && typeof settings[key] === 'object' && !Array.isArray(settings[key])) {
           const currentValue = out.settings[key] && typeof out.settings[key] === 'object' && !Array.isArray(out.settings[key]) ? out.settings[key] : {};
-          out.settings[key] = { ...currentValue, ...settings[key] };
+          const merged = { ...settings[key], ...currentValue };
+          for (const field of Object.keys(settings[key])) {
+            const saved = currentValue[field];
+            if ((saved === undefined || saved === null || saved === '') && settings[key][field] !== undefined) merged[field] = settings[key][field];
+          }
+          out.settings[key] = merged;
         }
       }
-      if (typeof settings.prefix === 'string' && settings.prefix.trim()) out.settings.prefix = settings.prefix.trim().slice(0, 12);
+      if (!out.settings.prefix && typeof settings.prefix === 'string' && settings.prefix.trim()) out.settings.prefix = settings.prefix.trim().slice(0, 12);
       const seq = Number(settings.sequence);
       if (Number.isFinite(seq) && seq > 0) out.settings.sequence = Math.max(Number(out.settings.sequence) || 0, seq);
       const pseq = Number(settings.purchase_sequence);
@@ -1180,33 +1308,68 @@ export class Pos extends DurableObject {
         if (id) { supplierByKey.set(key, id); supplierMap.set(s.id, id); counts.suppliers++; }
       }
 
-      // Employees: add missing names so shared sales show the right cashier.
+      // Employees: add missing names so shared sales show the right cashier,
+      // and apply a newer shared edit (PIN, role, permissions) from another device.
       const employeeCols = cols('employees');
-      const employeeByName = new Map(this.all('SELECT id,name FROM employees').map((e) => [String(e.name || '').trim().toLowerCase(), e.id]));
+      const employeeByName = new Map(this.all('SELECT id,name,updated_at FROM employees')
+        .map((e) => [String(e.name || '').trim().toLowerCase(), { id: e.id, updated_at: Number(e.updated_at) || 0 }]));
       for (const e of arr('employees')) {
         const key = String(e.name || '').trim().toLowerCase();
-        if (!key || employeeByName.has(key)) continue;
-        const row = pick(e, employeeCols); delete row.id;
-        const id = insert('employees', row, employeeCols);
-        if (id) { employeeByName.set(key, id); counts.employees++; }
+        if (!key) continue;
+        const local = employeeByName.get(key);
+        const incomingAt = Number(e.updated_at) || 0;
+        if (!local) {
+          const row = pick(e, employeeCols); delete row.id;
+          if (row.updated_at === undefined) row.updated_at = incomingAt;
+          const id = insert('employees', row, employeeCols);
+          if (id) { employeeByName.set(key, { id, updated_at: incomingAt }); counts.employees++; }
+          continue;
+        }
+        // Only a newer timestamp may change an existing employee, so a stale
+        // copy on another device cannot roll back a newer PIN or role.
+        if (incomingAt > local.updated_at) {
+          const sets = []; const params = [];
+          for (const field of ['role', 'pin_hash', 'permissions', 'branch_id', 'active', 'updated_at']) {
+            if (e[field] !== undefined && e[field] !== null && !(field === 'pin_hash' && !e[field])) { sets.push(`${field}=?`); params.push(e[field]); }
+          }
+          if (sets.length) {
+            this.sql.exec(`UPDATE employees SET ${sets.join(',')} WHERE id=?`, ...params, local.id);
+            local.updated_at = incomingAt;
+          }
+        }
       }
 
-      // Branches keep the shared ids.
+      // Branches keep the shared ids; newer edits win and stale copies do not.
       for (const b of arr('branches')) {
         if (b.id == null) continue;
-        this.sql.exec('INSERT OR REPLACE INTO branches(id,name,phone,address,active,created_at) VALUES(?,?,?,?,?,?)',
-          Number(b.id), String(b.name || 'Branch'), String(b.phone || ''), String(b.address || ''), b.active === 0 ? 0 : 1, Number(b.created_at) || Date.now());
+        const id = Number(b.id);
+        const existing = this.one('SELECT * FROM branches WHERE id=?', id);
+        const incomingAt = Number(b.updated_at) || 0;
+        if (existing && incomingAt < (Number(existing.updated_at) || 0)) continue;
+        const createdAt = Number(b.created_at) || Number(existing?.created_at) || Date.now();
+        if (existing) {
+          this.sql.exec('UPDATE branches SET name=?,phone=?,address=?,active=?,created_at=?,updated_at=? WHERE id=?',
+            String(b.name || existing.name || 'Branch'), String(b.phone || ''), String(b.address || ''), b.active === 0 ? 0 : 1, createdAt, incomingAt, id);
+        } else {
+          this.sql.exec('INSERT INTO branches(id,name,phone,address,active,created_at,updated_at) VALUES(?,?,?,?,?,?,?)',
+            id, String(b.name || 'Branch'), String(b.phone || ''), String(b.address || ''), b.active === 0 ? 0 : 1, createdAt, incomingAt);
+        }
       }
 
       // Sales: skip invoices already here (by uuid or offline reference).
+      // If two devices made the same invoice number offline, both use the same
+      // winner rule as the shared copy, so both end up with the same numbers.
       const saleCols = cols('sales');
       const incomingSales = arr('sales');
       const saleKey = (s) => (s.uuid ? `u:${s.uuid}` : (s.client_ref ? `r:${s.client_ref}` : `n:${s.number}|${s.ts}`));
-      const localSales = this.all('SELECT id,uuid,client_ref,number FROM sales');
+      const localSales = this.all('SELECT id,uuid,client_ref,number,ts FROM sales');
+      const localById = new Map(localSales.map((s) => [s.id, s]));
       const localByKey = new Map();
+      const saleNumberOwner = new Map();
       for (const s of localSales) {
         if (s.uuid) localByKey.set(`u:${s.uuid}`, s.id);
         if (s.client_ref) localByKey.set(`r:${s.client_ref}`, s.id);
+        if (s.number) saleNumberOwner.set(String(s.number), { id: s.id, key: syncedRecordKey(s) });
       }
       let maxSeq = Number(this.getSetting('sequence')) || 0;
       let maxPurchaseSeq = Number(this.getSetting('purchase_sequence')) || 0;
@@ -1216,15 +1379,37 @@ export class Pos extends DurableObject {
       for (const s of incomingSales) {
         const key = saleKey(s);
         const existingId = localByKey.get(key) || (s.client_ref ? localByKey.get(`r:${s.client_ref}`) : null);
-        if (existingId) { saleMap.set(s.id, existingId); continue; }
+        if (existingId) {
+          saleMap.set(s.id, existingId);
+          // Adopt the shared number when it changed after a clash on another device.
+          const own = localById.get(existingId);
+          const incomingNumber = String(s.number || '').trim();
+          if (own && incomingNumber && incomingNumber !== own.number) {
+            const holder = saleNumberOwner.get(incomingNumber);
+            if (!holder || holder.id === existingId) {
+              if (own.number) saleNumberOwner.delete(String(own.number));
+              this.sql.exec('UPDATE sales SET number=? WHERE id=?', incomingNumber, existingId);
+              own.number = incomingNumber;
+              saleNumberOwner.set(incomingNumber, { id: existingId, key: syncedRecordKey(own) });
+            }
+          }
+          continue;
+        }
         if (!s.uuid && !s.number) continue;
         let number = String(s.number || '').trim() || `SYNC-${Date.now()}`;
-        if (this.one('SELECT id FROM sales WHERE number=?', number)) {
-          const suffix = String(s.uuid || s.client_ref || Date.now()).replace(/[^A-Za-z0-9]/g, '').slice(0, 6) || 'sync';
-          const baseNumber = number;
-          number = `${baseNumber}-${suffix}`;
-          let n = 1;
-          while (this.one('SELECT id FROM sales WHERE number=?', number)) number = `${baseNumber}-${suffix}-${++n}`;
+        const holder = saleNumberOwner.get(number);
+        if (holder) {
+          const incomingKey = syncedRecordKey(s);
+          if (incomingKey < holder.key) {
+            const otherTaken = new Set(saleNumberOwner.keys());
+            const moved = uniqueSyncedNumber(number, holder.key, otherTaken);
+            const ownerRow = localById.get(holder.id);
+            this.sql.exec('UPDATE sales SET number=? WHERE id=?', moved, holder.id);
+            if (ownerRow) ownerRow.number = moved;
+            saleNumberOwner.delete(number); saleNumberOwner.set(moved, holder);
+          } else {
+            number = uniqueSyncedNumber(number, incomingKey, new Set(saleNumberOwner.keys()));
+          }
         }
         const row = pick(s, saleCols);
         delete row.id;
@@ -1244,6 +1429,8 @@ export class Pos extends DurableObject {
         if (!id) continue;
         localByKey.set(`u:${row.uuid}`, id);
         if (row.client_ref) localByKey.set(`r:${row.client_ref}`, id);
+        localById.set(id, { id, uuid: row.uuid, client_ref: row.client_ref || '', number, ts: row.ts });
+        saleNumberOwner.set(number, { id, key: syncedRecordKey(row) });
         saleMap.set(s.id, id); newSaleIds.add(id); counts.sales++;
         const digits = /(\d+)\s*$/.exec(number);
         if (digits) maxSeq = Math.max(maxSeq, Number(digits[1]));
@@ -1271,17 +1458,53 @@ export class Pos extends DurableObject {
       const cloudSaleUuid = new Map(incomingSales.map((s) => [s.id, s.uuid || '']));
       const localSaleUuid = new Map(this.all('SELECT id,uuid FROM sales').map((x) => [x.id, x.uuid || '']));
       const returnKey = (r, saleUuid) => (r.uuid ? `u:${r.uuid}` : `s:${saleUuid || ''}|${r.number}|${r.ts}|${r.total}|${r.refund_method}`);
-      const localReturnByKey = new Map(this.all('SELECT * FROM returns').map((r) => [returnKey(r, localSaleUuid.get(r.sale_id)), r.id]));
+      const localReturns = this.all('SELECT * FROM returns');
+      const localReturnById = new Map(localReturns.map((r) => [r.id, r]));
+      const localReturnByKey = new Map(localReturns.map((r) => [returnKey(r, localSaleUuid.get(r.sale_id)), r.id]));
+      const returnNumberOwner = new Map();
+      for (const r of localReturns) if (r.number) returnNumberOwner.set(String(r.number), { id: r.id, key: syncedRecordKey(r) });
       const returnMap = new Map();
       const newReturnIds = new Set();
       for (const r of arr('returns')) {
         const key = returnKey(r, cloudSaleUuid.get(r.sale_id));
-        if (localReturnByKey.has(key)) { returnMap.set(r.id, localReturnByKey.get(key)); continue; }
+        const existingReturn = localReturnByKey.get(key);
+        if (existingReturn) {
+          returnMap.set(r.id, existingReturn);
+          const own = localReturnById.get(existingReturn);
+          const incomingNumber = String(r.number || '').trim();
+          if (own && incomingNumber && incomingNumber !== own.number) {
+            const holder = returnNumberOwner.get(incomingNumber);
+            if (!holder || holder.id === existingReturn) {
+              if (own.number) returnNumberOwner.delete(String(own.number));
+              this.sql.exec('UPDATE returns SET number=? WHERE id=?', incomingNumber, existingReturn);
+              own.number = incomingNumber;
+              returnNumberOwner.set(incomingNumber, { id: existingReturn, key: syncedRecordKey(own) });
+            }
+          }
+          continue;
+        }
         const saleId = r.sale_id != null ? saleMap.get(r.sale_id) : null;
-        const row = pick(r, returnCols, { sale_id: saleId ?? null, session_id: null, customer_id: r.customer_id != null ? (customerMap.get(r.customer_id) ?? null) : null });
+        let number = String(r.number || '').trim() || `RET-${Date.now()}`;
+        const holder = returnNumberOwner.get(number);
+        if (holder) {
+          const incomingKey = syncedRecordKey(r);
+          if (incomingKey < holder.key) {
+            const otherTaken = new Set(returnNumberOwner.keys());
+            const moved = uniqueSyncedNumber(number, holder.key, otherTaken);
+            const ownerRow = localReturnById.get(holder.id);
+            this.sql.exec('UPDATE returns SET number=? WHERE id=?', moved, holder.id);
+            if (ownerRow) ownerRow.number = moved;
+            returnNumberOwner.delete(number); returnNumberOwner.set(moved, holder);
+          } else {
+            number = uniqueSyncedNumber(number, incomingKey, new Set(returnNumberOwner.keys()));
+          }
+        }
+        const row = pick(r, returnCols, { number, sale_id: saleId ?? null, session_id: null, customer_id: r.customer_id != null ? (customerMap.get(r.customer_id) ?? null) : null });
         delete row.id;
         const id = insert('returns', row, returnCols);
         if (!id) continue;
+        localReturnById.set(id, { id, ...row });
+        returnNumberOwner.set(number, { id, key: syncedRecordKey(row) });
         localReturnByKey.set(key, id); returnMap.set(r.id, id); newReturnIds.add(id); counts.returns++;
         const returnDigits = /(\d+)\s*$/.exec(String(r?.number || ''));
         if (returnDigits) maxReturnSeq = Math.max(maxReturnSeq, Number(returnDigits[1]));
@@ -1340,15 +1563,23 @@ export class Pos extends DurableObject {
         if (insert('expenses', row, expenseCols)) { expenseKeys.add(key); counts.expenses++; }
       }
 
-      // Store settings: cloud values win for keys present, and the invoice sequence
-      // moves forward so new local invoices never reuse an imported number.
+      // Store settings: keep this device's own values when it has them, and
+      // fill missing keys from the shared copy. The live store settings are
+      // pulled separately, so an old shared copy cannot roll back a new change.
       const settings = data.settings && typeof data.settings === 'object' && !Array.isArray(data.settings) ? data.settings : null;
       if (settings) {
         for (const key of ['seller', 'store', 'receipt', 'alerts']) {
-          if (settings[key] && typeof settings[key] === 'object' && !Array.isArray(settings[key]))
-            this.setSetting(key, { ...(DEFAULT_SETTINGS[key] || {}), ...(this.getSetting(key) || {}), ...settings[key] });
+          if (settings[key] && typeof settings[key] === 'object' && !Array.isArray(settings[key])) {
+            const current = this.getSetting(key) || {};
+            const merged = { ...(DEFAULT_SETTINGS[key] || {}), ...settings[key], ...current };
+            for (const field of Object.keys(settings[key])) {
+              const saved = current[field];
+              if ((saved === undefined || saved === null || saved === '') && settings[key][field] !== undefined) merged[field] = settings[key][field];
+            }
+            this.setSetting(key, merged);
+          }
         }
-        if (typeof settings.prefix === 'string' && settings.prefix.trim()) this.setSetting('prefix', settings.prefix.trim().slice(0, 12));
+        if (!this.getSetting('prefix') && typeof settings.prefix === 'string' && settings.prefix.trim()) this.setSetting('prefix', settings.prefix.trim().slice(0, 12));
         const seq = Number(settings.sequence) || 0;
         if (seq > maxSeq) maxSeq = seq;
         const pseq = Number(settings.purchase_sequence) || 0;
@@ -1403,7 +1634,7 @@ export class Pos extends DurableObject {
       } else if (req.kind === 'reset_account') {
         for (const table of ['sale_items', 'payments', 'sales', 'return_items', 'returns', 'purchase_items', 'purchase_payments',
           'purchases', 'expenses', 'stock_moves', 'stock_levels', 'products', 'customers', 'suppliers', 'cash_moves',
-          'cash_sessions', 'cash_handovers', 'settlements', 'alerts', 'held_carts', 'cloud_summaries', 'devices', 'cloud_data'])
+          'cash_sessions', 'cash_handovers', 'settlements', 'alerts', 'held_carts', 'cloud_summaries', 'cloud_summary_devices', 'summary_sends', 'summary_device_sends', 'devices', 'cloud_data'])
           this.sql.exec(`DELETE FROM ${table}`);
       } else if (req.kind === 'device_add') {
         this.sql.exec("UPDATE devices SET status='approved', approved_at=?, note=? WHERE id=?", Date.now(), 'approved by platform admin', target);
@@ -2105,7 +2336,7 @@ export class Pos extends DurableObject {
           const savedName = String((this.getSetting('seller') || {}).name || '').slice(0, 120);
           const only = this.all('SELECT id,name FROM branches');
           if (savedName && only.length === 1 && ['SnS POS', 'Main branch'].includes(only[0].name))
-            this.sql.exec('UPDATE branches SET name=? WHERE id=?', savedName, only[0].id);
+            this.sql.exec('UPDATE branches SET name=?, updated_at=? WHERE id=?', savedName, Date.now(), only[0].id);
         }
         if (body.prefix !== undefined) this.setSetting('prefix', this.vStr(body.prefix, 'prefix', { max: 12, req: true }) || 'SNS');
         void user;
@@ -2938,8 +3169,9 @@ export class Pos extends DurableObject {
         if (perms.some((p) => !user.permissions.includes(p)))
           throw { status: 403, code: 'permission', message: 'You cannot grant a permission you do not have.' };
         const branch = this.branchFor(user, body.branch_id);
-        const id = this.run('INSERT INTO employees(name,role,pin_hash,permissions,branch_id,active,created_at) VALUES(?,?,?,?,?,1,?)',
-          name, role, pin ? await this.hashPassword(pin) : '', JSON.stringify(perms), branch.id, Date.now());
+        const now = Date.now();
+        const id = this.run('INSERT INTO employees(name,role,pin_hash,permissions,branch_id,active,created_at,updated_at) VALUES(?,?,?,?,?,1,?,?)',
+          name, role, pin ? await this.hashPassword(pin) : '', JSON.stringify(perms), branch.id, now, now);
         this.audit(user, 'employee.create', 'employee', id, { name, role }, branch.id);
         return json({ employee: this.one('SELECT id,name,role,permissions,branch_id,active FROM employees WHERE id=?', id) }, 201);
       }
@@ -2965,14 +3197,14 @@ export class Pos extends DurableObject {
           throw { status: 403, code: 'permission', message: 'You cannot grant a permission you do not have.' };
         const perms = JSON.stringify(permsList);
         const nextBranch = Number(user.branchId) || Number(body.branch_id) || existing.branch_id;
-        this.sql.exec('UPDATE employees SET name=?,role=?,permissions=?,branch_id=?,active=?,pin_hash=? WHERE id=?',
+        this.sql.exec('UPDATE employees SET name=?,role=?,permissions=?,branch_id=?,active=?,pin_hash=?,updated_at=? WHERE id=?',
           name, role, perms, nextBranch, body.active === false ? 0 : 1,
-          pin === null ? existing.pin_hash : await this.hashPassword(pin), id);
+          pin === null ? existing.pin_hash : await this.hashPassword(pin), Date.now(), id);
         this.audit(user, 'employee.update', 'employee', id, { name, role }, nextBranch);
         return json({ employee: this.one('SELECT id,name,role,permissions,branch_id,active FROM employees WHERE id=?', id) });
       }
       if (method === 'DELETE') {
-        this.sql.exec('UPDATE employees SET active=0 WHERE id=?', id);
+        this.sql.exec('UPDATE employees SET active=0, updated_at=? WHERE id=?', Date.now(), id);
         this.sql.exec('DELETE FROM sessions WHERE employee_id=?', id);
         this.audit(user, 'employee.archive', 'employee', id, existing.name, existing.branch_id || 1);
         return json({ ok: true, archived: true });
@@ -2989,8 +3221,9 @@ export class Pos extends DurableObject {
         await this.requireUser(request, 'settings.manage');
         const body = await this.readBody(request);
         const name = this.vStr(body.name, 'name', { max: 80, req: true });
-        const id = this.run('INSERT INTO branches(name,phone,address,active,created_at) VALUES(?,?,?,1,?)',
-          name, this.vStr(body.phone ?? '', 'phone', { max: 30 }), this.vStr(body.address ?? '', 'address', { max: 200 }), Date.now());
+        const now = Date.now();
+        const id = this.run('INSERT INTO branches(name,phone,address,active,created_at,updated_at) VALUES(?,?,?,1,?,?)',
+          name, this.vStr(body.phone ?? '', 'phone', { max: 30 }), this.vStr(body.address ?? '', 'address', { max: 200 }), now, now);
         // Start the new branch with zero stock; stock moves there only by transfer or purchase.
         this.sql.exec('INSERT OR IGNORE INTO stock_levels(product_id,branch_id,qty) SELECT id,?,0 FROM products', id);
         this.audit(user, 'branch.create', 'branch', id, name);
@@ -3005,10 +3238,10 @@ export class Pos extends DurableObject {
       if (!existing) throw { status: 404, code: 'not_found', message: 'Branch not found.' };
       const body = await this.readBody(request);
       const name = this.vStr(body.name ?? existing.name, 'name', { max: 80, req: true });
-      this.sql.exec('UPDATE branches SET name=?,phone=?,address=?,active=? WHERE id=?', name,
+      this.sql.exec('UPDATE branches SET name=?,phone=?,address=?,active=?,updated_at=? WHERE id=?', name,
         this.vStr(body.phone ?? existing.phone, 'phone', { max: 30 }),
         this.vStr(body.address ?? existing.address, 'address', { max: 200 }),
-        body.active === false ? 0 : 1, id);
+        body.active === false ? 0 : 1, Date.now(), id);
       this.audit(user, 'branch.update', 'branch', id, name);
       return json({ branch: this.one('SELECT * FROM branches WHERE id=?', id) });
     }
@@ -3322,13 +3555,22 @@ export class Pos extends DurableObject {
         const day = String(body.day || '');
         if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw { status: 400, code: 'invalid', message: 'Choose a valid day.' };
         const kind = body.kind === 'auto' ? 'auto' : 'manual';
-        // Today's summary: one automatic send and one manual send at most.
-        // The day follows Saudi time (UTC+3), like every other day in the app.
+        // Two terminals can work on the same day. Each device has its own send
+        // slot and its own totals, which are added together for the day.
+        const rawDevice = String(body.device_id || '').trim().slice(0, 64).replace(/[^A-Za-z0-9._:-]/g, '');
+        const deviceId = rawDevice.length >= 3 ? rawDevice : '';
+        // Today's summary: one automatic send and one manual send at most
+        // for each device. The day follows Saudi time (UTC+3).
         const today = new Date(Date.now() + 10800000).toISOString().slice(0, 10);
-        if (day === today && this.one('SELECT sent_at FROM summary_sends WHERE day=? AND kind=?', day, kind))
-          throw { status: 429, code: 'summary_limit', message: kind === 'auto'
-            ? "Today's automatic summary was already sent."
-            : "Today's summary was already sent manually. You can send it manually once per day." };
+        if (day === today) {
+          const sent = deviceId
+            ? this.one('SELECT sent_at FROM summary_device_sends WHERE day=? AND kind=? AND device_id=?', day, kind, deviceId)
+            : this.one('SELECT sent_at FROM summary_sends WHERE day=? AND kind=?', day, kind);
+          if (sent)
+            throw { status: 429, code: 'summary_limit', message: kind === 'auto'
+              ? "Today's automatic summary was already sent."
+              : "Today's summary was already sent manually. You can send it manually once per day." };
+        }
         const num = (v) => { const n = Number(v); if (!Number.isFinite(n) || n < 0 || n > 1e12) throw { status: 400, code: 'invalid', message: 'Summary value is out of range.' }; return Math.round(n); };
         const hours = Array.isArray(body.hours) ? body.hours.slice(0, 24).map(num) : [];
         const stamp = (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 && n < 4e12 ? Math.round(n) : 0; };
@@ -3349,17 +3591,34 @@ export class Pos extends DurableObject {
           ...(hours.length === 24 ? { hours } : {}),
           ...(employees.length ? { employees } : {}),
         };
-        this.sql.exec('INSERT OR REPLACE INTO cloud_summaries(day,updated_at,payload) VALUES(?,?,?)',
-          day, Date.now(), JSON.stringify(payload));
+        const now = Date.now();
+        let responseSummary = payload;
+        if (deviceId) {
+          this.ctx.storage.transactionSync(() => {
+            this.sql.exec('INSERT OR REPLACE INTO cloud_summary_devices(day,device_id,updated_at,payload) VALUES(?,?,?,?)',
+              day, deviceId, now, JSON.stringify(payload));
+            const rows = this.all('SELECT payload FROM cloud_summary_devices WHERE day=?', day);
+            const parts = rows.map((row) => { try { return JSON.parse(row.payload); } catch { return {}; } });
+            const mergedPayload = mergeSummaryPayloads(parts);
+            responseSummary = mergedPayload;
+            this.sql.exec('INSERT OR REPLACE INTO cloud_summaries(day,updated_at,payload) VALUES(?,?,?)',
+              day, now, JSON.stringify(mergedPayload));
+          });
+        } else {
+          this.sql.exec('INSERT OR REPLACE INTO cloud_summaries(day,updated_at,payload) VALUES(?,?,?)',
+            day, now, JSON.stringify(payload));
+        }
         if (day === today) {
-          this.sql.exec('INSERT OR REPLACE INTO summary_sends(day,kind,sent_at) VALUES(?,?,?)', day, kind, Date.now());
+          if (deviceId) this.sql.exec('INSERT OR REPLACE INTO summary_device_sends(day,kind,device_id,sent_at) VALUES(?,?,?,?)', day, kind, deviceId, Date.now());
+          else this.sql.exec('INSERT OR REPLACE INTO summary_sends(day,kind,sent_at) VALUES(?,?,?)', day, kind, Date.now());
           const cutoff = new Date(Date.now() - 60 * 86400_000 + 10800000).toISOString().slice(0, 10);
           this.sql.exec('DELETE FROM summary_sends WHERE day<?', cutoff);
+          this.sql.exec('DELETE FROM summary_device_sends WHERE day<?', cutoff);
         }
         // A store that receives a Windows app summary is already set up; do not ask onboarding again.
         if (!this.getSetting('onboarding_done')) this.setSetting('onboarding_done', true);
         this.audit(user, 'sync.summary', 'summary', 0, { day, kind }, this.branchFor(user).id);
-        return json({ ok: true, day, kind, summary: payload });
+        return json({ ok: true, day, kind, summary: responseSummary });
       }
     }
     // ---------- reports ----------

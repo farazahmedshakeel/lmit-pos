@@ -522,7 +522,7 @@ export async function createAndroidRuntime({
     const summary = summarizeDay(day);
     const resp = await fetchCloud(`${links.apiBase}/sync/summary`, {
       method: 'POST', headers: { 'content-type': 'application/json', cookie: c.cookie, 'x-csrf-token': c.csrf || '' },
-      body: JSON.stringify({ ...summary, kind }),
+      body: JSON.stringify({ ...summary, kind, device_id: deviceId() }),
     });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {

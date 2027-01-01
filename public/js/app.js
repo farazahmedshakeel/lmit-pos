@@ -3650,7 +3650,11 @@ async function standaloneReceiptHtml(settings, root) {
   const clone = root.cloneNode(true);
   clone.classList.remove('a4-preview-fit');
   clone.style.removeProperty('--a4-zoom');
-  return `<!doctype html><html><head><meta charset="utf-8"><style>${receiptCssCache}\n${pageCss}\n${bodyCss}\n${fixCss}</style></head><body><div id="modal-root">${clone.outerHTML}</div></body></html>`;
+  const dir = clone.getAttribute('dir') || document.documentElement.getAttribute('dir') || (state.lang === 'ar' ? 'rtl' : 'ltr');
+  // Copy the old-WebView flag into the standalone print page so the receipt
+  // gap fallbacks in app.css still apply there.
+  const gapClass = document.documentElement.classList.contains('no-flex-gap') ? ' class="no-flex-gap"' : '';
+  return `<!doctype html><html dir="${dir}"${gapClass}><head><meta charset="utf-8"><style>${receiptCssCache}\n${pageCss}\n${bodyCss}\n${fixCss}</style></head><body><div id="modal-root">${clone.outerHTML}</div></body></html>`;
 }
 
 // Print page width in mm: A4, or the printable width of a thermal roll
@@ -5064,7 +5068,7 @@ function renderZatcaCard() {
     .map(([v, l]) => `<option value="${v}" ${z.env === v ? 'selected' : ''}>${esc(l)}</option>`).join('');
   // visual step tracker: 1 prepare, 2 pair with OTP, 3 sample checks, 4 go live
   const labels = [t('zatca_s1'), t('zatca_s2'), t('zatca_s3'), t('zatca_s4')];
-  let html = `<div style="display:flex;gap:6px;flex-wrap:wrap;margin:4px 0 12px">${labels.map((l, i) => {
+  let html = `<div class="row" style="gap:6px;flex-wrap:wrap;margin:4px 0 12px">${labels.map((l, i) => {
     const n = i + 1;
     const done = step >= n + 1;
     const cur = step === n && !done;
