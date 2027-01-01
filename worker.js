@@ -3649,6 +3649,75 @@ export class Pos extends DurableObject {
                 Number(e.branch_id) || 1, active, incomingAt, existing.id);
             }
           }
+          // Shared sales and refunds from every device become live cloud sales,
+          // so the owner Smart Center and reports see each employee across devices.
+          const saleCols = this.all("PRAGMA table_info(sales)").map((c) => c.name);
+          const saleIdMap = new Map();
+          for (const s of arr(result.data.sales)) {
+            const uuid = String(s.uuid || '').trim();
+            const clientRef = String(s.client_ref || '').trim();
+            let existing = null;
+            if (uuid) existing = this.one('SELECT id FROM sales WHERE uuid=?', uuid);
+            if (!existing && clientRef) existing = this.one('SELECT id FROM sales WHERE client_ref=?', clientRef);
+            if (existing) { saleIdMap.set(s.id, existing.id); continue; }
+            const row = {};
+            for (const c of saleCols) {
+              if (c === 'id') continue;
+              if (Object.prototype.hasOwnProperty.call(s, c)) row[c] = s[c];
+            }
+            if (row.uuid === undefined) row.uuid = uuid || `sync-${Date.now()}`;
+            if (row.number === undefined) row.number = String(s.number || '').trim() || `SYNC-${Date.now()}`;
+            if (row.ts === undefined) row.ts = Number(s.ts) || Date.now();
+            if (row.status === undefined) row.status = String(s.status || 'completed');
+            if (row.kind === undefined) row.kind = String(s.kind || 'sale');
+            if (row.branch_id === undefined) row.branch_id = Number(s.branch_id) || 1;
+            if (row.session_id === undefined) row.session_id = null;
+            if (row.cashier === undefined) row.cashier = String(s.cashier || '');
+            if (row.employee === undefined) row.employee = String(s.employee || '');
+            if (row.payment === undefined) row.payment = String(s.payment || 'cash');
+            const keys = Object.keys(row).filter((k) => saleCols.includes(k) && row[k] !== undefined);
+            if (!keys.length) continue;
+            const id = this.run(`INSERT INTO sales(${keys.join(',')}) VALUES(${keys.map(() => '?').join(',')})`, ...keys.map((k) => row[k]));
+            if (id) saleIdMap.set(s.id, id);
+          }
+          // Payments for the newly added sales.
+          for (const p of arr(result.data.payments)) {
+            const saleId = saleIdMap.get(p.sale_id);
+            if (!saleId) continue;
+            const exists = this.one('SELECT id FROM payments WHERE sale_id=? AND method=? AND amount=?', saleId, p.method, p.amount);
+            if (exists) continue;
+            const payCols = this.all('PRAGMA table_info(payments)').map((c) => c.name);
+            const row = {};
+            for (const c of payCols) {
+              if (c === 'id') continue;
+              if (Object.prototype.hasOwnProperty.call(p, c)) row[c] = p[c];
+            }
+            row.sale_id = saleId;
+            const keys = Object.keys(row).filter((k) => payCols.includes(k) && row[k] !== undefined);
+            if (keys.length) this.run(`INSERT INTO payments(${keys.join(',')}) VALUES(${keys.map(() => '?').join(',')})`, ...keys.map((k) => row[k]));
+          }
+          // Returns and refunds.
+          const returnCols = this.all('PRAGMA table_info(returns)').map((c) => c.name);
+          for (const r of arr(result.data.returns)) {
+            const uuid = String(r.uuid || '').trim();
+            let existing = null;
+            if (uuid) existing = this.one('SELECT id FROM returns WHERE uuid=?', uuid);
+            if (existing) continue;
+            const row = {};
+            for (const c of returnCols) {
+              if (c === 'id') continue;
+              if (Object.prototype.hasOwnProperty.call(r, c)) row[c] = r[c];
+            }
+            if (row.uuid === undefined) row.uuid = uuid || `ret-${Date.now()}`;
+            if (row.ts === undefined) row.ts = Number(r.ts) || Date.now();
+            if (row.status === undefined) row.status = String(r.status || 'completed');
+            if (row.branch_id === undefined) row.branch_id = Number(r.branch_id) || 1;
+            if (row.sale_id !== undefined && r.sale_id != null) row.sale_id = saleIdMap.get(r.sale_id) ?? r.sale_id;
+            if (row.employee === undefined) row.employee = String(r.employee || '');
+            const keys = Object.keys(row).filter((k) => returnCols.includes(k) && row[k] !== undefined);
+            if (keys.length) this.run(`INSERT INTO returns(${keys.join(',')}) VALUES(${keys.map(() => '?').join(',')})`, ...keys.map((k) => row[k]));
+          }
+
           // Products from an Android/Windows small-business device become live cloud
           // products, so the online store shows the same catalogue and stock.
           if (allowProducts) {
