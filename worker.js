@@ -3656,9 +3656,19 @@ export class Pos extends DurableObject {
           for (const s of arr(result.data.sales)) {
             const uuid = String(s.uuid || '').trim();
             const clientRef = String(s.client_ref || '').trim();
+            // Skip rows that cannot be matched later; syncing them again would
+            // create duplicates.
+            if (!uuid && !clientRef) continue;
             let existing = null;
             if (uuid) existing = this.one('SELECT id FROM sales WHERE uuid=?', uuid);
             if (!existing && clientRef) existing = this.one('SELECT id FROM sales WHERE client_ref=?', clientRef);
+            // Last resort: match by invoice number and time so a device that
+            // lost its uuid still does not create a second copy.
+            if (!existing) {
+              const number = String(s.number || '').trim();
+              const ts = Number(s.ts) || 0;
+              if (number && ts) existing = this.one('SELECT id FROM sales WHERE number=? AND ts=?', number, ts);
+            }
             if (existing) { saleIdMap.set(s.id, existing.id); continue; }
             const row = {};
             for (const c of saleCols) {
@@ -3684,7 +3694,7 @@ export class Pos extends DurableObject {
           for (const p of arr(result.data.payments)) {
             const saleId = saleIdMap.get(p.sale_id);
             if (!saleId) continue;
-            const exists = this.one('SELECT id FROM payments WHERE sale_id=? AND method=? AND amount=?', saleId, p.method, p.amount);
+            const exists = this.one('SELECT id FROM payments WHERE sale_id=? AND method=? AND amount=? AND ref=?', saleId, p.method, p.amount, String(p.ref || ''));
             if (exists) continue;
             const payCols = this.all('PRAGMA table_info(payments)').map((c) => c.name);
             const row = {};
@@ -3700,8 +3710,13 @@ export class Pos extends DurableObject {
           const returnCols = this.all('PRAGMA table_info(returns)').map((c) => c.name);
           for (const r of arr(result.data.returns)) {
             const uuid = String(r.uuid || '').trim();
+            const number = String(r.number || '').trim();
+            const ts = Number(r.ts) || 0;
+            const total = Number(r.total) || 0;
+            if (!uuid && !(number && ts)) continue;
             let existing = null;
             if (uuid) existing = this.one('SELECT id FROM returns WHERE uuid=?', uuid);
+            if (!existing && number && ts) existing = this.one('SELECT id FROM returns WHERE number=? AND ts=? AND total=?', number, ts, total);
             if (existing) continue;
             const row = {};
             for (const c of returnCols) {
