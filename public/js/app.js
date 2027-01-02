@@ -2214,15 +2214,16 @@ function render() {
     document.getElementById('sidebar')?.classList.add('open');
     document.getElementById('side-scrim')?.classList.add('show');
   });
-  document.getElementById('side-scrim')?.addEventListener('click', () => {
+  const closeDrawer = () => {
     document.getElementById('sidebar')?.classList.remove('open');
     document.getElementById('side-scrim')?.classList.remove('show');
-  });
+    document.getElementById('pos-side-toggle')?.setAttribute('aria-pressed', 'false');
+  };
+  document.getElementById('side-scrim')?.addEventListener('click', closeDrawer);
   $app.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', () => {
     state.view = b.dataset.view;
     if (state.view === 'pos') state.focusScan = true;
-    document.getElementById('sidebar')?.classList.remove('open');
-    document.getElementById('side-scrim')?.classList.remove('show');
+    closeDrawer();
     render();
   }));
   const picker = document.getElementById('branch-pick');
@@ -2880,7 +2881,9 @@ function viewPos() {
 function setNavCollapsed(collapsed) {
   state.sidebarHidden = !!collapsed;
   try { localStorage.setItem('pos_sidebar_hidden', state.sidebarHidden ? '1' : '0'); } catch { /* storage can be blocked */ }
-  document.querySelector('.app-shell')?.classList.toggle('side-collapsed', state.sidebarHidden && state.view === 'pos');
+  let narrow = false;
+  try { narrow = window.matchMedia('(max-width: 900px)').matches; } catch { narrow = window.innerWidth <= 900; }
+  if (!narrow) document.querySelector('.app-shell')?.classList.toggle('side-collapsed', state.sidebarHidden && state.view === 'pos');
   const btn = document.getElementById('pos-side-toggle');
   if (btn) {
     const label = t(state.sidebarHidden ? 'pos_show_menu' : 'pos_hide_menu');
@@ -3145,7 +3148,7 @@ function wirePos() {
   document.querySelectorAll('[data-sel]').forEach((box) => box.addEventListener('change', () => {
     const id = Number(box.dataset.sel);
     state.posSel = box.checked ? [...new Set([...state.posSel, id])] : state.posSel.filter((x) => x !== id);
-    state.posActive = state.cart.findIndex((l) => l.id === id);
+    if (!compactPos()) state.posActive = state.cart.findIndex((l) => l.id === id);
     refreshPos();
   }));
   document.getElementById('pos-sel-all')?.addEventListener('change', (e) => {
@@ -3156,6 +3159,7 @@ function wirePos() {
     row.addEventListener('click', (e) => {
       if (e.target.closest('input,button,select,textarea,a,label')) return;
       const i = Number(row.dataset.row);
+      if (compactPos()) { lineEditForm(i); return; }
       state.posActive = state.posActive === i ? -1 : i;
       refreshPos();
     });
@@ -3311,13 +3315,51 @@ function refreshPos() {
     if (el) el.scrollTop = top;
   }
   // A barcode scanner must work right after any action: when nothing is being
-  // typed in, keep the scanner input ready.
-  if (state.view === 'pos' && !$modal.innerHTML) {
+  // typed in, keep the scanner input ready. On phones this would pop the
+  // keyboard and jump to the top, so leave the screen where the user is.
+  if (state.view === 'pos' && !$modal.innerHTML && !compactPos()) {
     const now = document.activeElement;
     if (!now || now === document.body || now.tagName === 'SELECT') document.getElementById('scan-input')?.focus();
   }
 }
 
+
+function compactPos() {
+  try {
+    return window.innerWidth <= 899 || window.matchMedia('(pointer: coarse)').matches;
+  } catch { return window.innerWidth <= 899; }
+}
+
+function lineEditForm(i) {
+  const l = state.cart[i];
+  if (!l) return;
+  const p = state.products.find((x) => x.id === l.id) || {};
+  const name = state.lang === 'ar' ? (l.name_ar || p.name_ar || '') : (l.name_en || l.name_ar || p.name_en || p.name_ar || '');
+  const canPrice = can('sales.discount');
+  const canDiscount = can('sales.discount');
+  openModal(`<h2>${t('pos_edit_price')}</h2>
+    <p class="muted">${esc(name)}</p>
+    <label class="field"><span>${t('price')}</span><input id="le-price" type="number" min="0" step="0.01" inputmode="decimal" value="${money(l.price)}" ${canPrice ? '' : 'disabled'}></label>
+    <label class="field"><span>${t('pos_col_disc')} %</span><input id="le-disc" type="number" min="0" max="100" step="1" inputmode="numeric" value="${Number(l.discount) || ''}" placeholder="0" ${canDiscount ? '' : 'disabled'}></label>
+    <label class="field"><span>${t('pos_note')}</span><input id="le-note" maxlength="200" value="${esc(l.note || '')}" placeholder="${t('pos_add_note')}"></label>
+    ${!canPrice ? `<p class="muted" style="font-size:12px">${t('pos_permission_price')}</p>` : ''}
+    <div class="row" style="margin-top:14px"><button type="button" class="btn grow" id="le-save">${t('save')}</button><button type="button" class="btn line" id="le-cancel">${t('cancel')}</button></div>`);
+  document.getElementById('le-cancel')?.addEventListener('click', closeModal);
+  document.getElementById('le-save')?.addEventListener('click', () => {
+    if (canPrice) {
+      const value = toHalalas(document.getElementById('le-price')?.value ?? '');
+      l.price = value;
+      l.priceCustom = value !== (Number(p.price) || 0);
+    }
+    if (canDiscount) l.discount = Math.max(0, Math.min(100, Number(document.getElementById('le-disc')?.value) || 0));
+    l.note = String(document.getElementById('le-note')?.value || '').trim().slice(0, 200);
+    closeModal(); refreshPos();
+  });
+  ['le-price', 'le-disc', 'le-note'].forEach((id) => document.getElementById(id)?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); document.getElementById('le-save')?.click(); }
+  }));
+  if (canPrice) setTimeout(() => { const input = document.getElementById('le-price'); if (input) { input.focus(); input.select(); } }, 40);
+}
 
 function lineNoteForm(i) {
   const l = state.cart[i]; if (!l) return;
@@ -3440,6 +3482,19 @@ async function holdAndNew() {
 }
 
 function togglePosSidebar() {
+  // On phones and small tablets the sidebar is a drawer. The hamburger in the
+  // sell screen opens it; it must not toggle the desktop collapsed state.
+  let narrow = false;
+  try { narrow = window.matchMedia('(max-width: 900px)').matches; } catch { narrow = window.innerWidth <= 900; }
+  if (narrow) {
+    const sidebar = document.getElementById('sidebar');
+    const scrim = document.getElementById('side-scrim');
+    const open = !(sidebar && sidebar.classList.contains('open'));
+    sidebar?.classList.toggle('open', open);
+    scrim?.classList.toggle('show', open);
+    document.getElementById('pos-side-toggle')?.setAttribute('aria-pressed', String(open));
+    return;
+  }
   setNavCollapsed(!state.sidebarHidden);
 }
 

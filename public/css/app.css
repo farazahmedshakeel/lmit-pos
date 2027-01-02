@@ -747,7 +747,9 @@ html.no-flex-gap[dir="ltr"] .designer-preview-head > * + * { margin-left: 10px; 
 /* grouped application shell */
 .app-shell { display: grid; grid-template-columns: 248px minmax(0, 1fr); min-height: 100vh; transition: grid-template-columns .18s ease; }
 .app-shell.side-collapsed { grid-template-columns: minmax(0, 1fr); }
-.app-shell.side-collapsed .sidebar { display: none; }
+@media (min-width: 901px) {
+  .app-shell.side-collapsed .sidebar { display: none; }
+}
 .sidebar { background: var(--forest-900); color: var(--cream-50); padding: 18px 12px 14px; display: flex; flex-direction: column;
   gap: 8px; position: sticky; top: 0; height: 100vh; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; border-inline-end: 3px solid var(--forest-800); }
 .side-brand, .side-nav, .side-foot { flex: 0 0 auto; }
@@ -2465,3 +2467,11 @@ html.no-flex-gap[dir="ltr"] .sns-brand-strip > * + * { margin-left: 6px; }
   html.no-flex-gap .role-cards > * { margin-bottom: 8px }
     html.no-flex-gap .sns-brand-strip > * + * { margin-left: 6px }
   html.no-flex-gap[dir="rtl"] .sns-brand-strip > * + * { margin-left: 0; margin-right: 6px }
+
+/* Phone sell screen: the line editor opens as a popup, so the small inline
+   price row is not clipped by the order list or the fixed checkout bar. */
+@media (max-width: 899px) {
+  .pos-screen .oi-edit { display: none; }
+  .modal-back { padding: 10px; }
+  .modal { max-height: calc(100dvh - 20px); padding: 14px; border-radius: 14px; }
+}
