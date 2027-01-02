@@ -1288,8 +1288,8 @@ export class Pos extends DurableObject {
 
   // Merge the shared online copy into this computer without deleting local rows.
   // Sales already stored here are skipped, so a retry never duplicates an invoice.
-  // Foreign sale lines lose their local product id so a later void or refund can
-  // never change the stock of an unrelated product on this computer.
+  // Foreign sale lines keep the local product id only when the same product
+  // exists here; otherwise the line has no product id and is refunded by index.
   mergeBasicLocal(data) {
     if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
     const arr = (key) => (Array.isArray(data[key]) ? data[key].filter((x) => x && typeof x === 'object' && !Array.isArray(x)) : []);
@@ -1376,6 +1376,7 @@ export class Pos extends DurableObject {
         return bc ? `b:${bc}` : `n:${String(p.name_ar || '').trim().toLowerCase()}|${String(p.name_en || '').trim().toLowerCase()}`;
       };
       const productByKey = new Map(this.all('SELECT * FROM products').map((p) => [productKey(p), p]));
+      const productMap = new Map();
       const defaultBranchId = Number(this.defaultBranch()?.id) || 1;
       for (const p of arr('products')) {
         if (!String(p.name_ar || p.name_en || '').trim()) continue;
@@ -1398,6 +1399,7 @@ export class Pos extends DurableObject {
           id = insert('products', row, productCols);
           if (id) { productByKey.set(key, this.one('SELECT * FROM products WHERE id=?', id)); counts.products++; }
         }
+        if (id) productMap.set(Number(p.id), id);
         if (id && p.stock !== undefined && p.stock !== null) {
           const qty = Math.round((Number(p.stock) || 0) * 1000) / 1000;
           this.sql.exec('INSERT OR REPLACE INTO stock_levels(product_id,branch_id,qty) VALUES(?,?,?)', id, defaultBranchId, qty);
@@ -1501,11 +1503,18 @@ export class Pos extends DurableObject {
         const digits = /(\d+)\s*$/.exec(number);
         if (digits) maxSeq = Math.max(maxSeq, Number(digits[1]));
       }
+      // Foreign sale lines keep the local product id only when the same product
+      // exists here (matched by barcode or name), so refunds move the right stock.
+      // Otherwise the line has no product id and is refunded by its row index.
+      const localProductId = (raw) => {
+        const id = productMap.get(Number(raw));
+        return Number.isInteger(id) && id > 0 ? id : null;
+      };
       const itemCols = cols('sale_items');
       for (const si of arr('sale_items')) {
         const saleId = saleMap.get(si.sale_id);
         if (!saleId || !newSaleIds.has(saleId)) continue;
-        const row = pick(si, itemCols, { sale_id: saleId, product_id: null });
+        const row = pick(si, itemCols, { sale_id: saleId, product_id: localProductId(si.product_id) });
         delete row.id;
         if (insert('sale_items', row, itemCols)) counts.sale_items++;
       }
@@ -1578,7 +1587,7 @@ export class Pos extends DurableObject {
       for (const ri of arr('return_items')) {
         const returnId = returnMap.get(ri.return_id);
         if (!returnId || !newReturnIds.has(returnId)) continue;
-        const row = pick(ri, returnItemCols, { return_id: returnId, product_id: null });
+        const row = pick(ri, returnItemCols, { return_id: returnId, product_id: localProductId(ri.product_id) });
         delete row.id;
         insert('return_items', row, returnItemCols);
       }
@@ -4075,18 +4084,46 @@ export class Pos extends DurableObject {
             throw { status: 400, code: 'invalid', message: 'Quantity is out of range.' };
           return Math.round(v * 1000) / 1000;
         };
+        // A synced sale line can have no product id on this device. It is then
+        // picked by its row index in the sale, and no stock moves for it.
+        const saleItems = this.all('SELECT rowid AS __rid, * FROM sale_items WHERE sale_id=? ORDER BY rowid', sale.id);
         const wanted = new Map();
+        const wantedLines = new Map();
         for (const raw of rawItems) {
           const pid = Number(raw.product_id);
-          if (!Number.isInteger(pid) || pid <= 0) throw { status: 400, code: 'invalid', message: 'Choose a product from the sale.' };
+          if (Number.isInteger(pid) && pid > 0) {
+            const qty = parseQty(raw.qty);
+            wanted.set(pid, Math.round(((wanted.get(pid) || 0) + qty) * 1000) / 1000);
+            continue;
+          }
+          const idx = Number(raw.index);
+          if (!Number.isInteger(idx) || idx < 0 || idx >= saleItems.length || Number(saleItems[idx].product_id) > 0)
+            throw { status: 400, code: 'invalid', message: 'Choose a product from the sale.' };
           const qty = parseQty(raw.qty);
-          wanted.set(pid, Math.round(((wanted.get(pid) || 0) + qty) * 1000) / 1000);
+          wantedLines.set(idx, Math.round(((wantedLines.get(idx) || 0) + qty) * 1000) / 1000);
         }
-        // Split the sale total and VAT across its products so the parts add up
-        // to the exact sale amount. Rounding each product on its own can drift
-        // by one halala per product on a discounted sale.
-        const groups = this.all(`SELECT product_id, COALESCE(SUM(line_total),0) AS value, COALESCE(SUM(line_vat),0) AS vat
-          FROM sale_items WHERE sale_id=? AND product_id IS NOT NULL GROUP BY product_id ORDER BY product_id`, sale.id);
+        // Split the sale total and VAT across its lines so the parts add up to
+        // the exact sale amount. Each foreign line (no product id) is its own
+        // group; product lines are grouped by product as before.
+        const productGroups = new Map();
+        const lineGroups = [];
+        saleItems.forEach((item, idx) => {
+          const pid = Number(item.product_id);
+          const qty = Number(item.qty) || 0;
+          const value = Number(item.line_total) || 0;
+          const vat = Number(item.line_vat) || 0;
+          if (Number.isInteger(pid) && pid > 0) {
+            const g = productGroups.get(pid) || { id: pid, pid, qty: 0, value: 0, vat: 0, name_ar: '', name_en: '' };
+            g.qty = Math.round((g.qty + qty) * 1000) / 1000;
+            g.value += value; g.vat += vat;
+            if (!g.name_ar) g.name_ar = item.name_ar || '';
+            if (!g.name_en) g.name_en = item.name_en || '';
+            productGroups.set(pid, g);
+          } else {
+            lineGroups.push({ id: 1e9 + idx, idx, pid: null, qty, value, vat, name_ar: item.name_ar || '', name_en: item.name_en || '' });
+          }
+        });
+        const groups = [...productGroups.values()].sort((a, b) => a.id - b.id).concat(lineGroups);
         const allocate = (amount, weights) => {
           const out = new Map();
           if (!weights.length) return out;
@@ -4108,32 +4145,42 @@ export class Pos extends DurableObject {
           for (const part of parts) out.set(part.id, part.base);
           return out;
         };
-        const paidValues = allocate(sale.total, groups.map((g) => ({ id: g.product_id, weight: Number(g.value) || 0 })));
-        const paidVats = allocate(sale.vat, groups.map((g) => ({ id: g.product_id, weight: Number(g.vat) || 0 })));
-        for (const [pid, qty] of wanted) {
-          const sold = this.one(`SELECT COUNT(*) AS n, COALESCE(SUM(qty),0) AS qty, COALESCE(SUM(line_total),0) AS value,
-            COALESCE(SUM(line_vat),0) AS vat, MAX(name_ar) AS name_ar, MAX(name_en) AS name_en FROM sale_items WHERE sale_id=? AND product_id=?`, sale.id, pid);
-          if (!sold?.n) throw { status: 400, code: 'invalid', message: 'That product is not on this sale.' };
-          const prev = this.one(`SELECT COALESCE(SUM(ri.qty),0) AS qty, COALESCE(SUM(ri.line_total),0) AS value
-            FROM return_items ri JOIN returns r ON r.id=ri.return_id WHERE r.sale_id=? AND ri.product_id=?`, sale.id, pid);
-          const soldQty = Number(sold.qty) || 0;
+        const paidValues = allocate(sale.total, groups.map((g) => ({ id: g.id, weight: Number(g.value) || 0 })));
+        const paidVats = allocate(sale.vat, groups.map((g) => ({ id: g.id, weight: Number(g.vat) || 0 })));
+        // A sale-level discount lowers what the customer actually paid, so a
+        // refund has to come back at that same paid rate, never at list price.
+        // Cumulative totals make partial returns add up to the exact paid amount.
+        const makeLine = (g, qty, prev) => {
+          const soldQty = Number(g.qty) || 0;
           const alreadyQty = Number(prev?.qty) || 0;
           const alreadyValue = Number(prev?.value) || 0;
           const left = Math.round((soldQty - alreadyQty) * 1000) / 1000;
-          if (qty + alreadyQty > soldQty + 1e-9) throw { status: 400, code: 'too_many', message: `Only ${left} left to return for ${sold.name_en || sold.name_ar}.` };
-          // A sale-level discount lowers what the customer actually paid, so a
-          // refund has to come back at that same paid rate, never at list price.
-          // Use cumulative totals so partial returns add up to the exact paid amount.
-          const paidValue = paidValues.get(pid) ?? 0;
-          const paidVat = paidVats.get(pid) ?? 0;
+          if (qty + alreadyQty > soldQty + 1e-9) throw { status: 400, code: 'too_many', message: `Only ${left} left to return for ${g.name_en || g.name_ar}.` };
+          const paidValue = paidValues.get(g.id) ?? 0;
+          const paidVat = paidVats.get(g.id) ?? 0;
           const doneQty = Math.min(soldQty, alreadyQty + qty);
           const lineTotal = Math.max(0, Math.round((paidValue * doneQty) / soldQty) - alreadyValue);
-          // Refund the VAT that was charged on these items, so tax-free items and
-          // stores with VAT turned off never take VAT back in the tax report.
+          // Refund the VAT charged on these items, so tax-free items and stores
+          // with VAT turned off never take VAT back in the tax report.
           const priorVat = Math.round((paidVat * alreadyQty) / soldQty);
           const lineVat = Math.max(0, Math.min(lineTotal, Math.round((paidVat * doneQty) / soldQty) - priorVat));
           const unit = qty > 0 ? Math.round(lineTotal / qty) : 0;
-          lines.push({ product_id: pid, name_ar: sold.name_ar, name_en: sold.name_en, qty, price: unit, line_total: lineTotal, vat: lineVat });
+          lines.push({ product_id: g.pid ?? null, name_ar: g.name_ar, name_en: g.name_en, qty, price: unit, line_total: lineTotal, vat: lineVat });
+        };
+        for (const [pid, qty] of wanted) {
+          const g = productGroups.get(pid);
+          if (!g) throw { status: 400, code: 'invalid', message: 'That product is not on this sale.' };
+          const prev = this.one(`SELECT COALESCE(SUM(ri.qty),0) AS qty, COALESCE(SUM(ri.line_total),0) AS value
+            FROM return_items ri JOIN returns r ON r.id=ri.return_id WHERE r.sale_id=? AND ri.product_id=?`, sale.id, pid);
+          makeLine(g, qty, prev);
+        }
+        for (const [idx, qty] of wantedLines) {
+          const g = lineGroups.find((x) => x.idx === idx);
+          if (!g) throw { status: 400, code: 'invalid', message: 'Choose a product from the sale.' };
+          const prev = this.one(`SELECT COALESCE(SUM(ri.qty),0) AS qty, COALESCE(SUM(ri.line_total),0) AS value
+            FROM return_items ri JOIN returns r ON r.id=ri.return_id
+            WHERE r.sale_id=? AND ri.product_id IS NULL AND COALESCE(ri.name_ar,'')=? AND COALESCE(ri.name_en,'')=?`, sale.id, g.name_ar, g.name_en);
+          makeLine(g, qty, prev);
         }
       } else {
         for (const raw of rawItems) {

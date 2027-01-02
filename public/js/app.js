@@ -4986,65 +4986,73 @@ async function returnForm(saleId) {
   const nameOf = (i) => (state.lang === 'ar' ? i.name_ar : i.name_en || i.name_ar);
   // A sale-level discount lowers the paid amount, so show and refund the paid price.
   const isCreditSale = res.sale?.payment === 'credit';
-  // Quantities already returned per product, so the form never offers more than is left.
-  const soldByProduct = new Map();
-  for (const it of items) {
-    const key = Number(it.product_id);
-    const cur = soldByProduct.get(key) || { qty: 0, value: 0 };
+  // A synced sale line can have no product id on this device. Each line is then
+  // its own group (keyed by its row), and the server matches it by row index.
+  const isPid = (v) => Number.isInteger(Number(v)) && Number(v) > 0;
+  const lineKey = (i, idx) => (isPid(i.product_id) ? `p:${Number(i.product_id)}` : `i:${idx}`);
+  const soldByKey = new Map();
+  items.forEach((it, idx) => {
+    const key = lineKey(it, idx);
+    const cur = soldByKey.get(key) || { id: isPid(it.product_id) ? Number(it.product_id) : 1e9 + idx, qty: 0, value: 0 };
     cur.qty = roundQty(cur.qty + (Number(it.qty) || 0));
     cur.value += Math.round(Number(it.line_total ?? (Number(it.price) || 0) * (Number(it.qty) || 0))) || 0;
-    soldByProduct.set(key, cur);
-  }
-  // Share the exact sale total across products, the same way the server does,
+    soldByKey.set(key, cur);
+  });
+  // Share the exact sale total across the lines, the same way the server does,
   // so a discounted sale with several products never shows a total off by one halala.
-  const paidByProduct = (() => {
+  const paidByKey = (() => {
     const target = Number(res.sale?.total) || 0;
-    const list = [...soldByProduct.entries()].sort((a, b) => a[0] - b[0])
-      .map(([id, v]) => ({ id, weight: Number(v.value) || 0 }));
+    const list = [...soldByKey.entries()].sort((a, b) => a[1].id - b[1].id)
+      .map(([key, v]) => ({ id: v.id, key, weight: Number(v.value) || 0 }));
     const out = new Map();
     if (!list.length) return out;
     const totalWeight = list.reduce((sum, g) => sum + g.weight, 0);
-    if (totalWeight <= 0) { for (const g of list) out.set(g.id, 0); out.set(list[0].id, target); return out; }
+    if (totalWeight <= 0) { for (const g of list) out.set(g.key, 0); out.set(list[0].key, target); return out; }
     const parts = list.map((g) => {
       const exact = (target * g.weight) / totalWeight;
       const base = Math.floor(exact);
-      return { id: g.id, base, frac: exact - base };
+      return { id: g.id, key: g.key, base, frac: exact - base };
     });
     let left = target - parts.reduce((sum, p) => sum + p.base, 0);
     parts.sort((a, b) => b.frac - a.frac || a.id - b.id);
     for (let i = 0; i < parts.length && left > 0; i++, left--) parts[i].base += 1;
-    for (const p of parts) out.set(p.id, p.base);
+    for (const p of parts) out.set(p.key, p.base);
     return out;
   })();
-  const refundUnit = (i) => {
-    const key = Number(i.product_id);
-    const sold = soldByProduct.get(key);
-    return sold && sold.qty > 0 ? Math.round((paidByProduct.get(key) || 0) / sold.qty) : 0;
+  const refundUnit = (key) => {
+    const sold = soldByKey.get(key);
+    return sold && sold.qty > 0 ? Math.round((paidByKey.get(key) || 0) / sold.qty) : 0;
   };
-  const returnedByProduct = new Map();
+  const returnedByKey = new Map();
   for (const ri of res.return_items || []) {
-    const key = Number(ri.product_id);
-    const cur = returnedByProduct.get(key) || { qty: 0, value: 0 };
+    let key;
+    if (isPid(ri.product_id)) key = `p:${Number(ri.product_id)}`;
+    else {
+      const idx = items.findIndex((it) => !isPid(it.product_id)
+        && String(it.name_ar || '') === String(ri.name_ar || '')
+        && String(it.name_en || '') === String(ri.name_en || ''));
+      if (idx < 0) continue;
+      key = `i:${idx}`;
+    }
+    const cur = returnedByKey.get(key) || { qty: 0, value: 0 };
     cur.qty = roundQty(cur.qty + (Number(ri.qty) || 0));
     cur.value += Math.round(Number(ri.line_total) || 0);
-    returnedByProduct.set(key, cur);
+    returnedByKey.set(key, cur);
   }
-  const leftByProduct = new Map();
-  for (const [key, v] of soldByProduct) leftByProduct.set(key, Math.max(0, roundQty(v.qty - (returnedByProduct.get(key)?.qty || 0))));
+  const leftByKey = new Map();
+  for (const [key, v] of soldByKey) leftByKey.set(key, Math.max(0, roundQty(v.qty - (returnedByKey.get(key)?.qty || 0))));
   const rows = items.map((i, idx) => {
-    const key = Number(i.product_id);
-    const left = leftByProduct.get(key) || 0;
+    const key = lineKey(i, idx);
+    const left = leftByKey.get(key) || 0;
     const maxQty = roundQty(Math.min(Number(i.qty) || 0, left));
-    leftByProduct.set(key, roundQty(left - maxQty));
-    // A row without a real product id cannot be sent as a refund line, so it
-    // stays unticked instead of failing later with a choose-a-product message.
-    const disabled = maxQty <= 0 || !Number.isInteger(key) || key <= 0;
+    leftByKey.set(key, roundQty(left - maxQty));
+    const disabled = maxQty <= 0;
     return `<tr>
       <td><input type="checkbox" class="ret-pick" data-idx="${idx}" ${disabled ? 'disabled' : 'checked'}></td>
       <td>${esc(nameOf(i))}</td>
       <td class="muted">${i.qty}</td>
       <td><input class="ret-qty" data-idx="${idx}" type="number" min="0.001" max="${maxQty}" step="any" value="${disabled ? 0 : maxQty}" style="width:74px" ${disabled ? 'disabled' : ''}></td>
-      <td>${money(refundUnit(i))}</td>
+      <td>${money(refundUnit(key))}</td>
     </tr>`;
   }).join('');
   openModal(`
@@ -5082,8 +5090,9 @@ async function returnForm(saleId) {
     }
     return null;
   };
-  const pickedQtyByProduct = () => {
-    const wanted = new Map();
+  const pickedLines = () => {
+    const products = new Map();
+    const lines = [];
     items.forEach((item, idx) => {
       const box = boxFor(idx);
       // Qty drives inclusion: a row with a positive quantity is refunded. This
@@ -5095,22 +5104,25 @@ async function returnForm(saleId) {
       const raw = Number(input?.value);
       const qty = Number.isFinite(raw) && raw > 0 ? roundQty(Math.min(max > 0 ? max : raw, raw)) : 0;
       if (qty <= 0) return;
-      const key = Number(item.product_id);
-      if (!Number.isInteger(key) || key <= 0) return;
-      wanted.set(key, roundQty((wanted.get(key) || 0) + qty));
+      if (isPid(item.product_id)) {
+        const pid = Number(item.product_id);
+        products.set(pid, roundQty((products.get(pid) || 0) + qty));
+      } else {
+        lines.push({ index: idx, qty });
+      }
     });
-    return wanted;
+    return [...products].map(([product_id, qty]) => ({ product_id, qty })).concat(lines);
   };
-  const pickedLines = () => [...pickedQtyByProduct()].map(([product_id, qty]) => ({ product_id, qty }));
   const totalOf = () => {
     let sum = 0;
-    for (const [pid, qty] of pickedQtyByProduct()) {
-      const sold = soldByProduct.get(pid);
+    for (const line of pickedLines()) {
+      const key = line.product_id !== undefined ? `p:${line.product_id}` : `i:${line.index}`;
+      const sold = soldByKey.get(key);
       if (!sold || sold.qty <= 0) continue;
-      const returned = returnedByProduct.get(pid) || { qty: 0, value: 0 };
-      const done = Math.min(sold.qty, returned.qty + qty);
+      const returned = returnedByKey.get(key) || { qty: 0, value: 0 };
+      const done = Math.min(sold.qty, returned.qty + line.qty);
       // Same cumulative calculation as the server, so the shown total is exact.
-      sum += Math.max(0, Math.round(((paidByProduct.get(pid) || 0) * done) / sold.qty) - returned.value);
+      sum += Math.max(0, Math.round(((paidByKey.get(key) || 0) * done) / sold.qty) - returned.value);
     }
     return sum;
   };
