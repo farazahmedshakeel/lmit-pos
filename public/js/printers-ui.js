@@ -1,6 +1,7 @@
 // Settings > Devices > Printers interface.
 import { showPrintPreview } from './print-preview.js';
 import { initAndroidPrintersUI } from './android-printers-ui.js';
+import { UI_BN, UI_UR } from './i18n-extra.js';
 
 const TRANSPORTS = [
   ['agent', 'Windows Agent (ESC/POS TCP)', 'وكيل Windows (ESC/POS عبر الشبكة)'],
@@ -13,7 +14,7 @@ const ENCODINGS = [['cp1256', 'Windows-1256 (Arabic)'], ['cp1252', 'Windows-1252
 
 export function initPrintersUI({ state, api, esc, toast, openModal, closeModal, can, printing }) {
   const ar = () => state.lang === 'ar';
-  const L = (a, e, b, u) => (ar() ? a : (state.lang === 'bn' ? (b || e) : state.lang === 'ur' ? (u || e) : e));
+  const L = (a, e, b, u) => (ar() ? a : (state.lang === 'bn' ? (b || UI_BN[e] || e) : state.lang === 'ur' ? (u || UI_UR[e] || e) : e));
   const fmt = (ts) => (ts ? new Date(ts).toLocaleString(ar() ? 'ar-SA' : 'en-GB') : '-');
   let agentState = { checked: false, ok: false, error: '' };
   let sysPrinters = [];

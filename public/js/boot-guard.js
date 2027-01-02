@@ -1,3 +1,22 @@
+// Detect old WebViews that ignore flex gap and mark the page for CSS fallback spacing.
+(function () {
+  try {
+    var row = document.createElement('div');
+    row.style.cssText = 'display:flex;flex-direction:row;gap:1px;position:absolute;visibility:hidden;width:0;height:0;overflow:hidden';
+    var a = document.createElement('span');
+    var b = document.createElement('span');
+    a.style.cssText = 'display:block;width:1px;height:1px;flex:none';
+    b.style.cssText = 'display:block;width:1px;height:1px;flex:none';
+    row.appendChild(a);
+    row.appendChild(b);
+    document.documentElement.appendChild(row);
+    var gap = b.getBoundingClientRect().left - a.getBoundingClientRect().right;
+    document.documentElement.removeChild(row);
+    if (!(gap > 0.5)) document.documentElement.className += ' no-flex-gap';
+  } catch (e) {
+    document.documentElement.className += ' no-flex-gap';
+  }
+})();
 // Classic script (no modules) so it still runs if a module fails to load.
 // It replaces a blank or endless loading screen with a clear message.
 (function () {

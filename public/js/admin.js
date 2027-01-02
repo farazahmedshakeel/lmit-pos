@@ -87,6 +87,7 @@ function render() {
         <button class="btn ${tenant.active ? 'danger' : ''} sm" data-toggle="${tenant.id}">${tenant.active ? 'Suspend' : 'Activate'}</button>
         <a class="btn line sm" href="/api/admin/tenants/${tenant.id}/backup">Backup</a>
         <button class="btn line sm danger-text" data-clear-products="${tenant.id}">Clear products</button>
+        <button class="btn line sm danger-text" data-reset-data="${tenant.id}">Reset data</button>
         <button class="btn danger sm" data-delete-account="${tenant.id}">Delete account</button>
       </div></td>
     </tr>`;
@@ -242,6 +243,19 @@ function render() {
     if (!confirm(`Remove every product, stock level and held cart for ${tenant.name}? Sales history is also removed from product links. This cannot be undone.`)) return;
     try { const res = await api('POST', `/api/admin/tenants/${tenant.id}/clear-products`, {}); alert(`Products cleared for ${tenant.name}. Removed: ${res.removed || 0}`); await loadTenants(); render(); }
     catch (e) { alert(e.message); }
+  }));
+  $app.querySelectorAll('[data-reset-data]').forEach((b) => b.addEventListener('click', async () => {
+    const tenant = state.tenants.find((x) => x.id === Number(b.dataset.resetData));
+    if (!tenant) return;
+    if (!confirm(`Reset all data for ${tenant.name}? This removes every sale, refund, product, customer, supplier, purchase, expense, cash record, alert and synced daily summary. The login, store settings, employees and branches stay. This cannot be undone.`)) return;
+    b.disabled = true;
+    try {
+      const res = await api('POST', `/api/admin/tenants/${tenant.id}/reset-data`, {});
+      const total = Object.values(res.removed || {}).reduce((sum, n) => sum + (Number(n) || 0), 0);
+      alert(`Data reset for ${tenant.name}. Removed ${total} records.`);
+      await loadTenants();
+      render();
+    } catch (e) { alert(e.message); b.disabled = false; }
   }));
 }
 

@@ -1752,6 +1752,27 @@ export class Pos extends DurableObject {
     this.audit({ name: 'platform-admin' }, 'products.clear', 'product', 0, { removed: before });
     return { ok: true, removed: before };
   }
+  async adminResetAccount() {
+    const tables = ['sale_items', 'payments', 'sales', 'return_items', 'returns', 'purchase_items', 'purchase_payments',
+      'purchases', 'expenses', 'stock_moves', 'stock_levels', 'products', 'customers', 'suppliers', 'cash_moves',
+      'cash_sessions', 'cash_handovers', 'settlements', 'alerts', 'held_carts', 'print_jobs', 'cloud_summaries',
+      'cloud_summary_devices', 'summary_sends', 'summary_device_sends', 'devices', 'cloud_data'];
+    const removed = {};
+    this.ctx.storage.transactionSync(() => {
+      for (const table of tables) {
+        let n = 0;
+        try {
+          n = this.one(`SELECT COUNT(*) AS n FROM ${table}`).n || 0;
+          this.sql.exec(`DELETE FROM ${table}`);
+        } catch { n = 0; }
+        if (n) removed[table] = n;
+      }
+      for (const key of ['sequence', 'purchase_sequence', 'return_sequence']) this.setSetting(key, 0);
+      this.setSetting('starter_catalog_seed', null);
+    });
+    this.audit({ name: 'platform-admin' }, 'account.reset', 'store', 0, removed);
+    return { ok: true, removed };
+  }
   async adminBackup() {
     return {
       version: 2,
@@ -3666,23 +3687,43 @@ export class Pos extends DurableObject {
           // so the owner Smart Center and reports see each employee across devices.
           const saleCols = this.all("PRAGMA table_info(sales)").map((c) => c.name);
           const saleIdMap = new Map();
+          const takenNumbers = new Set(this.all('SELECT number FROM sales').map((r) => String(r.number || '')).filter(Boolean));
+          const findLiveSale = (s) => {
+            const uuid = String(s.uuid || '').trim();
+            const clientRef = String(s.client_ref || '').trim();
+            let existing = null;
+            if (uuid) existing = this.one('SELECT id,number FROM sales WHERE uuid=?', uuid);
+            if (!existing && clientRef) existing = this.one('SELECT id,number FROM sales WHERE client_ref=?', clientRef);
+            if (!existing) {
+              const number = String(s.number || '').trim();
+              const ts = Number(s.ts) || 0;
+              if (number && ts) existing = this.one('SELECT id,number FROM sales WHERE number=? AND ts=?', number, ts);
+            }
+            return existing;
+          };
+          // First pass: apply invoice number changes made by mergeBasicPayload to
+          // sales that already live here, so a number clash never hits UNIQUE.
           for (const s of arr(result.data.sales)) {
+            const existing = findLiveSale(s);
+            if (!existing) continue;
+            saleIdMap.set(s.id, existing.id);
+            const number = String(s.number || '').trim();
+            if (number && number !== existing.number) {
+              try {
+                this.sql.exec('UPDATE sales SET number=? WHERE id=?', number, existing.id);
+                takenNumbers.delete(String(existing.number || ''));
+                takenNumbers.add(number);
+              } catch { /* keep the old number if another row already uses it */ }
+            }
+          }
+          // Second pass: add sales that are new to the live table.
+          for (const s of arr(result.data.sales)) {
+            if (saleIdMap.has(s.id)) continue;
             const uuid = String(s.uuid || '').trim();
             const clientRef = String(s.client_ref || '').trim();
             // Skip rows that cannot be matched later; syncing them again would
             // create duplicates.
             if (!uuid && !clientRef) continue;
-            let existing = null;
-            if (uuid) existing = this.one('SELECT id FROM sales WHERE uuid=?', uuid);
-            if (!existing && clientRef) existing = this.one('SELECT id FROM sales WHERE client_ref=?', clientRef);
-            // Last resort: match by invoice number and time so a device that
-            // lost its uuid still does not create a second copy.
-            if (!existing) {
-              const number = String(s.number || '').trim();
-              const ts = Number(s.ts) || 0;
-              if (number && ts) existing = this.one('SELECT id FROM sales WHERE number=? AND ts=?', number, ts);
-            }
-            if (existing) { saleIdMap.set(s.id, existing.id); continue; }
             const row = {};
             for (const c of saleCols) {
               if (c === 'id') continue;
@@ -3698,11 +3739,23 @@ export class Pos extends DurableObject {
             if (row.cashier === undefined) row.cashier = String(s.cashier || '');
             if (row.employee === undefined) row.employee = String(s.employee || '');
             if (row.payment === undefined) row.payment = String(s.payment || 'cash');
+            // A sale made directly in the online store may already hold this
+            // number. Give the synced sale a stable suffix instead of failing.
+            if (takenNumbers.has(row.number)) row.number = uniqueSyncedNumber(row.number, syncedRecordKey(s), takenNumbers);
             const keys = Object.keys(row).filter((k) => saleCols.includes(k) && row[k] !== undefined);
             if (!keys.length) continue;
             const id = this.run(`INSERT INTO sales(${keys.join(',')}) VALUES(${keys.map(() => '?').join(',')})`, ...keys.map((k) => row[k]));
             if (id) saleIdMap.set(s.id, id);
+            takenNumbers.add(String(row.number || ''));
           }
+          // Keep the live invoice counter ahead of every synced sale so the next
+          // online sale can never reuse a number that a device already used.
+          let nextSeq = Math.max(Number(this.getSetting('sequence')) || 0, Number(result.data.settings?.sequence) || 0);
+          for (const s of arr(result.data.sales)) {
+            const m = /^[^-]+-(\d+)$/.exec(String(s.number || '').trim());
+            if (m) nextSeq = Math.max(nextSeq, Number(m[1]) || 0);
+          }
+          if (nextSeq > (Number(this.getSetting('sequence')) || 0)) this.setSetting('sequence', nextSeq);
           // Payments for the newly added sales.
           for (const p of arr(result.data.payments)) {
             const saleId = saleIdMap.get(p.sale_id);
@@ -4836,9 +4889,13 @@ export class Pos extends DurableObject {
         const dup = this.one('SELECT id FROM sales WHERE client_ref=?', clientRef);
         if (dup) return { duplicateId: dup.id };
       }
-      const sequence = (this.getSetting('sequence') || 0) + 1;
+      let sequence = Number(this.getSetting('sequence')) || 0;
+      let number;
+      do {
+        sequence += 1;
+        number = invoiceNumber(sequence, this.getSetting('prefix') || 'SNS');
+      } while (this.one('SELECT 1 AS x FROM sales WHERE number=?', number));
       this.setSetting('sequence', sequence);
-      const number = invoiceNumber(sequence, this.getSetting('prefix') || 'SNS');
       const saleId = this.run(`INSERT INTO sales(number,uuid,ts,iso,hijri,cashier,payment,gross,discount,total,net,vat,prev_hash,hash,qr,status,
         kind,customer_id,branch_id,session_id,employee,paid,change_due,note,client_ref${signed ? ',zatca_icv,zatca_pih,zatca_hash,zatca_xml,zatca_status' : ''})
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'completed','sale',?,?,?,?,?,?,?,?${signed ? ',?,?,?,?,?' : ''})`,
@@ -5253,6 +5310,14 @@ export class Platform extends DurableObject {
       if (!tenant) throw { status: 404, code: 'not_found', message: 'Store not found.' };
       const stub = this.env.POS.get(this.env.POS.idFromName(tenant.do_name));
       const result = await stub.adminClearProducts();
+      return json({ ok: true, ...result });
+    }
+    const resetDataMatch = /^\/api\/admin\/tenants\/(\d+)\/reset-data$/.exec(path);
+    if (resetDataMatch && method === 'POST') {
+      const tenant = this.one('SELECT * FROM tenants WHERE id=?', Number(resetDataMatch[1]));
+      if (!tenant) throw { status: 404, code: 'not_found', message: 'Store not found.' };
+      const stub = this.env.POS.get(this.env.POS.idFromName(tenant.do_name));
+      const result = await stub.adminResetAccount();
       return json({ ok: true, ...result });
     }
     const tenantAction = /^\/api\/admin\/tenants\/(\d+)\/(password|active|backup|features|subscription|account|online)$/.exec(path);

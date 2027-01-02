@@ -1,4 +1,5 @@
 // Central printing service for SnS PoS.
+import { UI_BN, UI_UR } from './i18n-extra.js';
 // Structured print jobs go to a printer through one of the supported transports:
 //   agent        - SnS Print Agent on the local PC (Windows/macOS/Linux), raw ESC/POS over TCP
 //   epson_epos   - Epson ePOS-Print XML over HTTP (works from Safari on iPadOS where supported)
@@ -183,7 +184,7 @@ const money = (h) => (Number(h || 0) / 100).toFixed(2);
 export function initPrinting(ctx) {
   const { state, api, toast } = ctx;
   const ar = () => state.lang === 'ar';
-  const L = (a, e) => (ar() ? a : e);
+  const L = (a, e) => (ar() ? a : (state.lang === 'bn' ? (UI_BN[e] || e) : state.lang === 'ur' ? (UI_UR[e] || e) : e));
 
   async function loadPrinters() {
     const res = await api('GET', '/api/printers');

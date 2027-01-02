@@ -1,8 +1,16 @@
 // Customer-friendly messages for SnS PoS.
+import { UI_BN, UI_UR } from './i18n-extra.js';
 // Ordinary customers must never see technical errors (HTTP codes, SQL, JSON,
 // stack traces, database or worker wording). Every failure is translated here
 // into plain language that says what happened, whether the work is safe, and
 // what to do next. Technical details stay in the protected diagnostics area.
+
+function pickMessage(text, lang) {
+  if (lang === 'ar') return text.ar;
+  if (lang === 'bn') return UI_BN[text.en] || text.en;
+  if (lang === 'ur') return UI_UR[text.en] || text.en;
+  return text.en;
+}
 
 const MESSAGES = {
   offline: {
@@ -134,7 +142,6 @@ const TECHNICAL = /sqlite|database|worker|durable object|json|sql|stack|trace|ht
 export const isTechnicalText = (text) => TECHNICAL.test(String(text ?? ''));
 
 export function friendlyMessage(input, lang = 'en') {
-  const key = lang === 'ar' ? 'ar' : 'en';
   let code = '';
   let text = '';
   let status = 0;
@@ -147,53 +154,53 @@ export function friendlyMessage(input, lang = 'en') {
   }
 
   const mapped = CODE_TO_KEY[code];
-  if (mapped) return MESSAGES[mapped][key];
+  if (mapped) return pickMessage(MESSAGES[mapped], lang);
 
   if (!text) {
-    if (status === 401 || status === 403) return MESSAGES.permission[key];
-    if (status === 404) return MESSAGES.notfound[key];
-    if (status === 429) return MESSAGES.rate[key];
-    if (status >= 500) return MESSAGES.server[key];
-    return MESSAGES.generic[key];
+    if (status === 401 || status === 403) return pickMessage(MESSAGES.permission, lang);
+    if (status === 404) return pickMessage(MESSAGES.notfound, lang);
+    if (status === 429) return pickMessage(MESSAGES.rate, lang);
+    if (status >= 500) return pickMessage(MESSAGES.server, lang);
+    return pickMessage(MESSAGES.generic, lang);
   }
 
   if (KEEP_CODES.has(code) && !isTechnicalText(text) && text.length <= 140) return text;
 
   for (const [pattern, name] of RULES) {
-    if (pattern.test(text)) return MESSAGES[name][key];
+    if (pattern.test(text)) return pickMessage(MESSAGES[name], lang);
   }
 
-  if (status === 401 || status === 403) return MESSAGES.permission[key];
-  if (status === 404) return MESSAGES.notfound[key];
-  if (status === 429) return MESSAGES.rate[key];
-  if (status >= 500) return MESSAGES.server[key];
+  if (status === 401 || status === 403) return pickMessage(MESSAGES.permission, lang);
+  if (status === 404) return pickMessage(MESSAGES.notfound, lang);
+  if (status === 429) return pickMessage(MESSAGES.rate, lang);
+  if (status >= 500) return pickMessage(MESSAGES.server, lang);
 
-  if (isTechnicalText(text)) return MESSAGES.generic[key];
+  if (isTechnicalText(text)) return pickMessage(MESSAGES.generic, lang);
 
   // A short plain message written for people can pass through.
   if (text.length <= 180 && !/[{}\[\]<>]/.test(text)) return text;
-  return MESSAGES.generic[key];
+  return pickMessage(MESSAGES.generic, lang);
 }
 
 // Short label for the always-visible connection status.
 export function connectionStatus({ online = true, pending = 0, failed = 0 } = {}, lang = 'en') {
-  const key = lang === 'ar' ? 'ar' : 'en';
+  const bn = lang === 'bn', ur = lang === 'ur';
   if (failed > 0) {
-    return {
-      tone: 'warn',
-      en: `${failed} sale${failed === 1 ? '' : 's'} need your review.`,
-      ar: `${failed} عملية بيع تحتاج إلى مراجعتك.`,
-    }[key];
+    const en = `${failed} sale${failed === 1 ? '' : 's'} need your review.`;
+    const ar = `${failed} عملية بيع تحتاج إلى مراجعتك.`;
+    const b = `${failed} টি বিক্রি আপনার পর্যালোচনার অপেক্ষায়।`;
+    const u = `${failed} فروخت آپ کے جائزے کی منتظر ہیں۔`;
+    return lang === 'ar' ? ar : bn ? b : ur ? u : en;
   }
   if (!online) {
-    return {
-      tone: 'warn',
-      en: pending ? `Working offline. ${pending} sale${pending === 1 ? '' : 's'} waiting to sync.` : 'Working offline. You can keep selling.',
-      ar: pending ? `أنت تعمل دون إنترنت. ${pending} عملية بانتظار الإرسال.` : 'أنت تعمل دون إنترنت. يمكنك متابعة البيع.',
-    }[key];
+    const en = pending ? `Working offline. ${pending} sale${pending === 1 ? '' : 's'} waiting to sync.` : 'Working offline. You can keep selling.';
+    const ar = pending ? `أنت تعمل دون إنترنت. ${pending} عملية بانتظار الإرسال.` : 'أنت تعمل دون إنترنت. يمكنك متابعة البيع.';
+    const b = pending ? `অফলাইনে চলছে। ${pending} টি বিক্রি সিঙ্কের অপেক্ষায়।` : 'অফলাইনে চলছে। আপনি বিক্রি চালিয়ে যেতে পারেন।';
+    const u = pending ? `آف لائن چل رہا ہے۔ ${pending} فروخت سنک کی منتظر ہیں۔` : 'آف لائن چل رہا ہے۔ آپ فروخت جاری رکھ سکتے ہیں۔';
+    return lang === 'ar' ? ar : bn ? b : ur ? u : en;
   }
   if (pending > 0) {
-    return { tone: 'ok', en: 'Updating your online dashboard.', ar: 'جار تحديث لوحة التحكم عبر الإنترنت.' }[key];
+    return lang === 'ar' ? 'جار تحديث لوحة التحكم عبر الإنترنت.' : bn ? 'আপনার অনলাইন ড্যাশবোর্ড হালনাগাদ হচ্ছে।' : ur ? 'آپ کا آن لائن ڈیش بورڈ اپ ڈیٹ ہو رہا ہے۔' : 'Updating your online dashboard.';
   }
-  return { tone: 'ok', en: "You're ready to sell.", ar: 'أنت جاهز للبيع.' }[key];
+  return lang === 'ar' ? 'أنت جاهز للبيع.' : bn ? 'আপনি বিক্রি শুরু করতে প্রস্তুত।' : ur ? 'آپ فروخت شروع کرنے کے لیے تیار ہیں۔' : "You're ready to sell.";
 }

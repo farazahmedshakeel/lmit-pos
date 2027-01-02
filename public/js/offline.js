@@ -2,6 +2,7 @@
 // to the store when the connection returns. Each sale has a reference so it can never
 // be recorded twice.
 import { connectionStatus } from './friendly.js';
+import { UI_BN, UI_UR } from './i18n-extra.js';
 // Each store link keeps its own queue, so a sale queued in one store is never
 // sent to another store that is open in the same browser.
 const scope = (() => {
@@ -20,7 +21,7 @@ export const enqueue = (entry) => { const q = read(QUEUE); q.push(entry); write(
 
 export function initOffline({ state, api, toast, render, loadData, openModal, closeModal, sar, esc }) {
   const ar = () => state.lang === 'ar';
-  const L = (a, e, b, u) => (ar() ? a : (state.lang === 'bn' ? (b || e) : state.lang === 'ur' ? (u || e) : e));
+  const L = (a, e, b, u) => (ar() ? a : (state.lang === 'bn' ? (b || UI_BN[e] || e) : state.lang === 'ur' ? (u || UI_UR[e] || e) : e));
   let flushing = false;
   let pill = document.getElementById('net-pill');
   if (!pill) {

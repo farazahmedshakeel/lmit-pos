@@ -1,6 +1,7 @@
 import { pickPaper, withPaper, reportBaseCss } from './paper.js';
 import { isDesktopPOS, getWindowsPrinter, printWithWindowsPrinter, printHtmlInFrame, getPreview } from './printing.js';
 import { showPrintPreview } from './print-preview.js';
+import { UI_BN, UI_UR } from './i18n-extra.js';
 // Smart Center and Business Automation Center. Self-contained UI; the app passes in its helpers.
 const TABS = ['overview', 'team', 'stock', 'monitor', 'reconcile', 'ask'];
 const AUTOMATIONS = [
@@ -53,7 +54,7 @@ export function initSmart(ctx) {
   const ar = () => state.lang === 'ar';
   const bn = () => state.lang === 'bn';
   const ur = () => state.lang === 'ur';
-  const L = (a, e, b, u) => (ar() ? a : bn() ? (b || e) : ur() ? (u || e) : e);
+  const L = (a, e, b, u) => (ar() ? a : bn() ? (b || UI_BN[e] || e) : ur() ? (u || UI_UR[e] || e) : e);
   const storeName = () => {
     const s = state.settings?.seller || {};
     const st = state.settings?.store || {};

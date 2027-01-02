@@ -1,6 +1,7 @@
 import { code128Svg } from './code128.js';
 import { isDesktopPOS, listWindowsPrinters, printWithWindowsPrinter, printHtmlInFrame, getPreview, setPreview } from './printing.js';
 import { showPrintPreview } from './print-preview.js';
+import { UI_BN, UI_UR } from './i18n-extra.js';
 
 const MAX_COPIES = 100;
 const MAX_JOB_LABELS = 500;
@@ -170,8 +171,9 @@ export function labelDocumentHtml({ labels, cfg, ar = false, single = false }) {
 }
 
 // Simple visual guide shown inside the label designer.
-export function labelGuideHtml(ar = false) {
-  const L = (a, e) => (ar ? a : e);
+export function labelGuideHtml(lang = false) {
+  const ar = lang === true || lang === 'ar';
+  const L = (a, e) => (lang === 'bn' ? (UI_BN[e] || e) : lang === 'ur' ? (UI_UR[e] || e) : (ar ? a : e));
   const widthSvg = `<svg viewBox="0 0 320 190" width="100%" role="img" aria-label="${L('قياس عرض وطول الملصق', 'Measuring label width and height')}" style="max-width:320px;background:#fff;border:1px solid #ddd;border-radius:8px">
     <rect x="70" y="45" width="190" height="110" rx="5" fill="#fff" stroke="#111" stroke-width="2"/>
     <text x="165" y="105" text-anchor="middle" font-size="14" fill="#111">${L('الملصق', 'Label')}</text>
@@ -212,7 +214,7 @@ export function labelGuideHtml(ar = false) {
 
 export function openLabelDesigner({ state, esc, openModal, closeModal, toast, money }) {
   const ar = state.lang === 'ar';
-  const L = (a, e) => (ar ? a : e);
+  const L = (a, e) => (ar ? a : (state.lang === 'bn' ? (UI_BN[e] || e) : state.lang === 'ur' ? (UI_UR[e] || e) : e));
   const seller = state.settings?.seller || {};
   const products = state.products.filter((p) => p.active !== 0);
   let saved = {};
@@ -348,7 +350,7 @@ export function openLabelDesigner({ state, esc, openModal, closeModal, toast, mo
           <div class="lb-preview" id="lb-preview">${first ? labelHtml(first) : ''}</div>
           <details class="lb-guide" style="margin-top:10px">
             <summary>${L('دليل قياس الملصق (بالصور)', 'How to measure a label (with pictures)')}</summary>
-            ${labelGuideHtml(ar)}
+            ${labelGuideHtml(ar ? 'ar' : state.lang)}
           </details>
         </div>
         <div>

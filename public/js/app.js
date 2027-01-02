@@ -11,6 +11,7 @@ import { initAlerts } from './alerts.js';
 import { initRecovery } from './recovery.js';
 import { friendlyMessage, isTechnicalText } from './friendly.js';
 import { configReady, siteConfig } from './site-config.js';
+import { UI_BN, UI_UR, T_BN, T_UR } from './i18n-extra.js';
 
 // All days use Saudi time (UTC+3), the same day boundary as the reports and employee days.
 // Defined before state because todayStr() is used in the initial ranges.
@@ -924,6 +925,7 @@ Object.assign(T.ar, {
   unpaid: 'غير مدفوع', partial: 'مدفوع جزئياً', paid_status: 'مدفوع', refund: 'استرجاع',
   refund_method: 'طريقة الاسترداد', return_items: 'أصناف الاسترجاع', sale_no: 'رقم الفاتورة',
   refund_hint: 'اختر الأصناف والكميات المرتجعة. يعود المخزون تلقائياً بعد الاسترجاع.',
+  return_none: 'اختر صنفاً واحداً على الأقل للاسترجاع.',
   refund_qty: 'الكمية المرتجعة', refund_total: 'إجمالي الاسترجاع',
   closing_report: 'تقرير الإغلاق', sales_total: 'إجمالي المبيعات', cash_sales: 'مبيعات نقدية',
   card_sales: 'مبيعات بطاقة', cash_refunds: 'مرتجع نقدي', expected_cash: 'النقد المتوقع',
@@ -1007,6 +1009,7 @@ Object.assign(T.en, {
   unpaid: 'Unpaid', partial: 'Partially paid', paid_status: 'Paid', refund: 'Refund',
   refund_method: 'Refund method', return_items: 'Return items', sale_no: 'Sale no.',
   refund_hint: 'Choose the items and quantities being returned. Stock is restored automatically.',
+  return_none: 'Choose at least one item to return.',
   refund_qty: 'Refund qty', refund_total: 'Refund total',
   closing_report: 'Closing report', sales_total: 'Total sales', cash_sales: 'Cash sales',
   card_sales: 'Card sales', cash_refunds: 'Cash Refunds', expected_cash: 'Expected cash',
@@ -1116,8 +1119,11 @@ Object.assign(T.en, {
   accounts_hint: 'Outstanding customer and supplier balances.', receivables: 'Customer receivables', payables: 'Supplier payables',
   no_receivables: 'No outstanding customer balances.', no_payables: 'No outstanding supplier balances.',
   roles_hint: 'Roles and their default permissions. Edit an employee permissions from the Employees screen.', manage_employees: 'Manage employees',
-  role_employees: 'employees', zatca_admin_hint: 'This screen appears only after the platform admin enables e-invoicing for the store.',
+  role_employees: 'employees',   zatca_admin_hint: 'This screen appears only after the platform admin enables e-invoicing for the store.',
 });
+
+Object.assign(T.bn, T_BN);
+Object.assign(T.ur, T_UR);
 
 const t = (k) => (T[state.lang] && T[state.lang][k]) ?? (T.en && T.en[k]) ?? k;
 
@@ -1618,7 +1624,7 @@ function backupStatusText() {
   try { when = new Date(state.lastBackupAt).toLocaleString(state.lang === 'ar' ? 'ar-SA' : state.lang === 'ur' ? 'ur-PK' : state.lang === 'bn' ? 'bn-BD' : 'en-GB', { dateStyle: 'medium', timeStyle: 'short' }); } catch { /* keep raw */ }
   return setupText(`آخر نسخة احتياطية: ${when}`, `Last backup: ${when}`);
 }
-function setupText(ar, en, bn, ur) { return state.lang === 'ar' ? ar : state.lang === 'bn' ? (bn || en) : state.lang === 'ur' ? (ur || en) : en; }
+function setupText(ar, en, bn, ur) { return state.lang === 'ar' ? ar : state.lang === 'bn' ? (bn || UI_BN[en] || en) : state.lang === 'ur' ? (ur || UI_UR[en] || en) : en; }
 function readBackupData(data) {
   if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
   const products = Array.isArray(data.products) ? data.products : [];
@@ -2300,13 +2306,13 @@ function renderLicenceLock(force = false) {
   $app.innerHTML = `
     <div class="login-wrap"><div class="login-box">
       <img class="login-logo" src="/brand/social/sns-pos-primary-horizontal-trim.png" alt="SnS POS" width="938" height="585">
-      <h1>${ar ? 'تسجيل الدخول عبر الإنترنت مطلوب' : 'Online sign-in needed'}</h1>
-      <p class="muted">${ar ? 'مرّ أكثر من ثلاثة أيام منذ آخر تسجيل دخول عبر الإنترنت. اتصل بالإنترنت ثم سجّل الدخول للمتابعة.' : 'More than three days have passed since the last online sign-in. Connect to the internet, then sign in to continue.'}</p>
+      <h1>${setupText('تسجيل الدخول عبر الإنترنت مطلوب', 'Online sign-in needed')}</h1>
+      <p class="muted">${setupText('مرّ أكثر من ثلاثة أيام منذ آخر تسجيل دخول عبر الإنترنت. اتصل بالإنترنت ثم سجّل الدخول للمتابعة.', 'More than three days have passed since the last online sign-in. Connect to the internet, then sign in to continue.')}</p>
       <div class="err" id="ll-err" hidden></div>
       <form id="ll-form">
-        <input type="email" id="ll-email" autocomplete="email" dir="ltr" placeholder="${ar ? 'البريد الإلكتروني' : 'Email'}" value="${esc(lockEmail)}" required>
-        <input type="password" id="ll-pass" autocomplete="current-password" placeholder="${ar ? 'كلمة المرور' : 'Password'}" required>
-        <button class="btn brass" style="width:100%">${ar ? 'تسجيل الدخول والمتابعة' : 'Sign in and continue'}</button>
+        <input type="email" id="ll-email" autocomplete="email" dir="ltr" placeholder="${setupText('البريد الإلكتروني', 'Email')}" value="${esc(lockEmail)}" required>
+        <input type="password" id="ll-pass" autocomplete="current-password" placeholder="${setupText('كلمة المرور', 'Password')}" required>
+        <button class="btn brass" style="width:100%">${setupText('تسجيل الدخول والمتابعة', 'Sign in and continue')}</button>
       </form>
       <p style="margin-top:12px"><button type="button" class="btn line sm" id="ll-lang">${ar ? 'English' : 'العربية'}</button></p>
     </div></div>`;
@@ -2330,12 +2336,12 @@ function renderLicenceLock(force = false) {
       if (!res.ok) {
         const code = data.error?.code || '';
         err.textContent = code === 'offline'
-          ? (ar ? 'لا يوجد اتصال بالإنترنت. اتصل بالإنترنت ثم حاول مرة أخرى.' : 'No internet connection. Connect to the internet and try again.')
+          ? (setupText('لا يوجد اتصال بالإنترنت. اتصل بالإنترنت ثم حاول مرة أخرى.', 'No internet connection. Connect to the internet and try again.'))
           : code === 'bad_credentials'
-            ? (ar ? 'البريد الإلكتروني أو كلمة المرور غير صحيحة.' : 'Email or password is not correct.')
+            ? (setupText('البريد الإلكتروني أو كلمة المرور غير صحيحة.', 'Email or password is not correct.'))
             : code === 'slow_down'
-              ? (ar ? 'محاولات كثيرة. انتظر بضع دقائق وحاول مرة أخرى.' : 'Too many tries. Wait a few minutes and try again.')
-              : (ar ? 'تعذر التحقق الآن. حاول مرة أخرى بعد قليل.' : 'Could not check now. Try again in a moment.');
+              ? (setupText('محاولات كثيرة. انتظر بضع دقائق وحاول مرة أخرى.', 'Too many tries. Wait a few minutes and try again.'))
+              : (setupText('تعذر التحقق الآن. حاول مرة أخرى بعد قليل.', 'Could not check now. Try again in a moment.'));
         err.hidden = false;
         button.disabled = false;
         return;
@@ -2343,7 +2349,7 @@ function renderLicenceLock(force = false) {
       if (data.csrf) { state.csrf = data.csrf; localStorage.setItem(csrfKey, data.csrf); }
       location.reload();
     } catch {
-      err.textContent = ar ? 'لا يوجد اتصال بالإنترنت. اتصل بالإنترنت ثم حاول مرة أخرى.' : 'No internet connection. Connect to the internet and try again.';
+      err.textContent = setupText('لا يوجد اتصال بالإنترنت. اتصل بالإنترنت ثم حاول مرة أخرى.', 'No internet connection. Connect to the internet and try again.');
       err.hidden = false; button.disabled = false;
     }
   });
@@ -2357,13 +2363,13 @@ function renderBootFailure(detail = '', android = false) {
   $app.innerHTML = `
     <div class="login-wrap"><div class="login-box">
       <img class="login-logo" src="/brand/social/sns-pos-primary-horizontal-trim.png" alt="SnS POS" width="938" height="585">
-      <h1>${ar ? 'تعذر تشغيل التطبيق' : 'The app could not start'}</h1>
+      <h1>${setupText('تعذر تشغيل التطبيق', 'The app could not start')}</h1>
       <p class="muted">${android
-        ? (ar ? 'تعذر تشغيل قاعدة البيانات المحلية على هذا الجهاز.' : 'The local database could not start on this device.')
-        : (ar ? 'حدث خطأ أثناء تحميل التطبيق.' : 'An error happened while the app was loading.')}</p>
-      <div class="err" style="word-break:break-word">${esc(detail || (ar ? 'خطأ غير معروف' : 'Unknown error'))}</div>
+        ? (setupText('تعذر تشغيل قاعدة البيانات المحلية على هذا الجهاز.', 'The local database could not start on this device.'))
+        : (setupText('حدث خطأ أثناء تحميل التطبيق.', 'An error happened while the app was loading.'))}</p>
+      <div class="err" style="word-break:break-word">${esc(detail || (setupText('خطأ غير معروف', 'Unknown error')))}</div>
       ${webview || android ? `<p class="muted" style="font-size:12px" dir="ltr">${esc([webview, android ? 'Android WebView' : ''].filter(Boolean).join(' · '))}</p>` : ''}
-      <button class="btn brass" id="boot-retry" style="width:100%">${ar ? 'إعادة المحاولة' : 'Try again'}</button>
+      <button class="btn brass" id="boot-retry" style="width:100%">${setupText('إعادة المحاولة', 'Try again')}</button>
     </div></div>`;
   document.getElementById('boot-retry')?.addEventListener('click', () => location.reload());
 }
@@ -3736,9 +3742,9 @@ async function submitSale(extra = {}, opts = {}) {
       const store = state.settings.store || {};
       const ar = state.lang === 'ar';
       // Offline operation is configurable per store. Only eligible sales are queued.
-      if (store.offline_enabled === false) throw new Error(ar ? 'البيع بدون إنترنت غير مفعل لهذا المتجر.' : 'Offline sales are disabled for this store.');
-      if (payment === 'credit') throw new Error(ar ? 'البيع الآجل يحتاج اتصالاً بالإنترنت.' : 'Credit sales need an internet connection.');
-      if (store.offline_cash_only !== false && payment !== 'cash') throw new Error(ar ? 'بدون إنترنت، الدفع النقدي فقط مسموح.' : 'While offline, only cash payments are allowed.');
+      if (store.offline_enabled === false) throw new Error(setupText('البيع بدون إنترنت غير مفعل لهذا المتجر.', 'Offline sales are disabled for this store.'));
+      if (payment === 'credit') throw new Error(setupText('البيع الآجل يحتاج اتصالاً بالإنترنت.', 'Credit sales need an internet connection.'));
+      if (store.offline_cash_only !== false && payment !== 'cash') throw new Error(setupText('بدون إنترنت، الدفع النقدي فقط مسموح.', 'While offline, only cash payments are allowed.'));
       for (const l of state.cart) {
         const prod = state.products.find((p) => p.id === l.id);
         if (prod && !store.allow_negative && (Number(prod.stock) || 0) < l.qty)
@@ -3809,10 +3815,10 @@ function saveSaleOffline(body, summary) {
   render();
   offline?.paint();
   const ar = state.lang === 'ar';
-  openModal(`<h2>${ar ? 'تم حفظ البيع بدون إنترنت' : 'Sale saved offline'}</h2>
-    <p>${ar ? 'الإجمالي' : 'Total'}: <b>${sar(summary.total)}</b>${change ? `<br>${ar ? 'الباقي للعميل' : 'Change due'}: <b>${sar(change)}</b>` : ''}</p>
-    <p class="muted">${ar ? 'سيصدر النظام الفاتورة الرسمية مع رمز الزكاة والضريبة تلقائياً عند عودة الإنترنت. سلم العميل إيصالاً مؤقتاً فقط.' : 'The official invoice with its ZATCA QR code is issued automatically once the connection returns. Give the customer a provisional receipt only.'}</p>
-    <button class="btn" id="off-ok">${ar ? 'تم' : 'Done'}</button>`);
+  openModal(`<h2>${setupText('تم حفظ البيع بدون إنترنت', 'Sale saved offline')}</h2>
+    <p>${setupText('الإجمالي', 'Total')}: <b>${sar(summary.total)}</b>${change ? `<br>${setupText('الباقي للعميل', 'Change due')}: <b>${sar(change)}</b>` : ''}</p>
+    <p class="muted">${setupText('سيصدر النظام الفاتورة الرسمية مع رمز الزكاة والضريبة تلقائياً عند عودة الإنترنت. سلم العميل إيصالاً مؤقتاً فقط.', 'The official invoice with its ZATCA QR code is issued automatically once the connection returns. Give the customer a provisional receipt only.')}</p>
+    <button class="btn" id="off-ok">${setupText('تم', 'Done')}</button>`);
   document.getElementById('off-ok').addEventListener('click', closeModal);
 }
 function checkout(opts = {}) {
@@ -4746,10 +4752,10 @@ async function importProductsCsv(file) {
       inserted += res.inserted || 0; updated += res.updated || 0;
       stockKept += res.stock_kept || 0; stockReplaced += res.stock_replaced || 0;
     }
-    const skipped = parsed.skipped ? `\n${ar ? 'صفوف بلا اسم تم تخطيها' : 'Rows without a name skipped'}: ${parsed.skipped}` : '';
+    const skipped = parsed.skipped ? `\n${setupText('صفوف بلا اسم تم تخطيها', 'Rows without a name skipped')}: ${parsed.skipped}` : '';
     const stockNote = stockReplaced
-      ? `\n${ar ? 'تم استبدال المخزون' : 'Stock replaced'}: ${stockReplaced}`
-      : `\n${ar ? 'تم الحفاظ على المخزون الحالي' : 'Current stock kept'}: ${stockKept}`;
+      ? `\n${setupText('تم استبدال المخزون', 'Stock replaced')}: ${stockReplaced}`
+      : `\n${setupText('تم الحفاظ على المخزون الحالي', 'Current stock kept')}: ${stockKept}`;
     alert(`${t('import_csv')} ✓  +${inserted}  ↻${updated}${stockNote}${skipped}`);
     await loadData();
     if (state.products.length >= 8000) state.needsDesktop = true;
@@ -5160,7 +5166,7 @@ async function returnForm(saleId) {
   document.getElementById('ret-cancel').addEventListener('click', closeModal);
   document.getElementById('ret-save').addEventListener('click', async () => {
     const lines = pickedLines();
-    if (!lines.length) return modalError('ret-err', new Error(t('return_items')));
+    if (!lines.length) return modalError('ret-err', new Error(t('return_none')));
     const save = document.getElementById('ret-save');
     save.disabled = true;
     try {
@@ -6864,7 +6870,7 @@ function viewCash() {
         <div class="row">
           <button class="btn line sm" id="cash-withdraw">${t('withdraw')}</button>
           <button class="btn line sm" id="cash-deposit">${t('deposit')}</button>
-          <button class="btn line sm" id="cash-handover">${arC ? 'تسليم الصندوق' : 'Handover'}</button>
+          <button class="btn line sm" id="cash-handover">${setupText('تسليم الصندوق', 'Handover')}</button>
           <button class="btn sm" id="cash-close">${t('close_register')}</button>
         </div>
       </div>
@@ -6894,12 +6900,12 @@ function viewCash() {
       </tr>`).join('') : emptyRow(8)}</tbody></table>
     </div>
     <div class="card" style="margin-top:14px">
-      <h2>${arC ? 'سجل تسليم الصندوق' : 'Cashier handovers'}</h2>
-      <table class="list"><thead><tr><th>${t('time')}</th><th>${arC ? 'من' : 'From'}</th><th>${arC ? 'إلى' : 'To'}</th><th>${t('expected_cash')}</th><th>${t('counted_cash')}</th><th>${t('cash_diff')}</th><th>${arC ? 'ملاحظة' : 'Note'}</th></tr></thead>
+      <h2>${setupText('سجل تسليم الصندوق', 'Cashier handovers')}</h2>
+      <table class="list"><thead><tr><th>${t('time')}</th><th>${setupText('من', 'From')}</th><th>${setupText('إلى', 'To')}</th><th>${t('expected_cash')}</th><th>${t('counted_cash')}</th><th>${t('cash_diff')}</th><th>${setupText('ملاحظة', 'Note')}</th></tr></thead>
       <tbody>${handovers.length ? handovers.map((h) => `<tr>
         <td>${when(h.ts)}</td><td>${esc(h.from_employee || '')}</td><td>${esc(h.to_employee || '')}</td>
         <td>${sar(h.expected || 0)}</td><td>${sar(h.counted || 0)}</td><td>${sar(h.difference || 0)}</td><td>${esc(h.note || '')}</td>
-      </tr>`).join('') : `<tr><td colspan="7" class="muted">${arC ? 'لا توجد عمليات تسليم بعد.' : 'No handovers yet.'}</td></tr>`}</tbody></table>
+      </tr>`).join('') : `<tr><td colspan="7" class="muted">${setupText('لا توجد عمليات تسليم بعد.', 'No handovers yet.')}</td></tr>`}</tbody></table>
     </div>`;
 }
 
@@ -6974,27 +6980,27 @@ function closeRegisterForm(done) {
 async function handoverForm(done) {
   const s = state.cash?.session;
   const ar = state.lang === 'ar';
-  if (!s) { toast(ar ? 'افتح الصندوق أولاً.' : 'Open the register first.', true); return; }
+  if (!s) { toast(setupText('افتح الصندوق أولاً.', 'Open the register first.'), true); return; }
   let employees = [];
   try {
     const info = await api('GET', '/api/state');
     const sessionBranch = Number(s.branch_id || state.branchId);
     employees = (info.employees || []).filter((e) => e.name !== s.employee && Number(e.branch_id) === sessionBranch);
   } catch { /* ignore */ }
-  openModal(`<h2>${ar ? 'تسليم الصندوق لموظف آخر' : 'Cashier handover'}</h2>
-    <p class="muted" style="font-size:12.5px">${ar ? 'ينتقل الصندوق المفتوح إلى الموظف المختار مع توثيق عدّ النقد. تستمر الفواتير في نفس جلسة الصندوق.' : 'The open register moves to the chosen employee with a documented cash count. Sales continue in the same register session.'}</p>
+  openModal(`<h2>${setupText('تسليم الصندوق لموظف آخر', 'Cashier handover')}</h2>
+    <p class="muted" style="font-size:12.5px">${setupText('ينتقل الصندوق المفتوح إلى الموظف المختار مع توثيق عدّ النقد. تستمر الفواتير في نفس جلسة الصندوق.', 'The open register moves to the chosen employee with a documented cash count. Sales continue in the same register session.')}</p>
     <div class="err" id="ho-err" hidden></div>
-    <div class="cash-stats"><div><span>${ar ? 'الموظف الحالي' : 'Current employee'}</span><b>${esc(s.employee || '-')}</b></div>
+    <div class="cash-stats"><div><span>${setupText('الموظف الحالي', 'Current employee')}</span><b>${esc(s.employee || '-')}</b></div>
       <div><span>${t('expected_cash')}</span><b>${sar(s.expectedCash)}</b></div></div>
-    <label class="field"><span class="req">${ar ? 'الموظف المستلم' : 'Receiving employee'}</span>
-      <select id="ho-to">${employees.length ? employees.map((e) => `<option value="${esc(e.name)}">${esc(e.name)}</option>`).join('') : `<option value="">${ar ? 'لا يوجد موظفون آخرون' : 'No other employees'}</option>`}</select></label>
-    <label class="field"><span class="req">${ar ? 'النقد المعدود (ر.س)' : 'Counted cash (SAR)'}</span><input id="ho-counted" type="number" min="0" step="0.5" value="${money(s.expectedCash)}"></label>
-    <label class="field"><span>${ar ? 'ملاحظة' : 'Note'}</span><input id="ho-note" maxlength="300"></label>
-    <div class="row" style="margin-top:14px"><button class="btn grow" id="ho-save">${ar ? 'تسليم الصندوق' : 'Hand over register'}</button><button class="btn line" id="ho-cancel">${t('cancel')}</button></div>`);
+    <label class="field"><span class="req">${setupText('الموظف المستلم', 'Receiving employee')}</span>
+      <select id="ho-to">${employees.length ? employees.map((e) => `<option value="${esc(e.name)}">${esc(e.name)}</option>`).join('') : `<option value="">${setupText('لا يوجد موظفون آخرون', 'No other employees')}</option>`}</select></label>
+    <label class="field"><span class="req">${setupText('النقد المعدود (ر.س)', 'Counted cash (SAR)')}</span><input id="ho-counted" type="number" min="0" step="0.5" value="${money(s.expectedCash)}"></label>
+    <label class="field"><span>${setupText('ملاحظة', 'Note')}</span><input id="ho-note" maxlength="300"></label>
+    <div class="row" style="margin-top:14px"><button class="btn grow" id="ho-save">${setupText('تسليم الصندوق', 'Hand over register')}</button><button class="btn line" id="ho-cancel">${t('cancel')}</button></div>`);
   document.getElementById('ho-cancel').addEventListener('click', closeModal);
   document.getElementById('ho-save').addEventListener('click', async () => {
     try {
-      if (!employees.length) throw new Error(ar ? 'أضف موظفاً آخر أولاً من صفحة الموظفين.' : 'Add another employee first on the Employees page.');
+      if (!employees.length) throw new Error(setupText('أضف موظفاً آخر أولاً من صفحة الموظفين.', 'Add another employee first on the Employees page.'));
       const res = await api('POST', '/api/cash/handover', {
         session_id: s.id, to_employee: document.getElementById('ho-to').value,
         counted: toHalalas(document.getElementById('ho-counted').value), note: document.getElementById('ho-note').value.trim(), branch_id: state.branchId,
@@ -7030,12 +7036,12 @@ async function printClosing(session) {
       <div class="rep-title">${esc(title)}</div>
       <div class="rep-sub">${esc(session.register || '')}${session.employee ? ` · ${esc(session.employee)}` : ''}<br>${esc(when(session.opened_at))} → ${esc(when(session.closed_at))}</div>
     </div>
-    ${kv(ar ? 'الموظف' : 'Employee', esc(session.employee || '-'))}
+    ${kv(setupText('الموظف', 'Employee'), esc(session.employee || '-'))}
     ${kv(t('opening'), money(session.opening || 0))}
     ${kv(t('cash_sales'), money(cashSales))}
     ${kv(t('mada'), money(madaSales))}
     ${kv(t('card_sales'), money(cardSales))}
-    ${Number(session.otherSales) ? kv(ar ? 'مبيعات أخرى' : 'Other sales', money(session.otherSales)) : ''}
+    ${Number(session.otherSales) ? kv(setupText('مبيعات أخرى', 'Other sales'), money(session.otherSales)) : ''}
     ${kv(t('cash_refunds'), money(session.cashRefunds || 0))}
     ${kv(t('expenses_t'), money(session.expenses || 0))}
     ${kv(t('sales_total'), money(session.total || 0))}
@@ -7045,19 +7051,19 @@ async function printClosing(session) {
     ${session.counted === null || session.counted === undefined ? '' : kv(t('cash_diff'), signedMoney(session.difference || 0), true)}
     </div></body></html>`;
   const previewOn = !!(printing && printing.getPreview && printing.getPreview('report'));
-  const fail = (e) => toast(e?.message || (ar ? 'تعذرت الطباعة' : 'The print did not start'), true);
+  const fail = (e) => toast(e?.message || (setupText('تعذرت الطباعة', 'The print did not start')), true);
   // A network printer configured for this branch receives a structured register report.
   if (printing) {
     const printer = printing.defaultPrinter(state.branchId);
     if (printer && printer.transport !== 'browser') {
       const sendNet = async () => {
         const res = await printing.printDocument(printer, printing.buildReportDoc(session), { type: 'register_report' });
-        if (res.ok) toast(ar ? 'تمت طباعة تقرير الصندوق' : 'Register report printed');
+        if (res.ok) toast(setupText('تمت طباعة تقرير الصندوق', 'Register report printed'));
       };
       if (previewOn) {
         // Show the same thermal width as the report sent to this printer.
         const pvHtml = withPaper(html, String(printer.paper_width) === '58' ? '58' : '80', false);
-        showPrintPreview({ title: ar ? 'معاينة تقرير الصندوق' : 'Register report preview', html: pvHtml, lang: state.lang, onPrint: () => { sendNet().catch(fail); } });
+        showPrintPreview({ title: setupText('معاينة تقرير الصندوق', 'Register report preview'), html: pvHtml, lang: state.lang, onPrint: () => { sendNet().catch(fail); } });
         return;
       }
       await sendNet().catch(fail);

@@ -1,3 +1,4 @@
+import { UI_BN, UI_UR } from './i18n-extra.js';
 // Shared print preview overlay. Shows the real print document, then runs the
 // caller's print action only after the user presses Print.
 
@@ -17,7 +18,7 @@ function onKey(e) {
 export function showPrintPreview({ title, html, lang = 'ar', onPrint, onCancel }) {
   closePrintPreview();
   const ar = lang === 'ar';
-  const L = (a, e) => (ar ? a : e);
+  const L = (a, e) => (lang === 'bn' ? (UI_BN[e] || e) : lang === 'ur' ? (UI_UR[e] || e) : (ar ? a : e));
   const safeHtml = String(html || '').replace(/<script[\s\S]*?<\/script>/gi, '');
   const root = document.createElement('div');
   root.className = 'print-preview-back';

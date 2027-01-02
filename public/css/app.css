@@ -2131,3 +2131,337 @@ html.no-flex-gap[dir="ltr"] .sns-brand-strip > * + * { margin-left: 6px; }
 .sns-brand-foot { margin-top: 8px; padding-top: 5px; border-top: 1px dashed #c9c3b2; text-align: center; font-size: 9.5px; color: #7b7768; letter-spacing: .4px; }
 .receipt.a4-sheet .sns-brand-strip { margin: -2mm -2mm 4mm; padding: 7px 12px; border-radius: 4px 4px 0 0; font-size: 12.5px; }
 @media print { .sns-brand-strip { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
+
+/* Flex gap fallback for old Android WebView (no flex gap). Added automatically. */
+@media (max-width: 900px) {
+    html.no-flex-gap .mobile-bar > * + * { margin-left: 10px }
+  html.no-flex-gap[dir="rtl"] .mobile-bar > * + * { margin-left: 0; margin-right: 10px }
+}
+
+@media (max-width: 760px) {
+    html.no-flex-gap .inv-card-top > * + * { margin-left: 7px }
+  html.no-flex-gap[dir="rtl"] .inv-card-top > * + * { margin-left: 0; margin-right: 7px }
+    html.no-flex-gap .pos-mobile-bar > * + * { margin-left: 12px }
+  html.no-flex-gap[dir="rtl"] .pos-mobile-bar > * + * { margin-left: 0; margin-right: 12px }
+}
+
+    html.no-flex-gap .topbar > * + * { margin-left: 12px }
+  html.no-flex-gap[dir="rtl"] .topbar > * + * { margin-left: 0; margin-right: 12px }
+    html.no-flex-gap .tabs > * + * { margin-left: 4px }
+  html.no-flex-gap[dir="rtl"] .tabs > * + * { margin-left: 0; margin-right: 4px }
+  html.no-flex-gap .tabs > * { margin-bottom: 4px }
+    html.no-flex-gap .row > * + * { margin-left: 10px }
+  html.no-flex-gap[dir="rtl"] .row > * + * { margin-left: 0; margin-right: 10px }
+  html.no-flex-gap .row > * { margin-bottom: 10px }
+    html.no-flex-gap .contact-card > * + * { margin-left: 10px }
+  html.no-flex-gap[dir="rtl"] .contact-card > * + * { margin-left: 0; margin-right: 10px }
+    html.no-flex-gap .contact-body > * + * { margin-top: 2px }
+    html.no-flex-gap .ret-summary > * + * { margin-left: 12px }
+  html.no-flex-gap[dir="rtl"] .ret-summary > * + * { margin-left: 0; margin-right: 12px }
+    html.no-flex-gap .chips > * + * { margin-left: 6px }
+  html.no-flex-gap[dir="rtl"] .chips > * + * { margin-left: 0; margin-right: 6px }
+  html.no-flex-gap .chips > * { margin-bottom: 6px }
+    html.no-flex-gap .product > * + * { margin-top: 6px }
+    html.no-flex-gap .cart-line .qty > * + * { margin-left: 4px }
+  html.no-flex-gap[dir="rtl"] .cart-line .qty > * + * { margin-left: 0; margin-right: 4px }
+    html.no-flex-gap .inv-meta > * + * { margin-left: 6px }
+  html.no-flex-gap[dir="rtl"] .inv-meta > * + * { margin-left: 0; margin-right: 6px }
+  html.no-flex-gap .inv-meta > * { margin-bottom: 4px }
+    html.no-flex-gap .inv-step > * + * { margin-left: 4px }
+  html.no-flex-gap[dir="rtl"] .inv-step > * + * { margin-left: 0; margin-right: 4px }
+    html.no-flex-gap .inv-actions > * + * { margin-left: 4px }
+  html.no-flex-gap[dir="rtl"] .inv-actions > * + * { margin-left: 0; margin-right: 4px }
+    html.no-flex-gap .stock-card-head > * + * { margin-left: 10px }
+  html.no-flex-gap[dir="rtl"] .stock-card-head > * + * { margin-left: 0; margin-right: 10px }
+    html.no-flex-gap .stock-card-prices > * + * { margin-left: 10px }
+  html.no-flex-gap[dir="rtl"] .stock-card-prices > * + * { margin-left: 0; margin-right: 10px }
+  html.no-flex-gap .stock-card-prices > * { margin-bottom: 6px }
+    html.no-flex-gap .stock-card-actions > * + * { margin-left: 6px }
+  html.no-flex-gap[dir="rtl"] .stock-card-actions > * + * { margin-left: 0; margin-right: 6px }
+  html.no-flex-gap .stock-card-actions > * { margin-bottom: 6px }
+    html.no-flex-gap .rep-kv > * + * { margin-left: 12px }
+  html.no-flex-gap[dir="rtl"] .rep-kv > * + * { margin-left: 0; margin-right: 12px }
+    html.no-flex-gap .print-preview > * + * { margin-top: 10px }
+    html.no-flex-gap .print-preview-head > * + * { margin-left: 10px }
+  html.no-flex-gap[dir="rtl"] .print-preview-head > * + * { margin-left: 0; margin-right: 10px }
+  html.no-flex-gap .print-preview-head > * { margin-bottom: 10px }
+    html.no-flex-gap .receipt .r-legal > * + * { margin-top: 1px }
+    html.no-flex-gap .receipt .r-invoice > * + * { margin-left: 6px }
+  html.no-flex-gap[dir="rtl"] .receipt .r-invoice > * + * { margin-left: 0; margin-right: 6px }
+  html.no-flex-gap .receipt .r-invoice > * { margin-bottom: 6px }
+    html.no-flex-gap .receipt .r-meta-row > * + * { margin-left: 6px }
+  html.no-flex-gap[dir="rtl"] .receipt .r-meta-row > * + * { margin-left: 0; margin-right: 6px }
+    html.no-flex-gap .receipt .r-payment div > * + * { margin-left: 10px }
+  html.no-flex-gap[dir="rtl"] .receipt .r-payment div > * + * { margin-left: 0; margin-right: 10px }
+    html.no-flex-gap .receipt .r-pay > * + * { margin-left: 8px }
+  html.no-flex-gap[dir="rtl"] .receipt .r-pay > * + * { margin-left: 0; margin-right: 8px }
+    html.no-flex-gap .a4-legal > * + * { margin-top: .5mm }
+    html.no-flex-gap .a4-doc-number > * + * { margin-left: 6mm }
+  html.no-flex-gap[dir="rtl"] .a4-doc-number > * + * { margin-left: 0; margin-right: 6mm }
+    html.no-flex-gap .a4-payment div > * + * { margin-left: 5mm }
+  html.no-flex-gap[dir="rtl"] .a4-payment div > * + * { margin-left: 0; margin-right: 5mm }
+    html.no-flex-gap .a4-footer > * + * { margin-left: 8mm }
+  html.no-flex-gap[dir="rtl"] .a4-footer > * + * { margin-left: 0; margin-right: 8mm }
+    html.no-flex-gap .dash-head > * + * { margin-left: 14px }
+  html.no-flex-gap[dir="rtl"] .dash-head > * + * { margin-left: 0; margin-right: 14px }
+  html.no-flex-gap .dash-head > * { margin-bottom: 14px }
+    html.no-flex-gap .page-head > * + * { margin-left: 10px }
+  html.no-flex-gap[dir="rtl"] .page-head > * + * { margin-left: 0; margin-right: 10px }
+  html.no-flex-gap .page-head > * { margin-bottom: 10px }
+    html.no-flex-gap .bars > * + * { margin-left: 8px }
+  html.no-flex-gap[dir="rtl"] .bars > * + * { margin-left: 0; margin-right: 8px }
+    html.no-flex-gap .bar-col > * + * { margin-top: 6px }
+    html.no-flex-gap .cart-line .sub > * + * { margin-left: 2px }
+  html.no-flex-gap[dir="rtl"] .cart-line .sub > * + * { margin-left: 0; margin-right: 2px }
+    html.no-flex-gap .quick-discounts > * + * { margin-left: 6px }
+  html.no-flex-gap[dir="rtl"] .quick-discounts > * + * { margin-left: 0; margin-right: 6px }
+  html.no-flex-gap .quick-discounts > * { margin-bottom: 6px }
+    html.no-flex-gap .quick-palette .qp-head > * + * { margin-left: 10px }
+  html.no-flex-gap[dir="rtl"] .quick-palette .qp-head > * + * { margin-left: 0; margin-right: 10px }
+    html.no-flex-gap .qp-item > * + * { margin-left: 10px }
+  html.no-flex-gap[dir="rtl"] .qp-item > * + * { margin-left: 0; margin-right: 10px }
+    html.no-flex-gap .settings-nav > * + * { margin-left: 7px }
+  html.no-flex-gap[dir="rtl"] .settings-nav > * + * { margin-left: 0; margin-right: 7px }
+  html.no-flex-gap .settings-nav > * { margin-bottom: 7px }
+    html.no-flex-gap .settings-block-head > * + * { margin-left: 12px }
+  html.no-flex-gap[dir="rtl"] .settings-block-head > * + * { margin-left: 0; margin-right: 12px }
+    html.no-flex-gap .toggle-item > * + * { margin-left: 8px }
+  html.no-flex-gap[dir="rtl"] .toggle-item > * + * { margin-left: 0; margin-right: 8px }
+    html.no-flex-gap .designer-head > * + * { margin-left: 12px }
+  html.no-flex-gap[dir="rtl"] .designer-head > * + * { margin-left: 0; margin-right: 12px }
+  html.no-flex-gap .designer-head > * { margin-bottom: 12px }
+    html.no-flex-gap .designer-preview-head > * + * { margin-left: 10px }
+  html.no-flex-gap[dir="rtl"] .designer-preview-head > * + * { margin-left: 0; margin-right: 10px }
+  html.no-flex-gap .designer-preview-head > * { margin-bottom: 10px }
+    html.no-flex-gap .sidebar > * + * { margin-top: 8px }
+    html.no-flex-gap .side-brand > * + * { margin-left: 8px }
+  html.no-flex-gap[dir="rtl"] .side-brand > * + * { margin-left: 0; margin-right: 8px }
+    html.no-flex-gap .side-nav > * + * { margin-top: 2px }
+    html.no-flex-gap .side-foot .quick-launch > * + * { margin-left: 6px }
+  html.no-flex-gap[dir="rtl"] .side-foot .quick-launch > * + * { margin-left: 0; margin-right: 6px }
+    html.no-flex-gap .pos-title-actions > * + * { margin-top: 6px }
+    html.no-flex-gap .pos-top-id > * + * { margin-top: 10px }
+    html.no-flex-gap .pos-title-row > * + * { margin-left: 10px }
+  html.no-flex-gap[dir="rtl"] .pos-title-row > * + * { margin-left: 0; margin-right: 10px }
+    html.no-flex-gap .pos-meta-strip > * + * { margin-left: 15px }
+  html.no-flex-gap[dir="rtl"] .pos-meta-strip > * + * { margin-left: 0; margin-right: 15px }
+  html.no-flex-gap .pos-meta-strip > * { margin-bottom: 7px }
+    html.no-flex-gap .pos-payable > * + * { margin-top: 2px }
+    html.no-flex-gap .pos-payable-sub > * + * { margin-left: 11px }
+  html.no-flex-gap[dir="rtl"] .pos-payable-sub > * + * { margin-left: 0; margin-right: 11px }
+  html.no-flex-gap .pos-payable-sub > * { margin-bottom: 5px }
+    html.no-flex-gap .pos-catalog-head > * + * { margin-left: 8px }
+  html.no-flex-gap[dir="rtl"] .pos-catalog-head > * + * { margin-left: 0; margin-right: 8px }
+    html.no-flex-gap .pos-filters > * + * { margin-left: 8px }
+  html.no-flex-gap[dir="rtl"] .pos-filters > * + * { margin-left: 0; margin-right: 8px }
+  html.no-flex-gap .pos-filters > * { margin-bottom: 8px }
+    html.no-flex-gap .pos-load-more > * + * { margin-left: 10px }
+  html.no-flex-gap[dir="rtl"] .pos-load-more > * + * { margin-left: 0; margin-right: 10px }
+    html.no-flex-gap .inv-head > * + * { margin-left: 10px }
+  html.no-flex-gap[dir="rtl"] .inv-head > * + * { margin-left: 0; margin-right: 10px }
+  html.no-flex-gap .inv-head > * { margin-bottom: 10px }
+    html.no-flex-gap .inv-head-fields > * + * { margin-left: 8px }
+  html.no-flex-gap[dir="rtl"] .inv-head-fields > * + * { margin-left: 0; margin-right: 8px }
+  html.no-flex-gap .inv-head-fields > * { margin-bottom: 8px }
+    html.no-flex-gap .pos-selbar > * + * { margin-left: 8px }
+  html.no-flex-gap[dir="rtl"] .pos-selbar > * + * { margin-left: 0; margin-right: 8px }
+    html.no-flex-gap .inv-prod > * + * { margin-left: 7px }
+  html.no-flex-gap[dir="rtl"] .inv-prod > * + * { margin-left: 0; margin-right: 7px }
+    html.no-flex-gap .inv-prod-sub > * + * { margin-left: 4px }
+  html.no-flex-gap[dir="rtl"] .inv-prod-sub > * + * { margin-left: 0; margin-right: 4px }
+    html.no-flex-gap .pos-sum-bottom > * + * { margin-left: 12px }
+  html.no-flex-gap[dir="rtl"] .pos-sum-bottom > * + * { margin-left: 0; margin-right: 12px }
+    html.no-flex-gap .pos-sum-total > * + * { margin-left: 10px }
+  html.no-flex-gap[dir="rtl"] .pos-sum-total > * + * { margin-left: 0; margin-right: 10px }
+    html.no-flex-gap .pos-paid-row > * + * { margin-left: 10px }
+  html.no-flex-gap[dir="rtl"] .pos-paid-row > * + * { margin-left: 0; margin-right: 10px }
+    html.no-flex-gap .pos-checkout > * + * { margin-left: 10px }
+  html.no-flex-gap[dir="rtl"] .pos-checkout > * + * { margin-left: 0; margin-right: 10px }
+    html.no-flex-gap .action-btn > * + * { margin-left: 5px }
+  html.no-flex-gap[dir="rtl"] .action-btn > * + * { margin-left: 0; margin-right: 5px }
+    html.no-flex-gap .held-meta > * + * { margin-top: 2px }
+    html.no-flex-gap .held-actions > * + * { margin-left: 5px }
+  html.no-flex-gap[dir="rtl"] .held-actions > * + * { margin-left: 0; margin-right: 5px }
+    html.no-flex-gap .pick-row > * + * { margin-left: 8px }
+  html.no-flex-gap[dir="rtl"] .pick-row > * + * { margin-left: 0; margin-right: 8px }
+    html.no-flex-gap .cash-panel-head > * + * { margin-left: 8px }
+  html.no-flex-gap[dir="rtl"] .cash-panel-head > * + * { margin-left: 0; margin-right: 8px }
+    html.no-flex-gap .sk-head > * + * { margin-left: 12px }
+  html.no-flex-gap[dir="rtl"] .sk-head > * + * { margin-left: 0; margin-right: 12px }
+    html.no-flex-gap .ob-team > * + * { margin-left: 8px }
+  html.no-flex-gap[dir="rtl"] .ob-team > * + * { margin-left: 0; margin-right: 8px }
+    html.no-flex-gap .ob-perm > * + * { margin-left: 8px }
+  html.no-flex-gap[dir="rtl"] .ob-perm > * + * { margin-left: 0; margin-right: 8px }
+    html.no-flex-gap .ob-foot > * + * { margin-left: 8px }
+  html.no-flex-gap[dir="rtl"] .ob-foot > * + * { margin-left: 0; margin-right: 8px }
+    html.no-flex-gap .sale-card-top > * + * { margin-left: 8px }
+  html.no-flex-gap[dir="rtl"] .sale-card-top > * + * { margin-left: 0; margin-right: 8px }
+    html.no-flex-gap .sale-card-mid > * + * { margin-left: 8px }
+  html.no-flex-gap[dir="rtl"] .sale-card-mid > * + * { margin-left: 0; margin-right: 8px }
+  html.no-flex-gap .sale-card-mid > * { margin-bottom: 8px }
+    html.no-flex-gap .sale-card-actions > * + * { margin-left: 8px }
+  html.no-flex-gap[dir="rtl"] .sale-card-actions > * + * { margin-left: 0; margin-right: 8px }
+    html.no-flex-gap .sub-card > * + * { margin-left: 22px }
+  html.no-flex-gap[dir="rtl"] .sub-card > * + * { margin-left: 0; margin-right: 22px }
+  html.no-flex-gap .sub-card > * { margin-bottom: 8px }
+    html.no-flex-gap .sub-main > * + * { margin-top: 2px }
+    html.no-flex-gap .week-sum > * + * { margin-left: 18px }
+  html.no-flex-gap[dir="rtl"] .week-sum > * + * { margin-left: 0; margin-right: 18px }
+  html.no-flex-gap .week-sum > * { margin-bottom: 18px }
+    html.no-flex-gap .split-in > * + * { margin-left: 4px }
+  html.no-flex-gap[dir="rtl"] .split-in > * + * { margin-left: 0; margin-right: 4px }
+    html.no-flex-gap .sm-tabs > * + * { margin-left: 6px }
+  html.no-flex-gap[dir="rtl"] .sm-tabs > * + * { margin-left: 0; margin-right: 6px }
+    html.no-flex-gap .sm-list li > * + * { margin-left: 8px }
+  html.no-flex-gap[dir="rtl"] .sm-list li > * + * { margin-left: 0; margin-right: 8px }
+  html.no-flex-gap .sm-list li > * { margin-bottom: 8px }
+    html.no-flex-gap .sm-row > * + * { margin-left: 8px }
+  html.no-flex-gap[dir="rtl"] .sm-row > * + * { margin-left: 0; margin-right: 8px }
+  html.no-flex-gap .sm-row > * { margin-bottom: 8px }
+    html.no-flex-gap .sm-samples > * + * { margin-left: 6px }
+  html.no-flex-gap[dir="rtl"] .sm-samples > * + * { margin-left: 0; margin-right: 6px }
+  html.no-flex-gap .sm-samples > * { margin-bottom: 6px }
+    html.no-flex-gap .sm-ask > * + * { margin-left: 8px }
+  html.no-flex-gap[dir="rtl"] .sm-ask > * + * { margin-left: 0; margin-right: 8px }
+    html.no-flex-gap .sm-auto-item summary > * + * { margin-left: 12px }
+  html.no-flex-gap[dir="rtl"] .sm-auto-item summary > * + * { margin-left: 0; margin-right: 12px }
+    html.no-flex-gap .sm-emp-list > * + * { margin-left: 8px }
+  html.no-flex-gap[dir="rtl"] .sm-emp-list > * + * { margin-left: 0; margin-right: 8px }
+  html.no-flex-gap .sm-emp-list > * { margin-bottom: 8px }
+    html.no-flex-gap .sm-emp-toolbar > * + * { margin-left: 10px }
+  html.no-flex-gap[dir="rtl"] .sm-emp-toolbar > * + * { margin-left: 0; margin-right: 10px }
+  html.no-flex-gap .sm-emp-toolbar > * { margin-bottom: 10px }
+    html.no-flex-gap .sm-emp-filters > * + * { margin-left: 8px }
+  html.no-flex-gap[dir="rtl"] .sm-emp-filters > * + * { margin-left: 0; margin-right: 8px }
+  html.no-flex-gap .sm-emp-filters > * { margin-bottom: 8px }
+    html.no-flex-gap .sm-emp-dates > * + * { margin-left: 6px }
+  html.no-flex-gap[dir="rtl"] .sm-emp-dates > * + * { margin-left: 0; margin-right: 6px }
+  html.no-flex-gap .sm-emp-dates > * { margin-bottom: 6px }
+    html.no-flex-gap .setup-progress > * + * { margin-left: 6px }
+  html.no-flex-gap[dir="rtl"] .setup-progress > * + * { margin-left: 0; margin-right: 6px }
+    html.no-flex-gap .setup-nav > * + * { margin-left: 8px }
+  html.no-flex-gap[dir="rtl"] .setup-nav > * + * { margin-left: 0; margin-right: 8px }
+    html.no-flex-gap .setup-printer-row > * + * { margin-left: 10px }
+  html.no-flex-gap[dir="rtl"] .setup-printer-row > * + * { margin-left: 0; margin-right: 10px }
+  html.no-flex-gap .setup-printer-row > * { margin-bottom: 10px }
+    html.no-flex-gap .adv-rows > div > * + * { margin-left: 14px }
+  html.no-flex-gap[dir="rtl"] .adv-rows > div > * + * { margin-left: 0; margin-right: 14px }
+  html.no-flex-gap .adv-rows > div > * { margin-bottom: 14px }
+    html.no-flex-gap .paper-opts .btn > * + * { margin-top: 2px }
+    html.no-flex-gap .alerts-list > * + * { margin-top: 8px }
+    html.no-flex-gap .alert-row > * + * { margin-left: 10px }
+  html.no-flex-gap[dir="rtl"] .alert-row > * + * { margin-left: 0; margin-right: 10px }
+    html.no-flex-gap .alert-head > * + * { margin-left: 8px }
+  html.no-flex-gap[dir="rtl"] .alert-head > * + * { margin-left: 0; margin-right: 8px }
+    html.no-flex-gap .printer-agent > * + * { margin-left: 8px }
+  html.no-flex-gap[dir="rtl"] .printer-agent > * + * { margin-left: 0; margin-right: 8px }
+  html.no-flex-gap .printer-agent > * { margin-bottom: 8px }
+    html.no-flex-gap .wpr-row > * + * { margin-left: 10px }
+  html.no-flex-gap[dir="rtl"] .wpr-row > * + * { margin-left: 0; margin-right: 10px }
+  html.no-flex-gap .wpr-row > * { margin-bottom: 10px }
+    html.no-flex-gap .wpr-info > * + * { margin-left: 6px }
+  html.no-flex-gap[dir="rtl"] .wpr-info > * + * { margin-left: 0; margin-right: 6px }
+  html.no-flex-gap .wpr-info > * { margin-bottom: 6px }
+    html.no-flex-gap .print-mode-row > * + * { margin-left: 18px }
+  html.no-flex-gap[dir="rtl"] .print-mode-row > * + * { margin-left: 0; margin-right: 18px }
+  html.no-flex-gap .print-mode-row > * { margin-bottom: 8px }
+    html.no-flex-gap .print-mode-row label > * + * { margin-left: 6px }
+  html.no-flex-gap[dir="rtl"] .print-mode-row label > * + * { margin-left: 0; margin-right: 6px }
+    html.no-flex-gap .chev-hint > * + * { margin-left: 14px }
+  html.no-flex-gap[dir="rtl"] .chev-hint > * + * { margin-left: 0; margin-right: 14px }
+    html.no-flex-gap .pos-title-actions > * + * { margin-left: 6px }
+  html.no-flex-gap[dir="rtl"] .pos-title-actions > * + * { margin-left: 0; margin-right: 6px }
+  html.no-flex-gap .pos-title-actions > * { margin-bottom: 6px }
+    html.no-flex-gap .pos-screen .pos-bar > * + * { margin-left: 10px }
+  html.no-flex-gap[dir="rtl"] .pos-screen .pos-bar > * + * { margin-left: 0; margin-right: 10px }
+    html.no-flex-gap .pos-bar-id > * + * { margin-left: 8px }
+  html.no-flex-gap[dir="rtl"] .pos-bar-id > * + * { margin-left: 0; margin-right: 8px }
+    html.no-flex-gap .pos-bar-meta > * + * { margin-left: 5px }
+  html.no-flex-gap[dir="rtl"] .pos-bar-meta > * + * { margin-left: 0; margin-right: 5px }
+    html.no-flex-gap .pos-meta-chip > * + * { margin-left: 4px }
+  html.no-flex-gap[dir="rtl"] .pos-meta-chip > * + * { margin-left: 0; margin-right: 4px }
+    html.no-flex-gap .pos-entry > * + * { margin-left: 6px }
+  html.no-flex-gap[dir="rtl"] .pos-entry > * + * { margin-left: 0; margin-right: 6px }
+    html.no-flex-gap .pos-scan-box > * + *, html.no-flex-gap .pos-search-box > * + * { margin-left: 6px }
+  html.no-flex-gap[dir="rtl"] .pos-scan-box > * + *, html.no-flex-gap[dir="rtl"] .pos-search-box > * + * { margin-left: 0; margin-right: 6px }
+    html.no-flex-gap .pos-bar-actions > * + * { margin-left: 6px }
+  html.no-flex-gap[dir="rtl"] .pos-bar-actions > * + * { margin-left: 0; margin-right: 6px }
+    html.no-flex-gap .pos-screen .pos-cat-row > * + * { margin-left: 5px }
+  html.no-flex-gap[dir="rtl"] .pos-screen .pos-cat-row > * + * { margin-left: 0; margin-right: 5px }
+    html.no-flex-gap .pos-cat-chip > * + * { margin-left: 5px }
+  html.no-flex-gap[dir="rtl"] .pos-cat-chip > * + * { margin-left: 0; margin-right: 5px }
+    html.no-flex-gap .pos-subcats > * + * { margin-left: 5px }
+  html.no-flex-gap[dir="rtl"] .pos-subcats > * + * { margin-left: 0; margin-right: 5px }
+    html.no-flex-gap .pos-screen .pos-catalog-tools > * + * { margin-left: 7px }
+  html.no-flex-gap[dir="rtl"] .pos-screen .pos-catalog-tools > * + * { margin-left: 0; margin-right: 7px }
+    html.no-flex-gap .pos-screen .pos-quick-box > * + * { margin-left: 5px }
+  html.no-flex-gap[dir="rtl"] .pos-screen .pos-quick-box > * + * { margin-left: 0; margin-right: 5px }
+    html.no-flex-gap .pos-screen .pc-price > * + * { margin-left: 4px }
+  html.no-flex-gap[dir="rtl"] .pos-screen .pc-price > * + * { margin-left: 0; margin-right: 4px }
+    html.no-flex-gap .pos-screen .pc-meta > * + * { margin-left: 3px }
+  html.no-flex-gap[dir="rtl"] .pos-screen .pc-meta > * + * { margin-left: 0; margin-right: 3px }
+  html.no-flex-gap .pos-screen .pc-meta > * { margin-bottom: 3px }
+    html.no-flex-gap .pos-screen .pcard-grid.is-list > * + * { margin-top: 4px }
+    html.no-flex-gap .pos-screen .pcard.is-list .pc-meta > * + * { margin-left: 6px }
+  html.no-flex-gap[dir="rtl"] .pos-screen .pcard.is-list .pc-meta > * + * { margin-left: 0; margin-right: 6px }
+    html.no-flex-gap .ord-title-row > * + * { margin-left: 7px }
+  html.no-flex-gap[dir="rtl"] .ord-title-row > * + * { margin-left: 0; margin-right: 7px }
+    html.no-flex-gap .ord-inline > * + * { margin-left: 4px }
+  html.no-flex-gap[dir="rtl"] .ord-inline > * + * { margin-left: 0; margin-right: 4px }
+    html.no-flex-gap .ord-notice > * + * { margin-left: 6px }
+  html.no-flex-gap[dir="rtl"] .ord-notice > * + * { margin-left: 0; margin-right: 6px }
+    html.no-flex-gap .ord-items > * + * { margin-top: 4px }
+    html.no-flex-gap .oi-meta > * + * { margin-left: 4px }
+  html.no-flex-gap[dir="rtl"] .oi-meta > * + * { margin-left: 0; margin-right: 4px }
+  html.no-flex-gap .oi-meta > * { margin-bottom: 4px }
+    html.no-flex-gap .oi-edit > * + * { margin-left: 6px }
+  html.no-flex-gap[dir="rtl"] .oi-edit > * + * { margin-left: 0; margin-right: 6px }
+  html.no-flex-gap .oi-edit > * { margin-bottom: 6px }
+    html.no-flex-gap .ord-sum-lines > div > * + * { margin-left: 10px }
+  html.no-flex-gap[dir="rtl"] .ord-sum-lines > div > * + * { margin-left: 0; margin-right: 10px }
+    html.no-flex-gap .ord-total-row > * + * { margin-left: 10px }
+  html.no-flex-gap[dir="rtl"] .ord-total-row > * + * { margin-left: 0; margin-right: 10px }
+    html.no-flex-gap .pos-screen .pos-checkout > * + * { margin-left: 10px }
+  html.no-flex-gap[dir="rtl"] .pos-screen .pos-checkout > * + * { margin-left: 0; margin-right: 10px }
+    html.no-flex-gap .pos-checkout-kbds > * + * { margin-left: 4px }
+  html.no-flex-gap[dir="rtl"] .pos-checkout-kbds > * + * { margin-left: 0; margin-right: 4px }
+    html.no-flex-gap .pos-screen .pos-actions > * + * { margin-left: 6px }
+  html.no-flex-gap[dir="rtl"] .pos-screen .pos-actions > * + * { margin-left: 0; margin-right: 6px }
+  html.no-flex-gap .pos-screen .pos-actions > * { margin-bottom: 6px }
+    html.no-flex-gap .pos-screen .pa-btn > * + * { margin-left: 6px }
+  html.no-flex-gap[dir="rtl"] .pos-screen .pa-btn > * + * { margin-left: 0; margin-right: 6px }
+    html.no-flex-gap .pos-more-pop button > * + * { margin-left: 10px }
+  html.no-flex-gap[dir="rtl"] .pos-more-pop button > * + * { margin-left: 0; margin-right: 10px }
+    html.no-flex-gap .stock-bar > * + * { margin-left: 10px }
+  html.no-flex-gap[dir="rtl"] .stock-bar > * + * { margin-left: 0; margin-right: 10px }
+  html.no-flex-gap .stock-bar > * { margin-bottom: 10px }
+    html.no-flex-gap .stock-filters > * + * { margin-left: 6px }
+  html.no-flex-gap[dir="rtl"] .stock-filters > * + * { margin-left: 0; margin-right: 6px }
+  html.no-flex-gap .stock-filters > * { margin-bottom: 6px }
+    html.no-flex-gap .stock-acts > * + * { margin-left: 4px }
+  html.no-flex-gap[dir="rtl"] .stock-acts > * + * { margin-left: 0; margin-right: 4px }
+  html.no-flex-gap .stock-acts > * { margin-bottom: 4px }
+    html.no-flex-gap .held-row > * + * { margin-left: 12px }
+  html.no-flex-gap[dir="rtl"] .held-row > * + * { margin-left: 0; margin-right: 12px }
+  html.no-flex-gap .held-row > * { margin-bottom: 12px }
+    html.no-flex-gap .held-side > * + * { margin-left: 10px }
+  html.no-flex-gap[dir="rtl"] .held-side > * + * { margin-left: 0; margin-right: 10px }
+  html.no-flex-gap .held-side > * { margin-bottom: 10px }
+    html.no-flex-gap .held-actions > * + * { margin-left: 5px }
+  html.no-flex-gap[dir="rtl"] .held-actions > * + * { margin-left: 0; margin-right: 5px }
+    html.no-flex-gap .cat-head > * + * { margin-left: 8px }
+  html.no-flex-gap[dir="rtl"] .cat-head > * + * { margin-left: 0; margin-right: 8px }
+  html.no-flex-gap .cat-head > * { margin-bottom: 8px }
+    html.no-flex-gap .cat-acts > * + * { margin-left: 5px }
+  html.no-flex-gap[dir="rtl"] .cat-acts > * + * { margin-left: 0; margin-right: 5px }
+  html.no-flex-gap .cat-acts > * { margin-bottom: 5px }
+    html.no-flex-gap .cat-subs > * + * { margin-left: 5px }
+  html.no-flex-gap[dir="rtl"] .cat-subs > * + * { margin-left: 0; margin-right: 5px }
+  html.no-flex-gap .cat-subs > * { margin-bottom: 5px }
+    html.no-flex-gap .cat-sub > * + * { margin-left: 6px }
+  html.no-flex-gap[dir="rtl"] .cat-sub > * + * { margin-left: 0; margin-right: 6px }
+    html.no-flex-gap .role-cards > * + * { margin-left: 8px }
+  html.no-flex-gap[dir="rtl"] .role-cards > * + * { margin-left: 0; margin-right: 8px }
+  html.no-flex-gap .role-cards > * { margin-bottom: 8px }
+    html.no-flex-gap .sns-brand-strip > * + * { margin-left: 6px }
+  html.no-flex-gap[dir="rtl"] .sns-brand-strip > * + * { margin-left: 0; margin-right: 6px }

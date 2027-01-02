@@ -4,10 +4,11 @@
 // service, with simple role assignments and a retry log.
 import { showPrintPreview } from './print-preview.js';
 import * as AP from './android-print.js';
+import { UI_BN, UI_UR } from './i18n-extra.js';
 
 export function initAndroidPrintersUI({ state, esc, toast, openModal, closeModal, can, printing }) {
   const ar = () => state.lang === 'ar';
-  const L = (a, e, b, u) => (ar() ? a : (state.lang === 'bn' ? (b || e) : state.lang === 'ur' ? (u || e) : e));
+  const L = (a, e, b, u) => (ar() ? a : (state.lang === 'bn' ? (b || UI_BN[e] || e) : state.lang === 'ur' ? (u || UI_UR[e] || e) : e));
   const fmt = (ts) => (ts ? new Date(ts).toLocaleString(ar() ? 'ar-SA' : 'en-GB') : '-');
   let detected = { ok: true, printers: [], bluetoothPermission: true, adapters: [], device: '' };
   let loading = false;

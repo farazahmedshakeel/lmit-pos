@@ -1,11 +1,12 @@
 // Operational alerts: manager notifications for low stock, failed payments,
 // printer failures, unusual discounts, excessive refunds and register
 // discrepancies. Events are recorded by the POS worker; low stock is also
+import { UI_BN, UI_UR } from './i18n-extra.js';
 // evaluated live from the current product list.
 
 export function initAlerts({ state, api, toast, openModal, closeModal, sar, can, esc, render, navigate }) {
   const ar = () => state.lang === 'ar';
-  const L = (a, e, b, u) => (ar() ? a : (state.lang === 'bn' ? (b || e) : state.lang === 'ur' ? (u || e) : e));
+  const L = (a, e, b, u) => (ar() ? a : (state.lang === 'bn' ? (b || UI_BN[e] || e) : state.lang === 'ur' ? (u || UI_UR[e] || e) : e));
   const stateKey = 'alertsData';
   // The store logo is kept on this computer only. Saving alert settings must
   // not drop it from memory until the next data load.
