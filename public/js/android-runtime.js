@@ -338,13 +338,18 @@ export async function createAndroidRuntime({
       // The basic sync copy can hold the default seller name. The live online
       // settings always win, so the app shows the real store name.
       await pullSettingsFromCloud(c);
+      // Tell the open screen that products and customers changed, so it redraws
+      // at once instead of waiting for a manual refresh.
+      try { if (typeof window !== 'undefined' && window.dispatchEvent) window.dispatchEvent(new Event('sns-basic-synced')); } catch { /* ignore */ }
       return true;
     } catch { return false; }
   }
+  let lastBasicSyncAt = 0;
   async function syncBasicData(c) {
     if (!c.base || !c.cookie) return false;
     const pushed = await pushBasicDataToCloud(c);
     const pulled = await pullBasicDataFromCloud(c);
+    if (pulled) lastBasicSyncAt = Date.now();
     return pushed && pulled;
   }
   let basicSyncSoon = null;
@@ -629,6 +634,17 @@ export async function createAndroidRuntime({
       const c = readCloud();
       if (c.base && c.cookie) syncBasicData(c).catch(() => {});
     }, 10 * 60_000));
+  }
+  // When the device wakes up or the app comes back to the screen, pull fresh
+  // products sooner than the 10-minute timer. One pull per minute at most.
+  if (startTimers && typeof document !== 'undefined' && document.addEventListener) {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible') return;
+      const c = readCloud();
+      if (!c.base || !c.cookie) return;
+      if (Date.now() - lastBasicSyncAt < 60_000) return;
+      scheduleBasicSync(2000);
+    });
   }
   try {
     const linked = readCloud();

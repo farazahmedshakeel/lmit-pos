@@ -1385,6 +1385,8 @@ html.no-flex-gap[dir="ltr"] .week-sum > * + * { margin-left: 18px; }
 
 /* Phone sell screen: scan, find a product, then review the bill; checkout stays one tap away */
 .pos-mobile-bar { display: none; }
+/* Handheld-only controls stay hidden on the wide screen (Electron, tablet, web). */
+.pos-scan-ico, .pos-avatar, .pos-sheet-back, .pos-sheet-more, .pos-sheet-quick, .pos-checkout-sum, .oi-unit-mini { display: none; }
 @media (max-width: 760px) {
   .pos-workspace .pos-catalog-panel { order: 1; }
   .pos-workspace .pos-invoice-panel { order: 2; }
@@ -1393,19 +1395,6 @@ html.no-flex-gap[dir="ltr"] .week-sum > * + * { margin-left: 18px; }
   .pos-top { padding: 8px; gap: 6px; }
   .pos-scan-wrap { gap: 6px; }
   .pos-scan-box > span, .pos-search-box > span { display: none; }
-  .pos-screen { padding-bottom: 76px; }
-  .pos-mobile-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; position: fixed; inset-inline: 0; bottom: 0; z-index: 30;
-    padding: 10px 14px; padding: 10px 14px calc(10px + env(safe-area-inset-bottom)); background: #2b5b5a; color: #fff; box-shadow: 0 -4px 16px #10282c33; }
-@supports not ((margin-inline-start: 0) and (padding-inline-start: 0) and (border-block-start: 1px solid #000) and (inset-inline-start: 0)) { html[dir="rtl"] .pos-mobile-bar { right: 0; left: 0; } }
-@supports not ((margin-inline-start: 0) and (padding-inline-start: 0) and (border-block-start: 1px solid #000) and (inset-inline-start: 0)) { html[dir="ltr"] .pos-mobile-bar { left: 0; right: 0; } }
-html.no-flex-gap .pos-mobile-bar > * + * { margin-inline-start: 12px; }
-html.no-flex-gap[dir="rtl"] .pos-mobile-bar > * + * { margin-right: 12px; }
-html.no-flex-gap[dir="ltr"] .pos-mobile-bar > * + * { margin-left: 12px; }
-  .pmb-total { display: grid; min-width: 0; }
-  .pmb-total span { font-size: 11.5px; color: #ffffffcc; }
-  .pmb-total b { font-family: 'Jost', sans-serif; font-size: 21px; color: #efe3c6; white-space: nowrap; }
-  .pos-mobile-bar .btn { min-height: 46px; padding: 0 22px; font-size: 16px; background: #efe3c6; color: #10282c; font-weight: 700; }
-  .pos-mobile-bar .btn:disabled { opacity: .5; }
   .toast { bottom: 90px; }
 }
 @media (max-width: 720px) {
@@ -1812,6 +1801,7 @@ html.no-flex-gap[dir="ltr"] .pos-screen .pc-meta > * + * { margin-left: 3px; }
 .pos-screen .pc-code { max-width: 100%; font-size: 9.5px; color: var(--muted); direction: ltr; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pos-screen .pc-stock { font-size: 10px; font-weight: 600; color: var(--ok); background: #eef5ef; padding: 0 5px; border-radius: 999px; white-space: nowrap; line-height: 1.5; }
 .pos-screen .pc-stock.low { color: #8a6217; background: #f7f0df; }
+.pos-screen .pc-stock.in { color: #086542; background: #e1f2e9; font-weight: 700; }
 .pos-screen .pc-stock.out { color: var(--danger); background: #f9eae7; }
 .pos-screen .pcard-fav { position: absolute; top: 4px; inset-inline-end: 4px; width: 20px; height: 20px; border-radius: 6px; display: grid; place-items: center; font-size: 12px; line-height: 1; color: #b9b5a5; opacity: .55; padding: 0; }
 @supports not ((margin-inline-start: 0) and (padding-inline-start: 0) and (border-block-start: 1px solid #000) and (inset-inline-start: 0)) { html[dir="rtl"] .pos-screen .pcard-fav { left: 4px; } }
@@ -2011,28 +2001,140 @@ html.no-flex-gap[dir="ltr"] .pos-more-pop button > * + * { margin-left: 10px; }
   .pos-screen .pos-entry { flex: 1 1 100%; order: 3; }
   .pos-screen .pcard-grid { grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); }
 }
+/* ---------- Handheld sell screen (small Sunmi phones and narrow browsers) ----------
+   One screen: top bar, scan/search, categories, 3-up products, cart bar.
+   The order opens as a full sheet. Wide screens keep the two-panel layout. */
 @media (max-width: 760px) {
-  .pos-screen { padding-bottom: 86px; gap: 10px; grid-gap: 10px; }
-  .pos-screen .pos-workspace { gap: 10px; grid-gap: 10px; }
-  .pos-screen .pos-top { gap: 8px; grid-gap: 8px; }
-  .pos-screen .pos-invoice-panel { min-height: 0; }
-  .pos-screen .ord-items { max-height: 38vh; }
-  .pos-screen .pos-actions { display: none; }
-  .pos-screen .pos-bar-title { display: none; }
-  .pos-screen .pos-cashier-chip { display: none; }
-  .pos-screen .pos-quick-box { display: none; }
-  .pos-screen .ord-controls { grid-template-columns: 1fr; }
-  .pos-screen .pcard-grid { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); }
+  body.pos-screen-open, body.pos-sheet-open { overflow: hidden; }
+  body.pos-screen-open .mobile-bar { display: none; }
+  .workspace.pos-wide main { padding: 6px; height: 100vh; height: 100dvh; }
+  .pos-screen { height: calc(100vh - 12px); height: calc(100dvh - 12px); padding-bottom: 0; gap: 6px; grid-gap: 6px; grid-template-rows: auto minmax(0, 1fr) auto; overflow: hidden; }
+
+  /* top bar: menu, title, register chip, cashier avatar */
+  .pos-screen .pos-bar { padding: 5px 8px; gap: 6px; grid-gap: 6px; border-radius: 13px; flex-wrap: wrap; }
+  .pos-screen .pos-bar-id { flex: 1 1 100%; max-width: 100%; flex-wrap: nowrap; gap: 7px; grid-gap: 7px; }
+  .pos-screen .pos-menu-btn { width: 34px; height: 34px; flex: 0 0 34px; border-radius: 10px; font-size: 16px; }
+  .pos-screen .pos-bar-title { display: grid; min-width: 0; overflow: hidden; }
+  .pos-screen .pos-bar-title b { font-size: 16px; }
+  .pos-screen .pos-bar-title span { display: block; font-size: 10px; margin-top: 1px; overflow: hidden; text-overflow: ellipsis; }
+  .pos-screen .pos-bar-meta { margin-inline-start: auto; flex-wrap: nowrap; gap: 6px; grid-gap: 6px; }
+@supports not ((margin-inline-start: 0) and (padding-inline-start: 0) and (border-block-start: 1px solid #000) and (inset-inline-start: 0)) { html[dir="rtl"] .pos-screen .pos-bar-meta { margin-right: auto; } }
+@supports not ((margin-inline-start: 0) and (padding-inline-start: 0) and (border-block-start: 1px solid #000) and (inset-inline-start: 0)) { html[dir="ltr"] .pos-screen .pos-bar-meta { margin-left: auto; } }
+  .pos-screen .pos-bar-meta .pos-meta-chip { display: none; }
+  .pos-screen .pos-bar-meta .reg-chip { height: 28px; padding: 0 9px; border-radius: 999px; font-size: 11px; display: inline-flex; align-items: center; margin: 0; }
+  .pos-screen .pos-avatar { display: inline-grid; place-items: center; width: 28px; height: 28px; flex: 0 0 28px; border-radius: 50%; background: var(--forest-800); color: #f3e3bd; font-size: 11px; font-weight: 700; }
+  .pos-screen .pos-bar-actions { display: none; }
+  .pos-screen .pos-entry { flex: 1 1 100%; order: 0; min-width: 0; gap: 0; grid-gap: 0; }
+  .pos-screen .pos-search-box { display: none; }
+  .pos-screen .pos-scan-box { flex: 1 1 100%; height: 42px; border-radius: 11px; padding: 0 10px; border: 1.5px solid #78a695; background: #fff; box-shadow: 0 0 0 3px rgba(44, 124, 116, .07); }
+  .pos-screen .pos-scan-ico { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; flex: 0 0 18px; color: var(--forest-700); }
+  .pos-screen .pos-scan-ico svg { width: 18px; height: 18px; display: block; }
+  .pos-screen .pos-scan-box > span:not(.pos-scan-ico) { display: none; }
+  .pos-screen .pos-scan-box input { height: 36px; font-size: 14px; font-weight: 500; letter-spacing: 0; }
+
+  /* catalogue sits on the page background; only the product cards are cards */
+  .pos-screen .pos-workspace { grid-template-columns: minmax(0, 1fr); gap: 0; grid-gap: 0; min-height: 0; }
+  .pos-screen .pos-catalog-panel { order: 1; height: 100%; max-height: none; min-height: 0; background: transparent; border: 0; border-radius: 0; box-shadow: none; overflow: hidden; }
+  .pos-screen .pos-cat-row { padding: 2px 2px 0; border-bottom: 0; }
+  .pos-screen .pos-cat-chip { padding: 5px 10px; font-size: 11.5px; }
+  .pos-screen .pos-subcats { background: transparent; border-bottom: 0; padding: 4px 2px 0; }
+  .pos-screen .pos-catalog-tools { padding: 4px 2px; }
+  .pos-screen .pos-count-text { font-size: 11px; }
+  .pos-screen .pos-filters { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 7px 8px; margin: 0 0 4px; grid-template-columns: repeat(2, minmax(0, 1fr)); max-height: 42vh; overflow-y: auto; }
+  .pos-screen .pos-catalog-scroll, html.device-phone .pos-screen .pos-catalog-scroll { flex: 1 1 auto; min-height: 0; max-height: none; overflow-y: auto; overflow-x: hidden; padding: 2px 2px 6px; }
+  .pos-screen .pcard-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; grid-gap: 6px; }
+  .pos-screen .pcard { min-height: 88px; border-radius: 11px; }
+  .pos-screen .pcard-main { min-height: 88px; padding: 7px 7px 6px; gap: 1px; grid-gap: 1px; }
+  .pos-screen .pc-name { font-size: 11.5px; line-height: 1.24; padding-inline-end: 17px; }
+  .pos-screen .pc-price { font-size: 13.5px; color: var(--emerald); gap: 0 3px; }
+  .pos-screen .pc-unit { font-size: 8.5px; }
+  .pos-screen .pc-tag { font-size: 8.5px; padding: 0 3px; }
+  .pos-screen .pc-meta { justify-content: flex-start; }
+  .pos-screen .pc-stock { font-size: 9px; padding: 0 5px; line-height: 1.55; }
+  .pos-screen .pc-code { display: none; }
+  .pos-screen .pcard-fav { width: 22px; height: 22px; top: 3px; inset-inline-end: 3px; opacity: .7; }
   .pos-screen .pcard.is-list .pcard-main { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "name price" "meta price"; gap: 1px 8px; grid-gap: 1px 8px; padding: 6px 36px 6px 10px; padding-block: 6px; padding-inline: 10px 36px; align-items: center; }
 @supports not ((margin-inline-start: 0) and (padding-inline-start: 0) and (border-block-start: 1px solid #000) and (inset-inline-start: 0)) { html[dir="rtl"] .pos-screen .pcard.is-list .pcard-main { padding-top: 6px; padding-bottom: 6px; padding-right: 10px; padding-left: 36px; } }
 @supports not ((margin-inline-start: 0) and (padding-inline-start: 0) and (border-block-start: 1px solid #000) and (inset-inline-start: 0)) { html[dir="ltr"] .pos-screen .pcard.is-list .pcard-main { padding-top: 6px; padding-bottom: 6px; padding-left: 10px; padding-right: 36px; } }
   [dir="rtl"] .pos-screen .pcard.is-list .pcard-main { padding: 6px 10px 6px 36px; }
-  .pos-screen .pcard.is-list .pc-name { -webkit-line-clamp: 2; }
+  .pos-screen .pcard.is-list .pc-name { -webkit-line-clamp: 1; }
+  .pos-screen .pcard.is-list .pc-code { display: inline; }
   .pos-screen .pcard.is-list .pcard-main .pc-meta { justify-content: flex-start; grid-area: meta; }
   .pos-screen .pcard.is-list .pcard-main .pc-price { grid-area: price; }
-  .pos-screen .pos-bar { padding: 6px 8px; }
-  .pos-screen .pos-bar-id { flex-wrap: wrap; flex: 1 1 100%; max-width: 100%; row-gap: 5px; }
-  .pos-screen .pos-bar-meta { flex-wrap: wrap; min-width: 0; }
+  .pos-screen .pos-actions { display: none; }
+
+  /* bottom cart bar */
+  .pos-screen .pos-mobile-bar { display: flex; align-items: center; gap: 8px; grid-gap: 8px; position: static; padding: 6px 10px; background: #fff; color: var(--ink); border: 1px solid #dcd7ca; border-radius: 14px; box-shadow: 0 3px 12px #10282c1a; }
+  html.no-flex-gap .pos-screen .pos-mobile-bar > * + * { margin-inline-start: 8px; }
+  .pos-screen .pmb-total { flex: 1 1 auto; min-width: 0; display: grid; justify-items: start; text-align: start; background: none; padding: 0; border-radius: 0; }
+  .pos-screen .pmb-total span { font-size: 10px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+  .pos-screen .pmb-total b { display: inline-flex; align-items: center; gap: 3px; font-family: 'Jost', 'IBM Plex Sans Arabic', 'Noto Naskh Arabic', system-ui, sans-serif; font-size: 20px; line-height: 1.15; color: var(--emerald); white-space: nowrap; }
+  .pos-screen .pmb-total b .riyal-icon { width: 14px; height: 14px; }
+  .pos-screen .pmb-chev { display: inline-flex; align-items: center; color: #8d897a; font-size: 18px; line-height: 1; flex: 0 0 auto; }
+  [dir="rtl"] .pos-screen .pmb-chev { transform: scaleX(-1); }
+  .pos-screen .pos-mobile-bar .pmb-checkout { min-height: 46px; padding: 0 18px; font-size: 15.5px; font-weight: 700; border-radius: 11px; background: var(--emerald); color: #fff; box-shadow: 0 2px 6px rgba(13, 122, 85, .25); flex: 0 0 auto; }
+  .pos-screen .pos-mobile-bar .pmb-checkout:disabled { opacity: .45; }
+
+  /* order sheet: covers the screen when the cart bar is tapped */
+  .pos-screen .pos-invoice-panel { display: none; }
+  .pos-screen.pos-sheet-open .pos-invoice-panel { display: flex; position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 45; width: auto; height: auto; max-height: none; min-height: 0; overflow: hidden; border: 0; border-radius: 0; padding: 8px; padding-top: calc(8px + env(safe-area-inset-top)); padding-bottom: calc(8px + env(safe-area-inset-bottom)); background: var(--cream-50); box-shadow: none; gap: 7px; grid-gap: 7px; }
+  html.no-flex-gap .pos-screen.pos-sheet-open .pos-invoice-panel > * + * { margin-top: 7px; }
+  .pos-screen.pos-sheet-open .ord-head { flex: 0 0 auto; background: #fff; border: 1px solid var(--line); border-radius: 13px; padding: 6px 8px 7px; gap: 5px; grid-gap: 5px; }
+  .pos-screen .ord-title-row h2 { font-size: 16px; }
+  .pos-screen .pos-sheet-back { display: inline-grid; place-items: center; width: 32px; height: 32px; flex: 0 0 32px; border: 1px solid var(--line); border-radius: 9px; background: #fff; color: var(--forest-900); font-size: 22px; line-height: 1; padding: 0 0 3px; }
+  [dir="rtl"] .pos-screen .pos-sheet-back span { display: inline-block; transform: scaleX(-1); }
+  .pos-screen .ord-clear { margin-inline-start: auto; padding: 5px 6px; font-size: 11.5px; background: transparent; border: 0; color: #a05a4f; }
+  .pos-screen .pos-sheet-more { display: inline-grid; place-items: center; width: 32px; height: 32px; flex: 0 0 32px; border: 1px solid var(--line); border-radius: 9px; background: #fff; color: var(--forest-800); font-size: 16px; line-height: 1; padding: 0; }
+  .pos-screen .ord-controls { grid-template-columns: minmax(0, 1.15fr) minmax(0, .85fr); gap: 6px; grid-gap: 6px; }
+  .pos-screen .ord-inline select { height: 38px; font-size: 12.5px; }
+  .pos-screen .ord-icon-btn { width: 30px; height: 38px; flex: 0 0 30px; }
+  .pos-screen .ord-payment select { height: 38px; font-size: 12.5px; }
+  .pos-screen .ord-notice { font-size: 10.5px; }
+  .pos-screen .pos-selbar { padding: 4px 8px; background: #fff; border: 1px solid var(--line); border-radius: 11px; }
+  .pos-screen .ord-items { flex: 1 1 auto; min-height: 70px; max-height: none; overflow-y: auto; padding: 4px 8px; background: #fff; border: 1px solid var(--line); border-radius: 13px; }
+  .pos-screen .ord-empty { min-height: 80px; }
+  .pos-screen .oi { grid-template-columns: 15px minmax(0, 1fr) auto auto auto; padding: 7px 2px; background: transparent; border: 0; border-bottom: 1px solid #efebe1; border-radius: 0; }
+  .pos-screen .oi:last-child { border-bottom: 0; }
+  .pos-screen .oi:hover { background: transparent; }
+  .pos-screen .oi.is-selected { background: var(--pos-tint); }
+  .pos-screen .oi.is-active { border: 0; border-bottom: 1px solid #efebe1; background: #fff; box-shadow: none; }
+  .pos-screen .oi-unit-price { display: none; }
+  .pos-screen .oi-unit-mini { display: inline; font-size: 10px; color: var(--muted); direction: ltr; unicode-bidi: isolate; font-variant-numeric: tabular-nums; }
+  .pos-screen .oi-name { font-size: 12px; -webkit-line-clamp: 1; }
+  .pos-screen .oi .qty-edit button { width: 26px; height: 30px; font-size: 16px; }
+  .pos-screen .oi .qty-edit input { width: 32px; height: 30px; font-size: 12px; }
+  .pos-screen .oi-total { min-width: 46px; font-size: 12.5px; }
+  .pos-screen .pos-details { border-top: 0; }
+  .pos-screen .pos-details summary { padding: 1px 4px; font-size: 11px; color: var(--muted); }
+  .pos-screen .pos-detail-grid { grid-template-columns: 1fr 1.5fr; padding: 0 4px 4px; }
+  .pos-screen .pos-summary { flex: 0 0 auto; background: #fbfaf6; border: 1px solid var(--line); border-radius: 13px; padding: 7px 10px 8px; }
+  .pos-screen .ord-sum-lines > div { font-size: 11px; }
+  .pos-screen .ord-total-val { font-size: 21px; }
+  .pos-screen .ord-cash { grid-template-columns: minmax(0, 1.05fr) minmax(0, .95fr) minmax(0, .95fr); gap: 5px; grid-gap: 5px; margin-top: 5px; }
+  .pos-screen .ord-paid-field input, .pos-screen .ord-cash-stat b { height: 36px; }
+  .pos-screen .ord-paid-field input { font-size: 14px; }
+  .pos-screen .ord-cash-stat b { font-size: 12px; }
+  .pos-screen .ord-charge { padding: 0; display: grid; gap: 4px; grid-gap: 4px; }
+  .pos-screen .pos-checkout { height: 48px; min-height: 48px; font-size: 15.5px; border-radius: 11px; gap: 6px; grid-gap: 6px; }
+  .pos-screen .pos-checkout-kbds { display: none; }
+  .pos-screen .pos-checkout-sum { display: inline-flex; align-items: center; gap: 4px; font-size: 15.5px; font-weight: 700; }
+  .pos-screen .pos-checkout-sum .riyal-icon { width: 14px; height: 14px; }
+  .pos-screen .pos-sheet-quick { display: flex; align-items: center; justify-content: center; gap: 16px; grid-gap: 16px; padding-top: 1px; }
+  html.no-flex-gap .pos-screen .pos-sheet-quick > * + * { margin-left: 14px; }
+  html.no-flex-gap[dir="rtl"] .pos-screen .pos-sheet-quick > * + * { margin-left: 0; margin-right: 14px; }
+  .pos-screen .pos-sheet-quick .sq-btn { background: transparent; border: 0; padding: 4px 2px; font-size: 11px; font-weight: 600; color: #33473e; white-space: nowrap; }
+  .pos-screen .pos-sheet-quick .sq-btn:disabled { opacity: .4; }
+  .pos-sheet-menu { display: grid; gap: 6px; grid-gap: 6px; }
+}
+/* Short landscape screens (a handheld turned sideways): let the order sheet scroll. */
+@media (max-width: 760px) and (max-height: 520px) {
+  .pos-screen.pos-sheet-open .pos-invoice-panel { overflow-y: auto; -webkit-overflow-scrolling: touch; }
+  .pos-screen .ord-items { min-height: 90px; max-height: 46vh; }
+  .pos-screen .pos-filters { max-height: 32vh; }
+}
+@media (max-width: 760px) {
+  .pos-sheet-menu { display: grid; gap: 6px; grid-gap: 6px; }
+  .pos-sheet-menu .btn { width: 100%; justify-content: flex-start; text-align: start; }
 }
 @media (prefers-reduced-motion: reduce) {
   .pos-screen * { transition: none !important; }

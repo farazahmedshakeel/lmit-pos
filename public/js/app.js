@@ -28,9 +28,10 @@ const state = {
   products: [], settings: { seller: {}, store: {}, receipt: {}, prefix: 'SNS' }, zatca: null, zatcaBusy: false,
   branches: [], branchId: 0,
   cart: [], cartDiscount: 0, cartCustomer: null, cartNote: '', cartPayment: 'cash', cartPaid: '',
-  posSel: [], posActive: -1, posView: localStorage.getItem('pos_catalog_view') === 'grid' ? 'grid' : 'list', lastSale: null, posStock: 'all', posSort: 'name', posLimit: 80, posFiltersOpen: false, posDetailsOpen: false, focusScan: false, cashier: '',
+  posSel: [], posActive: -1, posView: localStorage.getItem('pos_catalog_view') === 'grid' ? 'grid' : (localStorage.getItem('pos_catalog_view') === 'list' ? 'list' : ((typeof window !== 'undefined' && window.innerWidth <= 760) ? 'grid' : 'list')), lastSale: null, posStock: 'all', posSort: 'name', posLimit: 80, posFiltersOpen: false, posDetailsOpen: false, focusScan: false, cashier: '',
   posMode: 'all', posAdv: { code: '', supplier: '', unit: '' }, posStats: null,
   posFavs: (() => { try { return JSON.parse(localStorage.getItem('pos_favorites') || '[]').map(Number).filter(Boolean); } catch { return []; } })(),
+  posSheet: false,
   sidebarHidden: localStorage.getItem('pos_sidebar_hidden') === '1',
   stockQuery: '', stockView: 'all',
   category: '', query: '', invQuery: '', invBy: 'all', invSort: 'name', invCategory: '',
@@ -1074,6 +1075,8 @@ Object.assign(T.ar, {
   pos_no_favorites: 'لا توجد منتجات في المفضلة', pos_no_frequent: 'لا توجد مبيعات كافية لاحتساب الأكثر مبيعاً', pos_no_recent: 'لا توجد مبيعات حديثة',
   pos_code: 'الكود / SKU / PLU', pos_price_override: 'سعر مخصص', pos_register_closed_hint: 'الصندوق مغلق. افتحه لتسجيل النقد.',
   pos_draft_restored: 'تم استرجاع الفاتورة غير المكتملة.',
+  pos_scan_search: 'امسح الباركود أو ابحث عن منتج', pos_tap_review: 'اضغط للمراجعة', pos_in_cart: '{n} في الطلب',
+  pos_stock_n: '{n} بالمخزون', pos_stock_low_n: 'متبقي {n}', pos_pending_short: 'معلقة',
   nav_sell: 'البيع', nav_sales_history: 'سجل المبيعات', held_invoices: 'الفواتير المعلقة',
   nav_products: 'المنتجات', nav_categories: 'التصنيفات', nav_stock_group: 'المخزون',
   stock_management: 'إدارة المخزون', stock_transfers: 'تحويلات المخزون', stock_adjustments: 'تسويات المخزون',
@@ -1104,6 +1107,8 @@ Object.assign(T.en, {
   pos_no_favorites: 'No favorite products yet', pos_no_frequent: 'Not enough sales yet for frequently sold', pos_no_recent: 'No recent sales yet',
   pos_code: 'Code / SKU / PLU', pos_price_override: 'Custom price', pos_register_closed_hint: 'Register is closed. Open it to track cash.',
   pos_draft_restored: 'Your unfinished invoice was restored.',
+  pos_scan_search: 'Scan barcode or search products', pos_tap_review: 'tap to review', pos_in_cart: '{n} in cart',
+  pos_stock_n: '{n} in stock', pos_stock_low_n: '{n} left', pos_pending_short: 'Pending',
   nav_sell: 'Sell', nav_sales_history: 'Sales history', held_invoices: 'Held invoices',
   nav_products: 'Products', nav_categories: 'Categories', nav_stock_group: 'Stock',
   stock_management: 'Stock management', stock_transfers: 'Stock transfers', stock_adjustments: 'Stock adjustments',
@@ -2145,6 +2150,7 @@ function render() {
   document.documentElement.lang = state.lang;
   document.documentElement.dir = state.lang === 'ar' || state.lang === 'ur' ? 'rtl' : 'ltr';
   document.body.classList.remove('pos-screen-open');
+  document.body.classList.remove('pos-sheet-open');
   if (!state.authed) { renderAuth(); return; }
   if (state.needsOnboarding) { renderOnboarding(); return; }
   if (!state.dataReady) { renderSkeleton(); return; }
@@ -2179,7 +2185,9 @@ function render() {
   };
   const visibleTabs = groups.flatMap(([, ids]) => ids);
   if (!visibleTabs.includes(state.view)) state.view = visibleTabs[0] || 'none';
+  if (state.view !== 'pos') state.posSheet = false;
   document.body.classList.toggle('pos-screen-open', state.view === 'pos');
+  document.body.classList.toggle('pos-sheet-open', state.view === 'pos' && !!state.posSheet);
   const nav = groups.map(([title, ids]) => `<div class="side-group">
       <div class="side-title">${esc(t(title))}</div>
       ${ids.map((id) => `<button data-view="${id}" aria-current="${state.view === id}">${esc(labels[id])}</button>`).join('')}
@@ -2522,6 +2530,11 @@ function cartSummary(cart, cartDiscount = 0, vatOn = true) {
 function posProductName(p) {
   return state.lang === 'ar' ? (p.name_ar || p.name_en || '') : (p.name_en || p.name_ar || '');
 }
+// The handheld layout (small Sunmi phones and narrow browsers) uses one scan/search box.
+function posPhone() {
+  try { return window.innerWidth <= 760; } catch { return true; }
+}
+function tN(key, n) { return String(t(key)).replace('{n}', String(n)); }
 function posCatParts(cat) {
   const c = String(cat || '').trim();
   const m = /^(.+?)\s*(?:\/|>)\s*(.+)$/.exec(c);
@@ -2635,15 +2648,18 @@ function viewPos() {
     const unit = String(p.unit || '').trim();
     const code = p.barcode || p.sku || '';
     const tags = [
-      stopped || out ? `<span class="pc-tag off">${t(stopped ? 'stop_sale' : 'out')}</span>` : '',
       Number(p.discount) > 0 ? `<span class="pc-tag disc">-${Number(p.discount)}%</span>` : '',
       vatOn && Number(p.tax ?? 15) === 0 ? `<span class="pc-tag">${t('pos_no_vat')}</span>` : '',
     ].join('');
+    const stockText = inCart ? tN('pos_in_cart', fmtQty(inCart.qty))
+      : stopped ? t('stop_sale_on') : out ? t('pos_out_stock')
+        : low ? tN('pos_stock_low_n', fmtQty(p.stock)) : tN('pos_stock_n', fmtQty(p.stock));
+    const stockCls = inCart ? ' in' : (stopped || out) ? ' out' : low ? ' low' : '';
     return `<div class="pcard${off ? ' is-out' : ''}${inCart ? ' in-cart' : ''}${state.posView === 'list' ? ' is-list' : ''}">
       <button type="button" class="pcard-main" data-add="${p.id}" ${off ? 'disabled' : ''} title="${esc(name)}">
         <span class="pc-name">${esc(name)}</span>
-        <span class="pc-price">${noPrice ? t('set_price') : money(p.price)}${unit ? `<small class="pc-unit">/ ${esc(unit)}</small>` : ''}${tags}${inCart ? `<span class="pc-incart">× ${fmtQty(inCart.qty)}</span>` : ''}</span>
-        <span class="pc-meta"><span class="pc-code">${esc(code)}</span></span>
+        <span class="pc-price">${noPrice ? t('set_price') : money(p.price)}${unit ? `<small class="pc-unit">/ ${esc(unit)}</small>` : ''}${tags}</span>
+        <span class="pc-meta"><span class="pc-stock${stockCls}">${esc(stockText)}</span><span class="pc-code">${esc(code)}</span></span>
       </button>
       <button type="button" class="pcard-fav${fav ? ' is-on' : ''}" data-fav="${p.id}" aria-pressed="${fav}" title="${t('pos_favorite')}" aria-label="${t('pos_favorite')}">★</button>
     </div>`;
@@ -2693,7 +2709,7 @@ function viewPos() {
       <input type="checkbox" class="oi-check" data-sel="${l.id}" ${selected ? 'checked' : ''} aria-label="${esc(name)}">
       <div class="oi-title">
         <b class="oi-name" title="${esc(name)}">${esc(name)}</b>
-        <span class="oi-meta">${barcode ? `<small dir="ltr">${esc(barcode)}</small>` : ''}${unit ? `<span>${esc(unit)}</span>` : ''}${Number(l.discount) > 0 ? `<span class="oi-tag disc">-${Number(l.discount)}%</span>` : ''}${l.priceCustom ? `<span class="oi-tag">${t('pos_price_override')}</span>` : ''}</span>
+        <span class="oi-meta">${barcode ? `<small dir="ltr">${esc(barcode)}</small>` : ''}${unit ? `<span>${esc(unit)}</span>` : ''}<span class="oi-unit-mini">${money(l.price)}</span>${Number(l.discount) > 0 ? `<span class="oi-tag disc">-${Number(l.discount)}%</span>` : ''}${l.priceCustom ? `<span class="oi-tag">${t('pos_price_override')}</span>` : ''}</span>
       </div>
       <span class="oi-unit-price">${money(l.price)}${Number(l.discount) > 0 ? `<i>-${Number(l.discount)}%</i>` : ''}</span>
       <div class="qty-edit">
@@ -2732,7 +2748,7 @@ function viewPos() {
     .concat(units.map((u) => `<option value="${esc(u)}"${adv.unit === u ? ' selected' : ''}>${esc(u)}</option>`)).join('');
 
   return `
-  <div class="pos-screen">
+  <div class="pos-screen${state.posSheet ? ' pos-sheet-open' : ''}">
     <header class="pos-bar">
       <div class="pos-bar-id">
         <button type="button" class="pos-menu-btn" id="pos-side-toggle" aria-pressed="${state.sidebarHidden ? 'true' : 'false'}" title="${t(state.sidebarHidden ? 'pos_show_menu' : 'pos_hide_menu')} (Ctrl+B)" aria-label="${t(state.sidebarHidden ? 'pos_show_menu' : 'pos_hide_menu')}">☰</button>
@@ -2742,10 +2758,11 @@ function viewPos() {
           <span class="pos-meta-chip"><i>${t('date')}</i><b dir="ltr">${today}</b></span>
           <button type="button" class="reg-chip ${reg ? 'is-open' : 'is-closed'}" id="pos-register" title="${t('pos_cash_fund')}">${reg ? t('pos_register_open') : t('pos_register_closed')}</button>
           <span class="pos-meta-chip pos-cashier-chip"><i>${t('cashier')}</i><b>${esc(state.user?.name || '')}</b></span>
+          <span class="pos-avatar" title="${esc(t('cashier') + ': ' + (state.user?.name || ''))}" aria-hidden="true">${esc(((state.user?.name || state.settings?.seller?.name || 'SnS').trim().charAt(0) || 'S').toUpperCase())}</span>
         </div>
       </div>
       <div class="pos-entry">
-        <label class="pos-scan-box" for="scan-input"><span>${t('barcode')}</span><input id="scan-input" class="pos-scan" placeholder="${t('pos_scan')}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" dir="ltr" aria-label="${t('barcode')}"></label>
+        <label class="pos-scan-box" for="scan-input"><i class="pos-scan-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></i><span>${t('barcode')}</span><input id="scan-input" class="pos-scan" value="${posPhone() ? esc(state.query) : ''}" placeholder="${t('pos_scan_search')}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" dir="ltr" aria-label="${t('barcode')}"></label>
         <label class="pos-search-box" for="pos-search"><span>${t('search_short')}</span><input id="pos-search" placeholder="${t('pos_product_search')}" value="${esc(state.query)}" autocomplete="off"><kbd>F8</kbd></label>
       </div>
       <div class="pos-bar-actions">
@@ -2790,9 +2807,11 @@ function viewPos() {
       <aside class="pos-invoice-panel" aria-label="${t('cart')}">
         <div class="ord-head">
           <div class="ord-title-row">
+            <button type="button" class="pos-sheet-back" id="pos-sheet-back" aria-label="${t('back')}" title="${t('back')}"><span aria-hidden="true">‹</span></button>
             <h2>${t('cart')}</h2>
             <span class="ord-count">${fmtQty(itemCount)} ${t('pos_items')}</span>
             <button type="button" class="ord-clear" id="clear-cart" ${state.cart.length ? '' : 'disabled'} title="${t('pos_clear_confirm')}">${t('clear')}</button>
+            <button type="button" class="pos-sheet-more" id="pos-sheet-more" aria-label="${t('pos_more_options')}" title="${t('pos_more_options')}"><span aria-hidden="true">⋯</span></button>
           </div>
           <div class="ord-controls">
             <div class="ord-field ord-customer"><span>${t('customer')}</span>
@@ -2844,9 +2863,16 @@ function viewPos() {
 
         <div class="ord-charge">
           <button type="button" class="btn pos-checkout" id="checkout" ${state.cart.length && !state.checkoutBusy ? '' : 'disabled'}>
-            <span>${state.checkoutBusy ? t('pos_processing') : t('checkout')}</span>
+            <span class="pos-checkout-label">${state.checkoutBusy ? t('pos_processing') : t('checkout')}</span>
+            <span class="pos-checkout-sum">${sar(summary.total)}</span>
             <span class="pos-checkout-kbds"><kbd>F9</kbd><kbd>Ctrl+Enter</kbd></span>
           </button>
+          <div class="pos-sheet-quick">
+            <button type="button" class="sq-btn" id="sheet-hold" ${state.cart.length ? '' : 'disabled'}>${t('hold')}</button>
+            <button type="button" class="sq-btn" id="sheet-discount" ${state.cart.length ? '' : 'disabled'}>${t('discount_l')}</button>
+            <button type="button" class="sq-btn" id="sheet-pending">${t('pos_pending_short')}</button>
+            <button type="button" class="sq-btn" id="sheet-print" ${state.lastSale?.sale ? '' : 'disabled'}>${t('print')}</button>
+          </div>
         </div>
       </aside>
     </div>
@@ -2872,8 +2898,12 @@ function viewPos() {
     </footer>
 
     <div class="pos-mobile-bar">
-      <div class="pmb-total" id="pmb-total" style="cursor:pointer"><span>${t('pos_payable')} · ${fmtQty(itemCount)}</span><b>${sar(summary.total)}</b></div>
-      <button type="button" class="btn" id="pmb-checkout" ${state.cart.length && !state.checkoutBusy ? '' : 'disabled'}>${t('checkout')}</button>
+      <button type="button" class="pmb-total" id="pmb-total" aria-label="${t('cart')}">
+        <span>${fmtQty(itemCount)} ${t('pos_items')} · ${t('pos_tap_review')}</span>
+        <b>${sar(summary.total)}</b>
+      </button>
+      <span class="pmb-chev" aria-hidden="true">›</span>
+      <button type="button" class="btn pmb-checkout" id="pmb-checkout" ${state.cart.length && !state.checkoutBusy ? '' : 'disabled'}>${t('checkout')}</button>
     </div>
   </div>`;
 }
@@ -2905,6 +2935,7 @@ function newInvoice(confirmFirst = true) {
   if (state.cart.length && confirmFirst && !confirm(t('pos_clear_confirm'))) return false;
   state.cart = []; state.cartDiscount = 0; state.cartCustomer = null; state.cartPaid = ''; state.cartSplit = {};
   state.cartNote = ''; state.cartPayment = 'cash'; state.posSel = []; state.posActive = -1;
+  state.posSheet = false;
   state.focusScan = true; refreshPos();
   return true;
 }
@@ -2937,7 +2968,7 @@ function discountModal() {
 }
 
 function focusProductSearch() {
-  const el = document.getElementById('pos-search');
+  const el = document.getElementById(posPhone() ? 'scan-input' : 'pos-search');
   if (!el) return;
   el.focus();
   el.select();
@@ -2998,29 +3029,60 @@ function wirePos() {
   };
   const scanInput = document.getElementById('scan-input');
   if (scanInput) {
-    if (state.focusScan) { scanInput.focus(); state.focusScan = false; }
-    let scanTimer = 0;
+    // On phones the scan box is also the product search: focusing it on every
+    // refresh would pop the keyboard, so only the desktop sell screen keeps it ready.
+    if (state.focusScan) { state.focusScan = false; if (!compactPos()) scanInput.focus(); }
     const scanProduct = (raw, quiet = false) => {
+      const el = document.getElementById('scan-input') || scanInput;
       const code = String(raw || '').trim().toLowerCase();
       if (!code) return false;
       const product = findScanProduct(raw);
       if (!product) {
-        if (!quiet) { playBeep(false); toast(t('barcode_not_found'), true); scanInput.focus(); scanInput.select(); }
+        if (!quiet) { playBeep(false); toast(t('barcode_not_found'), true); el.focus(); el.select?.(); }
         return false;
       }
-      scanInput.value = '';
+      el.value = '';
+      clearTimeout(state.scanTimer);
+      clearTimeout(state.filterTimer);
       addToCart(product, true);
       playBeep(true);
+      if (posPhone()) { state.query = ''; state.posLimit = 80; }
       refreshPos();
       return true;
     };
-    // A USB barcode scanner sends the whole code in a fast burst. Once the input
-    // settles, add the matched product without waiting for Enter or a click.
+    const stopScanTimer = () => { clearTimeout(state.scanTimer); clearTimeout(state.filterTimer); };
+    // A USB or built-in barcode scanner sends the whole code in a fast burst.
+    // Once the input settles, add the matched product without waiting for Enter
+    // or a click. On phones the same box is the product search: manual typing
+    // filters the catalogue after a short pause, so a scan burst never redraws
+    // the grid between key presses.
     scanInput.addEventListener('input', () => {
-      clearTimeout(scanTimer);
-      const value = scanInput.value.trim();
+      stopScanTimer();
+      const rawValue = scanInput.value;
+      if (posPhone()) {
+        if (state.query !== rawValue) {
+          state.focusScan = false;
+          const value = rawValue.trim();
+          if (value.length >= 2) {
+            state.scanTimer = setTimeout(() => {
+              const el = document.getElementById('scan-input');
+              scanProduct((el ? el.value : rawValue).trim(), true);
+            }, 120);
+          }
+          state.filterTimer = setTimeout(() => {
+            const el = document.getElementById('scan-input');
+            const current = el ? el.value : rawValue;
+            if (current === state.query) return;
+            state.query = current;
+            state.posLimit = 80;
+            refreshPos();
+          }, 90);
+          return;
+        }
+      }
+      const value = rawValue.trim();
       if (value.length < 2) return;
-      scanTimer = setTimeout(() => scanProduct(value, true), 80);
+      state.scanTimer = setTimeout(() => scanProduct(value, true), 80);
     });
     scanInput.addEventListener('keydown', (event) => {
       if (event.key === 'ArrowDown') {
@@ -3028,10 +3090,38 @@ function wirePos() {
         if (first) { event.preventDefault(); first.focus(); }
         return;
       }
+      if (event.key === 'Escape') {
+        if (posPhone() && scanInput.value) {
+          event.preventDefault();
+          state.query = ''; state.posLimit = 80;
+          state.focusScan = false;
+          stopScanTimer();
+          refreshPos();
+        }
+        return;
+      }
       if (event.key !== 'Enter') return;
       event.preventDefault();
-      clearTimeout(scanTimer);
-      scanProduct(scanInput.value);
+      stopScanTimer();
+      const raw = scanInput.value.trim();
+      if (!raw) return;
+      if (posPhone()) {
+        if (findScanProduct(raw)) { scanProduct(raw); return; }
+        const cards = [...document.querySelectorAll('[data-add]:not(:disabled)')];
+        const single = cards.length === 1 ? state.products.find((x) => String(x.id) === cards[0].dataset.add) : null;
+        if (single) {
+          addToCart(single, true);
+          state.query = ''; state.posLimit = 80;
+          state.focusScan = false;
+          scanInput.blur();
+          refreshPos();
+          return;
+        }
+        if (cards.length > 1) { cards[0].focus(); return; }
+        playBeep(false); toast(t('no_results'), true);
+        return;
+      }
+      scanProduct(raw);
     });
   }
   const search = document.getElementById('pos-search');
@@ -3253,8 +3343,14 @@ function wirePos() {
     state.cartCustomer = created.id; state.focusScan = true; refreshPos();
   }));
   document.getElementById('ord-open-reg')?.addEventListener('click', openCashPanel);
-  document.getElementById('pmb-total')?.addEventListener('click', () => document.querySelector('.pos-invoice-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+  document.getElementById('pmb-total')?.addEventListener('click', () => setPosSheet(true));
   document.getElementById('pmb-checkout')?.addEventListener('click', () => document.getElementById('checkout')?.click());
+  document.getElementById('pos-sheet-back')?.addEventListener('click', () => setPosSheet(false));
+  document.getElementById('pos-sheet-more')?.addEventListener('click', posSheetMore);
+  document.getElementById('sheet-hold')?.addEventListener('click', () => document.getElementById('pos-hold')?.click());
+  document.getElementById('sheet-discount')?.addEventListener('click', () => document.getElementById('pos-discount-btn')?.click());
+  document.getElementById('sheet-pending')?.addEventListener('click', () => document.getElementById('pos-pending-btn')?.click());
+  document.getElementById('sheet-print')?.addEventListener('click', () => document.getElementById('pos-reprint')?.click());
   document.getElementById('pos-new')?.addEventListener('click', () => newInvoice(true));
   document.getElementById('pos-hold')?.addEventListener('click', holdAndNew);
   document.getElementById('pos-discount-btn')?.addEventListener('click', discountModal);
@@ -3304,6 +3400,7 @@ function refreshPos() {
   const end = typeof active?.selectionEnd === 'number' ? active.selectionEnd : null;
   const scrolls = [...document.querySelectorAll('[data-keep-scroll]')].map((el) => [el.dataset.keepScroll, el.scrollTop]);
   main.innerHTML = viewPos();
+  document.body.classList.toggle('pos-sheet-open', !!state.posSheet && state.view === 'pos');
   wirePos();
   const focused = focusId ? document.getElementById(focusId) : (focusAttr ? document.querySelector(focusAttr) : null);
   if (focused && focused.tagName !== 'SELECT') {
@@ -3328,6 +3425,36 @@ function compactPos() {
   try {
     return window.innerWidth <= 899 || window.matchMedia('(pointer: coarse)').matches;
   } catch { return window.innerWidth <= 899; }
+}
+
+// The handheld order sheet opens over the product list and closes back to it.
+function setPosSheet(open) {
+  state.posSheet = !!open;
+  if (!state.posSheet) state.focusScan = false;
+  document.querySelector('.pos-screen')?.classList.toggle('pos-sheet-open', state.posSheet);
+  document.body.classList.toggle('pos-sheet-open', state.posSheet && state.view === 'pos');
+}
+function posSheetMore() {
+  const act = (id, label, off = false) => `<button type="button" class="btn line" data-sheet-act="${id}"${off ? ' disabled' : ''}>${esc(label)}</button>`;
+  const actions = [
+    act('pos-new', t('pos_new_invoice')),
+    act('pos-reprint', t('pos_reprint_last'), !state.lastSale?.sale),
+    act('pos-cash', t('pos_drawer')),
+    act('pos-prev', t('pos_prev_invoices')),
+    act('pos-handover', state.lang === 'ar' ? 'تسليم الصندوق' : 'Handover'),
+    act('pos-eod', state.lang === 'ar' ? 'إغلاق اليوم' : 'End of day'),
+    act('pos-help', t('pos_shortcuts')),
+    act('pos-close', t('pos_close_screen')),
+  ];
+  openModal(`<h2>${t('pos_more_options')}</h2>
+    <div class="pos-sheet-menu">${actions.join('')}</div>
+    <div class="row" style="margin-top:12px"><button type="button" class="btn line grow" id="psm-close">${t('close')}</button></div>`);
+  document.getElementById('psm-close')?.addEventListener('click', closeModal);
+  document.querySelectorAll('[data-sheet-act]').forEach((b) => b.addEventListener('click', () => {
+    const target = document.getElementById(b.dataset.sheetAct);
+    closeModal();
+    target?.click();
+  }));
 }
 
 function lineEditForm(i) {
@@ -3477,6 +3604,7 @@ async function holdAndNew() {
   const ok = await holdCart(true);
   if (!ok) return;
   toast(t('saved'));
+  state.posSheet = false;
   state.focusScan = true;
   refreshPos();
 }
@@ -3816,6 +3944,7 @@ async function submitSale(extra = {}, opts = {}) {
     }
     state.cart = []; state.cartDiscount = 0; state.cartCustomer = null; state.cartPaid = ''; state.cartSplit = {};
     state.cartPayment = 'cash'; state.cartNote = ''; state.posSel = []; state.posActive = -1;
+    state.posSheet = false;
     state.report = null; state.dashboard = null; state.loaded = {}; state.focusScan = true;
     // Draw the cleared sale screen at once. refreshPos() keeps the scan box ready.
     refreshPos();
@@ -3855,6 +3984,35 @@ function refreshAfterSale() {
     if (!active || active === document.body || active === scan) refreshPos();
   }).catch(() => { /* keep the optimistic data until the next refresh */ });
 }
+// The Android app merges cloud products and customers into its local database in
+// the background. Redraw the open screen so the cashier sees the new data at
+// once, without closing forms or losing the current search.
+let cloudRefreshBusy = false;
+let cloudRefreshTries = 0;
+function refreshAfterCloudMerge() {
+  if (!state.authed || !state.dataReady || state.needsOnboarding || state.onlineReadOnly) return;
+  if (cloudRefreshBusy) {
+    if (cloudRefreshTries++ < 5) setTimeout(refreshAfterCloudMerge, 250);
+    return;
+  }
+  cloudRefreshBusy = true;
+  loadData().then((fresh) => {
+    cloudRefreshBusy = false;
+    if (!state.authed || !state.dataReady) return;
+    if (fresh === false) {
+      // Another refresh started meanwhile: wait for it, then redraw.
+      if (cloudRefreshTries++ < 5) setTimeout(refreshAfterCloudMerge, 250);
+      return;
+    }
+    cloudRefreshTries = 0;
+    if (state.view === 'pos') {
+      if (!$modal.innerHTML) refreshPos();
+      return;
+    }
+    if (!$modal.innerHTML && state.view !== 'settings' && state.view !== 'advanced') render();
+  }).catch(() => { cloudRefreshBusy = false; });
+}
+window.addEventListener('sns-basic-synced', () => { cloudRefreshTries = 0; refreshAfterCloudMerge(); });
 function saveSaleOffline(body, summary) {
   const lines = state.cart.map((l) => `${state.lang === 'ar' ? l.name_ar : l.name_en} x${l.qty}`);
   enqueue({ at: Date.now(), body: { ...body, note: [body.note, `offline ${new Date().toTimeString().slice(0, 5)}`].filter(Boolean).join(' | ') }, total: summary.total, lines });
@@ -3867,6 +4025,7 @@ function saveSaleOffline(body, summary) {
   const change = body.payment === 'cash' && paid > summary.total ? paid - summary.total : 0;
   state.cart = []; state.cartDiscount = 0; state.cartCustomer = null; state.cartPaid = ''; state.cartSplit = {};
   state.cartPayment = 'cash'; state.cartNote = ''; state.posSel = []; state.posActive = -1;
+  state.posSheet = false;
   render();
   offline?.paint();
   const ar = state.lang === 'ar';
@@ -7906,6 +8065,7 @@ document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
     if ($modal.innerHTML) { $modal.innerHTML = ''; return; }
     if (state.view === 'pos' && state.authed) {
+      if (state.posSheet) { setPosSheet(false); event.preventDefault(); return; }
       const openMenu = document.querySelector('.pos-more-menu[open]');
       if (openMenu) { openMenu.removeAttribute('open'); return; }
       const active = document.activeElement;
