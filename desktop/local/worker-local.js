@@ -575,6 +575,8 @@ export class Pos extends DurableObject {
       const sic = this.sql.exec('PRAGMA table_info(sale_items)').toArray().map((c) => c.name);
       if (!sic.includes('cost')) this.sql.exec('ALTER TABLE sale_items ADD COLUMN cost INTEGER NOT NULL DEFAULT 0');
       if (!sic.includes('note')) this.sql.exec("ALTER TABLE sale_items ADD COLUMN note TEXT NOT NULL DEFAULT ''");
+      const rcols = this.sql.exec('PRAGMA table_info(returns)').toArray().map((c) => c.name);
+      if (!rcols.includes('uuid')) this.sql.exec("ALTER TABLE returns ADD COLUMN uuid TEXT NOT NULL DEFAULT ''");
       const secols = this.sql.exec('PRAGMA table_info(sessions)').toArray().map((c) => c.name);
       for (const [col, type] of [['employee_id', 'INTEGER'], ['role', "TEXT NOT NULL DEFAULT 'owner'"]])
         if (!secols.includes(col)) this.sql.exec(`ALTER TABLE sessions ADD COLUMN ${col} ${type}`);
@@ -1198,7 +1200,9 @@ export class Pos extends DurableObject {
           number = uniqueSyncedNumber(number, incomingKey, returnNumbers);
         }
       }
-      const row = stripId(r, { id, number, sale_id: saleId ?? null, session_id: null });
+      // Keep the merged id so return_items can point at the return and later syncs
+      // match it again.
+      const row = { ...r, id, number, sale_id: saleId ?? null, session_id: null };
       if (row.customer_id != null) row.customer_id = customerMap.get(row.customer_id) ?? null;
       out.returns.push(row); returnNumberOwner.set(number, row); returnNumbers.add(number);
       returnByKey.set(key, id); returnMap.set(r.id, id); newReturnIds.add(id); counts.returns++;

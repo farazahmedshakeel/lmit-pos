@@ -5036,7 +5036,9 @@ async function returnForm(saleId) {
     const left = leftByProduct.get(key) || 0;
     const maxQty = roundQty(Math.min(Number(i.qty) || 0, left));
     leftByProduct.set(key, roundQty(left - maxQty));
-    const disabled = maxQty <= 0;
+    // A row without a real product id cannot be sent as a refund line, so it
+    // stays unticked instead of failing later with a choose-a-product message.
+    const disabled = maxQty <= 0 || !Number.isInteger(key) || key <= 0;
     return `<tr>
       <td><input type="checkbox" class="ret-pick" data-idx="${idx}" ${disabled ? 'disabled' : 'checked'}></td>
       <td>${esc(nameOf(i))}</td>
@@ -5064,18 +5066,37 @@ async function returnForm(saleId) {
       <button class="btn grow" id="ret-save">${t('refund')}</button>
       <button class="btn line" id="ret-cancel">${t('cancel')}</button>
     </div>`);
-  const qtyInput = (idx) => document.querySelector(`.ret-qty[data-idx="${idx}"]`);
+  // Find the checkbox and its quantity input by row, so the read does not depend
+  // on CSS attribute selectors that some older WebViews handle poorly.
+  const boxFor = (idx) => {
+    for (const b of document.querySelectorAll('.ret-pick')) {
+      if (Number(b.dataset.idx) === idx) return b;
+    }
+    return null;
+  };
+  // Read the quantity input by its own data-idx, so the lookup never depends on
+  // DOM traversal helpers (Element.closest) that some WebViews lack.
+  const inputFor = (idx) => {
+    for (const inp of document.querySelectorAll('.ret-qty')) {
+      if (Number(inp.dataset.idx) === idx) return inp;
+    }
+    return null;
+  };
   const pickedQtyByProduct = () => {
     const wanted = new Map();
     items.forEach((item, idx) => {
-      const box = document.querySelector(`.ret-pick[data-idx="${idx}"]`);
-      if (!box || !box.checked || box.disabled) return;
-      const input = qtyInput(idx);
+      const box = boxFor(idx);
+      // Qty drives inclusion: a row with a positive quantity is refunded. This
+      // keeps working even when a checkbox's checked state is not reported by
+      // an older WebView.
+      if (!box || box.disabled) return;
+      const input = inputFor(idx);
       const max = Number(input?.max) || 0;
       const raw = Number(input?.value);
-      const qty = Number.isFinite(raw) && raw > 0 ? roundQty(Math.min(max, raw)) : 0;
+      const qty = Number.isFinite(raw) && raw > 0 ? roundQty(Math.min(max > 0 ? max : raw, raw)) : 0;
       if (qty <= 0) return;
       const key = Number(item.product_id);
+      if (!Number.isInteger(key) || key <= 0) return;
       wanted.set(key, roundQty((wanted.get(key) || 0) + qty));
     });
     return wanted;
@@ -5100,9 +5121,28 @@ async function returnForm(saleId) {
     save.textContent = `${t('refund')} ${money(total)}`;
     save.disabled = !pickedLines().length;
   };
-  document.querySelectorAll('.ret-pick, .ret-qty').forEach((el) => {
-    el.addEventListener('change', paint);
-    el.addEventListener('input', paint);
+  document.querySelectorAll('.ret-pick').forEach((box) => {
+    box.addEventListener('change', () => {
+      const input = inputFor(Number(box.dataset.idx));
+      if (input) {
+        const max = Number(input.max) || 0;
+        if (box.checked) {
+          if ((Number(input.value) || 0) <= 0 && max > 0) input.value = String(max);
+        } else {
+          input.value = '0';
+        }
+      }
+      paint();
+    });
+    box.addEventListener('click', () => { setTimeout(paint, 0); });
+  });
+  const syncBox = (input) => {
+    const box = boxFor(Number(input.dataset.idx));
+    if (box && !box.disabled) box.checked = (Number(input.value) || 0) > 0;
+  };
+  document.querySelectorAll('.ret-qty').forEach((input) => {
+    input.addEventListener('change', () => { syncBox(input); paint(); });
+    input.addEventListener('input', () => { syncBox(input); paint(); });
   });
   paint();
   document.getElementById('ret-cancel').addEventListener('click', closeModal);
