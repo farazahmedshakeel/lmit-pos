@@ -556,7 +556,9 @@ html[dir="rtl"] body { text-align: right; }
 /* grouped application shell */
 .app-shell { display: grid; grid-template-columns: 248px minmax(0, 1fr); min-height: 100vh; transition: grid-template-columns .18s ease; }
 .app-shell.side-collapsed { grid-template-columns: minmax(0, 1fr); }
-.app-shell.side-collapsed .sidebar { display: none; }
+@media (min-width: 901px) {
+  .app-shell.side-collapsed .sidebar { display: none; }
+}
 .sidebar { background: var(--forest-900); color: var(--cream-50); padding: 18px 12px 14px; display: flex; flex-direction: column;
   gap: 8px; position: sticky; top: 0; height: 100vh; overflow: auto; border-inline-end: 3px solid var(--forest-800); }
 .side-brand { font-family: 'Jost', sans-serif; font-size: 21px; letter-spacing: .3px; padding: 0 10px 8px; display: flex; align-items: center; gap: 8px; }
@@ -1545,3 +1547,11 @@ table.tbl td { padding: 8px; border-bottom: 1px solid var(--cream-200); vertical
 .sns-brand-foot { margin-top: 8px; padding-top: 5px; border-top: 1px dashed #c9c3b2; text-align: center; font-size: 9.5px; color: #7b7768; letter-spacing: .4px; }
 .receipt.a4-sheet .sns-brand-strip { margin: -2mm -2mm 4mm; padding: 7px 12px; border-radius: 4px 4px 0 0; font-size: 12.5px; }
 @media print { .sns-brand-strip { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
+
+/* Phone sell screen: the line editor opens as a popup, so the small inline
+   price row is not clipped by the order list or the fixed checkout bar. */
+@media (max-width: 899px) {
+  .pos-screen .oi-edit { display: none; }
+  .modal-back { padding: 10px; }
+  .modal { max-height: calc(100dvh - 20px); padding: 14px; border-radius: 14px; }
+}
